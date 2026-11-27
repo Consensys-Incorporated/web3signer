@@ -28,7 +28,9 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -41,6 +43,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
@@ -202,6 +205,48 @@ class ProvisioningTest {
     // a refused load does not initialize the signer
     assertThat(result(() -> client.sign(new byte[48], new byte[32])))
         .isEqualTo(Protocol.NOT_INITIALIZED);
+  }
+
+  @Test
+  void aFailedEvidenceIsRefusedAndDropsTheDataKeyHeldBefore() throws IOException {
+    final AtomicBoolean platformDown = new AtomicBoolean();
+    final EvidenceProvider flaky =
+        new EvidenceProvider() {
+          @Override
+          public int type() {
+            return Protocol.EVIDENCE_DEV;
+          }
+
+          @Override
+          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce)
+              throws EvidenceException {
+            if (platformDown.get()) {
+              throw new EvidenceException("the platform has no evidence");
+            }
+            return releaseKeySpki.clone();
+          }
+        };
+    final SignerContext context =
+        SignerContext.create(
+            new Blst(BlstTestLibrary.path()), flaky, Protocol.PLATFORM_DEV, "test");
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    try (SignerServer server =
+            new SignerServer(EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(), context);
+        EnclaveClient flakyClient =
+            EnclaveClient.create(server.address(), new EnclaveClient.Options(1, TIMEOUT))) {
+      server.start();
+      try (ProvisioningSession session = flakyClient.openProvisioningSession(TIMEOUT)) {
+        release(session, dek); // the connection holds the data key
+        platformDown.set(true);
+        assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.EVIDENCE_FAILED);
+        platformDown.set(false);
+        // a new GET_EVIDENCE starts over: the data key from before is gone
+        assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
+            .isEqualTo(Protocol.INVALID_STATE);
+      }
+    }
+    assertThat(context.keys().size()).isZero();
+    assertThat(context.initialized()).isFalse();
   }
 
   @Test
