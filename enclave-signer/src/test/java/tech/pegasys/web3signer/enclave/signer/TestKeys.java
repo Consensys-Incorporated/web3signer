@@ -13,6 +13,8 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.enclave.signer.keys.Blst;
+import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;

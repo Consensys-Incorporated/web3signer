@@ -10,7 +10,7 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package tech.pegasys.web3signer.enclave.signer;
+package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.DEK_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
@@ -19,6 +19,8 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZ
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SECRET_KEY_SIZE;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.signer.BorrowedAesKey;
+import tech.pegasys.web3signer.enclave.signer.Log;
 
 import java.lang.foreign.MemorySegment;
 import java.security.GeneralSecurityException;
@@ -40,7 +42,7 @@ import javax.crypto.spec.SecretKeySpec;
  * which must stay unchanged while the opener is in use. The cipher keeps its own copy of the key
  * and the expanded key schedule; {@link #wipe()} replaces them.
  */
-final class SealedKeyOpener {
+public final class SealedKeyOpener {
   private final Blst blst;
   private final Blst.Scratch scratch;
   private final BorrowedAesKey dek;
@@ -48,7 +50,7 @@ final class SealedKeyOpener {
   private final byte[] secret = new byte[SECRET_KEY_SIZE];
   private final byte[] derived = new byte[PUBLIC_KEY_SIZE];
 
-  SealedKeyOpener(final Blst blst, final Blst.Scratch scratch, final byte[] dek) {
+  public SealedKeyOpener(final Blst blst, final Blst.Scratch scratch, final byte[] dek) {
     this.blst = blst;
     this.scratch = scratch;
     this.dek = new BorrowedAesKey(dek);
@@ -64,7 +66,7 @@ final class SealedKeyOpener {
    * its expanded schedule, and overwrites both with zeros when it is initialised with another key.
    * Call it when no more entries follow.
    */
-  void wipe() {
+  public void wipe() {
     try {
       gcm.init(
           Cipher.DECRYPT_MODE,
@@ -80,7 +82,7 @@ final class SealedKeyOpener {
    *
    * @return false when the entry is rejected; {@code scalar} is zeroed then
    */
-  boolean open(final SealedKey key, final MemorySegment scalar) {
+  public boolean open(final SealedKey key, final MemorySegment scalar) {
     boolean opened = false;
     try {
       gcm.init(Cipher.DECRYPT_MODE, dek, new GCMParameterSpec(128, key.nonce()));

@@ -45,13 +45,13 @@ import org.bouncycastle.operator.OutputEncryptor;
 import org.bouncycastle.operator.jcajce.JcaAlgorithmParametersConverter;
 
 /** Test helpers: KMS-style CMS envelopes made with BouncyCastle, and sealed key entries. */
-final class TestEnvelopes {
-  static final HexFormat HEX = HexFormat.of();
+public final class TestEnvelopes {
+  public static final HexFormat HEX = HexFormat.of();
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private TestEnvelopes() {}
 
-  static PublicKey rsaPublicKey(final byte[] spki) {
+  public static PublicKey rsaPublicKey(final byte[] spki) {
     try {
       return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(spki));
     } catch (final GeneralSecurityException e) {
@@ -63,7 +63,8 @@ final class TestEnvelopes {
    * CMS EnvelopedData: RSA-OAEP SHA-256/MGF1 SHA-256, subject key identifier recipient, AES-256-CBC
    * content. {@code stream} gives BER with indefinite lengths, otherwise DER.
    */
-  static byte[] envelope(final PublicKey recipient, final byte[] plaintext, final boolean stream) {
+  public static byte[] envelope(
+      final PublicKey recipient, final byte[] plaintext, final boolean stream) {
     try {
       final byte[] subjectKeyId =
           MessageDigest.getInstance("SHA-256").digest(recipient.getEncoded());
@@ -99,14 +100,15 @@ final class TestEnvelopes {
     }
   }
 
-  static byte[] randomBytes(final int size) {
+  public static byte[] randomBytes(final int size) {
     final byte[] bytes = new byte[size];
     RANDOM.nextBytes(bytes);
     return bytes;
   }
 
   /** One LOAD_KEYS entry: AES-256-GCM of {@code secret} under {@code dek}, AAD = public key. */
-  static Messages.SealedKey seal(final byte[] dek, final byte[] publicKey, final byte[] secret) {
+  public static Messages.SealedKey seal(
+      final byte[] dek, final byte[] publicKey, final byte[] secret) {
     try {
       final byte[] nonce = randomBytes(12);
       final Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");

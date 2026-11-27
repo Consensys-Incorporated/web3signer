@@ -22,12 +22,12 @@ import javax.crypto.SecretKey;
  * <p>{@link #getEncoded()} still returns a copy, as its contract requires. The JDK's AES-GCM and
  * AES-CBC decryption zero that copy after the key setup.
  */
-final class BorrowedAesKey implements SecretKey {
+public final class BorrowedAesKey implements SecretKey {
   private static final long serialVersionUID = 1L;
 
   private final byte[] bytes;
 
-  BorrowedAesKey(final byte[] bytes) {
+  public BorrowedAesKey(final byte[] bytes) {
     this.bytes = bytes;
   }
 

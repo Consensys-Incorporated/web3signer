@@ -30,6 +30,10 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.aws.DekUnwrapper;
+import tech.pegasys.web3signer.enclave.signer.keys.Blst;
+import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
+import tech.pegasys.web3signer.enclave.signer.keys.SealedKeyOpener;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.EOFException;

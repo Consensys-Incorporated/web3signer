@@ -10,13 +10,14 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package tech.pegasys.web3signer.enclave.signer;
+package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.bls.BLSSecretKey;
+import tech.pegasys.web3signer.enclave.signer.BlstTestLibrary;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;

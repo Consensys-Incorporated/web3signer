@@ -13,6 +13,9 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.aws.NsmEvidenceProvider;
+import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
+import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.nio.file.Path;

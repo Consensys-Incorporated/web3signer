@@ -10,9 +10,11 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package tech.pegasys.web3signer.enclave.signer;
+package tech.pegasys.web3signer.enclave.signer.aws;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.BorrowedAesKey;
+import tech.pegasys.web3signer.enclave.signer.Log;
 
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
@@ -32,13 +34,13 @@ import javax.crypto.spec.SecretKeySpec;
  * {@link UnwrapException} without detail: the parent carries the blob and could otherwise use the
  * enclave as a padding oracle.
  */
-final class DekUnwrapper {
+public final class DekUnwrapper {
   private static final int CONTENT_SIZE = 48;
 
   private DekUnwrapper() {}
 
   /** Any failure while unwrapping. Deliberately carries no detail and no cause. */
-  static final class UnwrapException extends Exception {
+  public static final class UnwrapException extends Exception {
     private static final long serialVersionUID = 1L;
 
     UnwrapException() {
@@ -54,7 +56,7 @@ final class DekUnwrapper {
    * overwrite the copy of the content key and the key schedule it keeps. The RSA private-key
    * operation works on {@code BigInteger}s that cannot be zeroed.
    */
-  static byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
+  public static byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
     byte[] contentKey = null;
     byte[] content = null;
     Cipher aes = null;
