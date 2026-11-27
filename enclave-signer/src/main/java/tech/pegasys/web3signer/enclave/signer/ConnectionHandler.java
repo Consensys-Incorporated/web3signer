@@ -17,7 +17,6 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.INTERNAL_ERROR;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.OK;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.RESOURCE_UNAVAILABLE;
-import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNATURE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.UNSUPPORTED;
 
 import tech.pegasys.web3signer.enclave.protocol.Frames;
@@ -151,13 +150,12 @@ final class ConnectionHandler {
       refuse(requestId, BAD_REQUEST, malformed.getMessage());
       return;
     }
-    final MemorySegment secret = server.keys().lookup(request.pubKey(), 0);
+    final MemorySegment secret = server.keys().lookup(request.pubKey());
     if (secret == null) {
       respond(requestId, RESOURCE_UNAVAILABLE, UNKNOWN_KEY_MESSAGE);
       return;
     }
-    final byte[] signature = new byte[SIGNATURE_SIZE];
-    server.blst().sign(scratch, secret, request.signingRoot(), 0, signature, 0);
+    final byte[] signature = server.blst().sign(scratch, secret, request.signingRoot());
     respond(requestId, Messages.encodeSignature(signature));
   }
 

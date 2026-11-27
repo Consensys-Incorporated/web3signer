@@ -13,7 +13,6 @@
 package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.DEK_SIZE;
-import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEXT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SECRET_KEY_SIZE;
@@ -48,7 +47,6 @@ public final class SealedKeyOpener {
   private final BorrowedAesKey dek;
   private final Cipher gcm;
   private final byte[] secret = new byte[SECRET_KEY_SIZE];
-  private final byte[] derived = new byte[PUBLIC_KEY_SIZE];
 
   public SealedKeyOpener(final Blst blst, final Blst.Scratch scratch, final byte[] dek) {
     this.blst = blst;
@@ -89,10 +87,9 @@ public final class SealedKeyOpener {
       gcm.updateAAD(key.pubKey());
       // 32 bytes of ciphertext and the tag give exactly 32 bytes, or an exception
       gcm.doFinal(key.ciphertext(), 0, SEALED_CIPHERTEXT_SIZE, secret, 0);
-      blst.scalarFromBigEndian(secret, 0, scalar);
+      blst.scalarFromBigEndian(secret, scalar);
       if (blst.isValidSecretKey(scalar)) {
-        blst.publicKey(scratch, scalar, derived, 0);
-        opened = Arrays.equals(derived, key.pubKey());
+        opened = Arrays.equals(blst.publicKey(scratch, scalar), key.pubKey());
       }
       return opened;
     } catch (final GeneralSecurityException e) {

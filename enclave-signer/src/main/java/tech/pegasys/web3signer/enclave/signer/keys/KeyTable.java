@@ -55,9 +55,9 @@ public final class KeyTable {
     return count;
   }
 
-  /** The secret scalar for the public key at {@code buffer[offset..offset + 48)}, or null. */
-  public MemorySegment lookup(final byte[] buffer, final int offset) {
-    return secrets.get(ByteBuffer.wrap(buffer, offset, PUBLIC_KEY_SIZE));
+  /** The secret scalar for {@code publicKey}, or null. */
+  public MemorySegment lookup(final byte[] publicKey) {
+    return secrets.get(ByteBuffer.wrap(publicKey));
   }
 
   public boolean contains(final byte[] publicKey) {

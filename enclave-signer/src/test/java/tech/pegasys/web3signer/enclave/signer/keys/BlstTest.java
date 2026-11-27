@@ -16,7 +16,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
-import tech.pegasys.teku.bls.BLSSecretKey;
 import tech.pegasys.web3signer.enclave.signer.BlstTestLibrary;
 
 import java.lang.foreign.Arena;
@@ -34,11 +33,9 @@ class BlstTest {
 
   private byte[] publicKey(final Arena arena, final Blst.Scratch scratch, final byte[] secret) {
     final MemorySegment scalar = Blst.allocateScalar(arena);
-    BLST.scalarFromBigEndian(secret, 0, scalar);
+    BLST.scalarFromBigEndian(secret, scalar);
     assertThat(BLST.isValidSecretKey(scalar)).isTrue();
-    final byte[] publicKey = new byte[48];
-    BLST.publicKey(scratch, scalar, publicKey, 0);
-    return publicKey;
+    return BLST.publicKey(scratch, scalar);
   }
 
   @Test
@@ -81,10 +78,9 @@ class BlstTest {
     try (Arena arena = Arena.ofConfined()) {
       final Blst.Scratch scratch = new Blst.Scratch(arena);
       final MemorySegment scalar = Blst.allocateScalar(arena);
-      BLST.scalarFromBigEndian(secret, 0, scalar);
+      BLST.scalarFromBigEndian(secret, scalar);
       for (final String[] testCase : cases) {
-        final byte[] signature = new byte[96];
-        BLST.sign(scratch, scalar, HEX.parseHex(testCase[0]), 0, signature, 0);
+        final byte[] signature = BLST.sign(scratch, scalar, HEX.parseHex(testCase[0]));
         assertThat(HEX.formatHex(signature)).isEqualTo(testCase[1]);
       }
     }
@@ -101,11 +97,9 @@ class BlstTest {
         RANDOM.nextBytes(message);
 
         final MemorySegment scalar = Blst.allocateScalar(arena);
-        BLST.scalarFromBigEndian(secret, 0, scalar);
-        final byte[] publicKey = new byte[48];
-        BLST.publicKey(scratch, scalar, publicKey, 0);
-        final byte[] signature = new byte[96];
-        BLST.sign(scratch, scalar, message, 0, signature, 0);
+        BLST.scalarFromBigEndian(secret, scalar);
+        final byte[] publicKey = BLST.publicKey(scratch, scalar);
+        final byte[] signature = BLST.sign(scratch, scalar, message);
 
         assertThat(publicKey).isEqualTo(keyPair.getPublicKey().toBytesCompressed().toArrayUnsafe());
         assertThat(signature)
@@ -118,39 +112,16 @@ class BlstTest {
   }
 
   @Test
-  void signsAtAnOffsetInsideABuffer() {
-    final BLSSecretKey secretKey =
-        BLSSecretKey.fromBytes(
-            org.apache.tuweni.bytes.Bytes32.fromHexString(
-                "25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866"));
-    final byte[] buffer = new byte[100];
-    RANDOM.nextBytes(buffer);
-    try (Arena arena = Arena.ofConfined()) {
-      final Blst.Scratch scratch = new Blst.Scratch(arena);
-      final MemorySegment scalar = Blst.allocateScalar(arena);
-      BLST.scalarFromBigEndian(secretKey.toBytes().toArrayUnsafe(), 0, scalar);
-      final byte[] out = new byte[110];
-      BLST.sign(scratch, scalar, buffer, 10, out, 7);
-      final Bytes expected = BLS.sign(secretKey, Bytes.wrap(buffer, 10, 32)).toBytesCompressed();
-      assertThat(Bytes.wrap(out, 7, 96)).isEqualTo(expected);
-    }
-  }
-
-  @Test
   void zeroAndGroupOrderAreNotValidSecrets() {
     try (Arena arena = Arena.ofConfined()) {
       final MemorySegment scalar = Blst.allocateScalar(arena);
-      BLST.scalarFromBigEndian(new byte[32], 0, scalar);
+      BLST.scalarFromBigEndian(new byte[32], scalar);
       assertThat(BLST.isValidSecretKey(scalar)).isFalse();
       BLST.scalarFromBigEndian(
-          HEX.parseHex("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"),
-          0,
-          scalar);
+          HEX.parseHex("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001"), scalar);
       assertThat(BLST.isValidSecretKey(scalar)).isFalse();
       BLST.scalarFromBigEndian(
-          HEX.parseHex("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000"),
-          0,
-          scalar);
+          HEX.parseHex("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000000"), scalar);
       assertThat(BLST.isValidSecretKey(scalar)).isTrue();
     }
   }

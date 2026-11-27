@@ -45,7 +45,7 @@ final class TestKeys {
         System.arraycopy(
             key.getPublicKey().toBytesCompressed().toArrayUnsafe(), 0, publicKeys, i * 48, 48);
         blst.scalarFromBigEndian(
-            key.getSecretKey().toBytes().toArrayUnsafe(), 0, scalars.asSlice(i * 32L, 32));
+            key.getSecretKey().toBytes().toArrayUnsafe(), scalars.asSlice(i * 32L, 32));
       }
       return table.addAll(publicKeys, scalars, keys.size());
     }

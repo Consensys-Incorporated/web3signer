@@ -84,18 +84,15 @@ class KeyTableTest {
   @Test
   void lookupHitAndMiss() {
     final KeyTable table = new KeyTable();
-    assertThat(table.lookup(publicKey(1), 0)).isNull();
+    assertThat(table.lookup(publicKey(1))).isNull();
     assertThat(add(table, 0, 100)).isEqualTo(100);
     for (int i = 0; i < 100; i++) {
-      assertThat(scalarId(table.lookup(publicKey(i), 0))).isEqualTo(i);
+      assertThat(scalarId(table.lookup(publicKey(i)))).isEqualTo(i);
     }
-    assertThat(table.lookup(publicKey(100), 0)).isNull();
+    assertThat(table.lookup(publicKey(100))).isNull();
     final byte[] almost = publicKey(5);
     almost[47] ^= 1;
-    assertThat(table.lookup(almost, 0)).isNull();
-    final byte[] shifted = new byte[60];
-    System.arraycopy(publicKey(7), 0, shifted, 12, 48);
-    assertThat(scalarId(table.lookup(shifted, 12))).isEqualTo(7);
+    assertThat(table.lookup(almost)).isNull();
   }
 
   @Test
@@ -204,10 +201,10 @@ class KeyTableTest {
                       continue;
                     }
                     final int id = threadRandom.nextInt(count);
-                    final MemorySegment scalar = table.lookup(publicKey(id), 0);
+                    final MemorySegment scalar = table.lookup(publicKey(id));
                     assertThat(scalar).isNotNull();
                     assertThat(scalarId(scalar)).isEqualTo(id);
-                    assertThat(table.lookup(publicKey(1_000_000 + id), 0)).isNull();
+                    assertThat(table.lookup(publicKey(1_000_000 + id))).isNull();
                     lookups++;
                   }
                   return lookups;

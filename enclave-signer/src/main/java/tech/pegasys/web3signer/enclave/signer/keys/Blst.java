@@ -114,14 +114,12 @@ public final class Blst {
   }
 
   /**
-   * Converts the 32-byte big-endian secret at {@code secret[offset..]} into a {@code blst_scalar}.
-   * blst reads the array in place, so no copy of the secret is made here.
+   * Converts the 32-byte big-endian {@code secret} into a {@code blst_scalar}. blst reads the array
+   * in place, so no copy of the secret is made here.
    */
-  public void scalarFromBigEndian(
-      final byte[] secret, final int offset, final MemorySegment scalar) {
+  public void scalarFromBigEndian(final byte[] secret, final MemorySegment scalar) {
     try {
-      scalarFromBendian.invokeExact(
-          scalar, MemorySegment.ofArray(secret).asSlice(offset, SCALAR_SIZE));
+      scalarFromBendian.invokeExact(scalar, MemorySegment.ofArray(secret).asSlice(0, SCALAR_SIZE));
     } catch (final Throwable t) {
       throw new IllegalStateException("blst_scalar_from_bendian failed", t);
     }
@@ -136,31 +134,20 @@ public final class Blst {
     }
   }
 
-  /** Writes the 48-byte compressed public key of {@code scalar} to {@code out[offset..]}. */
-  public void publicKey(
-      final Scratch scratch, final MemorySegment scalar, final byte[] out, final int offset) {
+  /** The 48-byte compressed public key of {@code scalar}. */
+  public byte[] publicKey(final Scratch scratch, final MemorySegment scalar) {
     try {
       skToPkInG1.invokeExact(scratch.p1, scalar);
       p1Compress.invokeExact(scratch.compressedPublicKey, scratch.p1);
     } catch (final Throwable t) {
       throw new IllegalStateException("blst public key derivation failed", t);
     }
-    MemorySegment.copy(
-        scratch.compressedPublicKey, JAVA_BYTE, 0, out, offset, Protocol.PUBLIC_KEY_SIZE);
+    return scratch.compressedPublicKey.toArray(JAVA_BYTE);
   }
 
-  /**
-   * Signs the 32-byte signing root at {@code root[rootOffset..]} and writes the 96-byte compressed
-   * signature to {@code out[outOffset..]}.
-   */
-  public void sign(
-      final Scratch scratch,
-      final MemorySegment scalar,
-      final byte[] root,
-      final int rootOffset,
-      final byte[] out,
-      final int outOffset) {
-    MemorySegment.copy(root, rootOffset, scratch.message, JAVA_BYTE, 0, Protocol.SIGNING_ROOT_SIZE);
+  /** The 96-byte compressed signature of the 32-byte signing {@code root}. */
+  public byte[] sign(final Scratch scratch, final MemorySegment scalar, final byte[] root) {
+    MemorySegment.copy(root, 0, scratch.message, JAVA_BYTE, 0, Protocol.SIGNING_ROOT_SIZE);
     try {
       hashToG2.invokeExact(
           scratch.hash,
@@ -175,7 +162,6 @@ public final class Blst {
     } catch (final Throwable t) {
       throw new IllegalStateException("blst signing failed", t);
     }
-    MemorySegment.copy(
-        scratch.compressedSignature, JAVA_BYTE, 0, out, outOffset, Protocol.SIGNATURE_SIZE);
+    return scratch.compressedSignature.toArray(JAVA_BYTE);
   }
 }
