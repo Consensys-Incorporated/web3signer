@@ -15,7 +15,6 @@ package tech.pegasys.web3signer.enclave.signer;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.BAD_REQUEST;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.INTERNAL_ERROR;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.OK;
-import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.RESOURCE_UNAVAILABLE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.UNSUPPORTED;
 
@@ -31,27 +30,27 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.aws.DekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
-import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
-import tech.pegasys.web3signer.enclave.signer.keys.SealedKeyOpener;
+import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.EOFException;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.nio.ByteBuffer;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Serves one connection on its own thread: reads a request, answers it, and reads the next.
+ *
+ * <p>Each handler returns the reply and {@link #run} writes it, so a request is answered once its
+ * work is done. A body that does not decode is an {@link IOException} from the codec, which {@link
+ * #handle} turns into BAD_REQUEST.
  *
  * <p>Provisioning state belongs to the connection: {@code Idle}, {@code KeyPending} (a release key
  * from {@code GET_EVIDENCE} waits for its single unwrap) and {@code DekHeld} (the data key opens
@@ -61,18 +60,32 @@ import java.util.Set;
  * that depends on secret data, and every unwrap failure gets the same one.
  */
 final class ConnectionHandler {
-  private static final byte[] UNKNOWN_KEY_MESSAGE =
-      Messages.encodeErrorMessage("the enclave does not hold this key");
-  private static final byte[] UNWRAP_FAILED_MESSAGE =
-      Messages.encodeErrorMessage("the release blob did not open");
-  private static final String NOT_INITIALIZED_TEXT = "no LOAD_KEYS answered OK since the start";
+  private static final Reply UNKNOWN_KEY =
+      Reply.refused(RESOURCE_UNAVAILABLE, "the enclave does not hold this key");
+  private static final Reply UNWRAP_FAILED =
+      Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
+  private static final Reply NOT_INITIALIZED =
+      Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
 
   /** Shared by all connections: SecureRandom is thread-safe. */
   private static final SecureRandom RANDOM = new SecureRandom();
 
+  /** The result and body of a response. */
+  @SuppressWarnings("ArrayRecordComponent")
+  private record Reply(int result, byte[] body) {
+    static Reply ok(final byte[] body) {
+      return new Reply(OK, body);
+    }
+
+    static Reply refused(final int result, final String message) {
+      return new Reply(result, Messages.encodeErrorMessage(message));
+    }
+  }
+
   private final Connection connection;
-  private final SignerServer server;
+  private final SignerContext context;
   private final Blst.Scratch scratch;
+  private final KeyPairGenerator releaseKeyGenerator;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -80,10 +93,17 @@ final class ConnectionHandler {
   /** The data key. Non-null in DekHeld. */
   private byte[] dek;
 
-  ConnectionHandler(final Connection connection, final SignerServer server, final Arena arena) {
+  ConnectionHandler(final Connection connection, final SignerContext context, final Arena arena) {
     this.connection = connection;
-    this.server = server;
+    this.context = context;
     this.scratch = new Blst.Scratch(arena);
+    try {
+      releaseKeyGenerator = KeyPairGenerator.getInstance("RSA");
+    } catch (final NoSuchAlgorithmException e) {
+      throw new IllegalStateException("RSA is not available", e);
+    }
+    // never SecureRandom.getInstanceStrong(): /dev/random can block inside the enclave
+    releaseKeyGenerator.initialize(2048, RANDOM);
   }
 
   /**
@@ -99,98 +119,64 @@ final class ConnectionHandler {
         } catch (final EOFException peerClosed) {
           return;
         }
-        handle(request.requestId(), request.kind(), request.body());
+        final Reply reply = handle(request.kind(), request.body());
+        Frames.write(connection, new Frame(request.requestId(), reply.result(), reply.body()));
       }
     } finally {
       discardProvisioningState();
     }
   }
 
-  private void handle(final int requestId, final int opcode, final byte[] body) throws IOException {
+  private Reply handle(final int opcode, final byte[] body) {
     try {
-      switch (opcode) {
-        case Protocol.SIGN -> sign(requestId, body);
-        case Protocol.STATUS -> status(requestId, body);
-        case Protocol.GET_PUBLIC_KEYS -> publicKeys(requestId, body);
-        case Protocol.GET_EVIDENCE -> evidence(requestId, body);
-        case Protocol.UNWRAP_DEK -> unwrapDek(requestId, body);
-        case Protocol.LOAD_KEYS -> loadKeys(requestId, body);
-        default ->
-            refuse(requestId, UNSUPPORTED, "unknown opcode 0x" + Integer.toHexString(opcode));
-      }
+      return switch (opcode) {
+        case Protocol.SIGN -> sign(body);
+        case Protocol.STATUS -> status(body);
+        case Protocol.GET_PUBLIC_KEYS -> publicKeys(body);
+        case Protocol.GET_EVIDENCE -> evidence(body);
+        case Protocol.UNWRAP_DEK -> unwrapDek(body);
+        case Protocol.LOAD_KEYS -> loadKeys(body);
+        default -> Reply.refused(UNSUPPORTED, "unknown opcode 0x" + Integer.toHexString(opcode));
+      };
+    } catch (final IOException malformed) {
+      return Reply.refused(BAD_REQUEST, malformed.getMessage());
     } catch (final RuntimeException e) {
       Log.error("request failed", e);
-      refuse(requestId, INTERNAL_ERROR, "internal error");
+      return Reply.refused(INTERNAL_ERROR, "internal error");
     }
   }
 
-  private void respond(final int requestId, final byte[] body) throws IOException {
-    respond(requestId, OK, body);
-  }
-
-  private void respond(final int requestId, final int result, final byte[] body)
-      throws IOException {
-    Frames.write(connection, new Frame(requestId, result, body));
-  }
-
-  private void refuse(final int requestId, final int result, final String message)
-      throws IOException {
-    respond(requestId, result, Messages.encodeErrorMessage(message));
-  }
-
-  private void sign(final int requestId, final byte[] body) throws IOException {
-    if (!server.initialized()) {
-      refuse(requestId, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_TEXT);
-      return;
+  private Reply sign(final byte[] body) throws IOException {
+    if (!context.initialized().get()) {
+      return NOT_INITIALIZED;
     }
-    final SignRequest request;
-    try {
-      request = Messages.decodeSignRequest(body);
-    } catch (final IOException malformed) {
-      refuse(requestId, BAD_REQUEST, malformed.getMessage());
-      return;
-    }
-    final MemorySegment secret = server.keys().lookup(request.pubKey());
+    final SignRequest request = Messages.decodeSignRequest(body);
+    final MemorySegment secret = context.keys().lookup(request.pubKey());
     if (secret == null) {
-      respond(requestId, RESOURCE_UNAVAILABLE, UNKNOWN_KEY_MESSAGE);
-      return;
+      return UNKNOWN_KEY;
     }
-    final byte[] signature = server.blst().sign(scratch, secret, request.signingRoot());
-    respond(requestId, Messages.encodeSignature(signature));
+    return Reply.ok(
+        Messages.encodeSignature(context.blst().sign(scratch, secret, request.signingRoot())));
   }
 
-  private void status(final int requestId, final byte[] body) throws IOException {
-    try {
-      Messages.decodeStatusRequest(body);
-    } catch (final IOException malformed) {
-      refuse(requestId, BAD_REQUEST, malformed.getMessage());
-      return;
-    }
-    respond(
-        requestId,
+  private Reply status(final byte[] body) throws IOException {
+    Messages.decodeStatusRequest(body);
+    return Reply.ok(
         Messages.encodeStatus(
-            server.platform(),
+            context.platform(),
             Runtime.getRuntime().availableProcessors(),
-            server.keys().size(),
-            server.bootId(),
-            server.version()));
+            context.keys().size(),
+            context.bootId(),
+            context.version()));
   }
 
-  private void publicKeys(final int requestId, final byte[] body) throws IOException {
-    if (!server.initialized()) {
-      refuse(requestId, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_TEXT);
-      return;
+  private Reply publicKeys(final byte[] body) throws IOException {
+    if (!context.initialized().get()) {
+      return NOT_INITIALIZED;
     }
-    final PublicKeysRequest request;
-    try {
-      request = Messages.decodePublicKeysRequest(body);
-    } catch (final IOException malformed) {
-      refuse(requestId, BAD_REQUEST, malformed.getMessage());
-      return;
-    }
-    respond(
-        requestId,
-        Messages.encodePublicKeys(server.keys().page(request.offset(), request.limit())));
+    final PublicKeysRequest request = Messages.decodePublicKeysRequest(body);
+    return Reply.ok(
+        Messages.encodePublicKeys(context.keys().page(request.offset(), request.limit())));
   }
 
   /**
@@ -205,142 +191,70 @@ final class ConnectionHandler {
     }
   }
 
-  private void evidence(final int requestId, final byte[] body) throws IOException {
-    final byte[] nonce;
-    try {
-      nonce = Messages.decodeNonce(body);
-    } catch (final IOException malformed) {
-      refuse(requestId, BAD_REQUEST, malformed.getMessage());
-      return;
-    }
+  private Reply evidence(final byte[] body) throws IOException {
+    final byte[] nonce = Messages.decodeNonce(body);
     discardProvisioningState();
-    final KeyPair keyPair;
-    try {
-      final KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-      // never SecureRandom.getInstanceStrong(): /dev/random can block inside the enclave
-      generator.initialize(2048, RANDOM);
-      keyPair = generator.generateKeyPair();
-    } catch (final NoSuchAlgorithmException e) {
-      Log.error("RSA key generation failed", e);
-      refuse(requestId, INTERNAL_ERROR, "release key generation failed");
-      return;
-    }
-    final EvidenceProvider provider = server.evidenceProvider();
+    final KeyPair keyPair = releaseKeyGenerator.generateKeyPair();
+    final EvidenceProvider provider = context.evidenceProvider();
     final byte[] releaseKey = keyPair.getPublic().getEncoded();
     final byte[] evidence;
     try {
       evidence = provider.evidence(releaseKey, nonce);
     } catch (final EvidenceProvider.EvidenceException e) {
       Log.warn("evidence failed: " + e.getMessage());
-      refuse(requestId, Protocol.EVIDENCE_FAILED, e.getMessage());
-      return;
+      return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
     }
     pendingKey = keyPair.getPrivate();
     Log.info("evidence issued (" + evidence.length + " bytes)");
-    respond(
-        requestId, Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence)));
+    return Reply.ok(Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence)));
   }
 
-  private void unwrapDek(final int requestId, final byte[] body) throws IOException {
+  private Reply unwrapDek(final byte[] body) throws IOException {
     if (pendingKey == null) {
-      refuse(requestId, Protocol.INVALID_STATE, "no release key: GET_EVIDENCE first");
-      return;
+      return Reply.refused(Protocol.INVALID_STATE, "no release key: GET_EVIDENCE first");
     }
     // the release key serves exactly one attempt, whatever its outcome
     final PrivateKey key = pendingKey;
     discardProvisioningState();
-    final UnwrapDekRequest request;
-    try {
-      request = Messages.decodeUnwrapDekRequest(body);
-    } catch (final IOException malformed) {
-      refuse(requestId, BAD_REQUEST, malformed.getMessage());
-      return;
-    }
+    final UnwrapDekRequest request = Messages.decodeUnwrapDekRequest(body);
     if (request.format() != Protocol.BLOB_FORMAT_CMS) {
-      refuse(requestId, UNSUPPORTED, "unsupported blob format " + request.format());
-      return;
+      return Reply.refused(UNSUPPORTED, "unsupported blob format " + request.format());
     }
     try {
       dek = DekUnwrapper.unwrap(key, request.blob());
     } catch (final DekUnwrapper.UnwrapException e) {
       Log.warn("data key unwrap failed");
-      respond(requestId, Protocol.UNWRAP_FAILED, UNWRAP_FAILED_MESSAGE);
-      return;
+      return UNWRAP_FAILED;
     }
     Log.info("data key unwrapped");
-    respond(requestId, Messages.encodeUnwrapDekResponse());
+    return Reply.ok(Messages.encodeUnwrapDekResponse());
   }
 
-  private void loadKeys(final int requestId, final byte[] body) throws IOException {
+  private Reply loadKeys(final byte[] body) throws IOException {
     if (dek == null) {
-      refuse(requestId, Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
-      return;
+      return Reply.refused(Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
     }
-    final List<SealedKey> entries;
+    final List<SealedKey> entries = Messages.decodeSealedKeys(body);
+    final KeyLoadCounts counts;
     try {
-      entries = Messages.decodeSealedKeys(body);
-    } catch (final IOException malformed) {
-      refuse(requestId, BAD_REQUEST, malformed.getMessage());
-      return;
+      counts = new KeyLoader(context.blst(), scratch, context.keys(), dek).load(entries);
+    } catch (final KeyLoader.LimitReachedException e) {
+      // nothing was added; the connection stays in DekHeld
+      Log.warn("load keys refused: the signer would hold more than " + Protocol.MAX_KEYS);
+      return Reply.refused(Protocol.KEY_LIMIT_REACHED, "the signer cannot hold that many keys");
     }
-    final int count = entries.size(); // 1..MAX_LOAD_KEYS
-    final KeyTable keys = server.keys();
-    final SealedKeyOpener opener = new SealedKeyOpener(server.blst(), scratch, dek);
-    final Set<ByteBuffer> seen = new HashSet<>();
-    final byte[] accepted = new byte[count * PUBLIC_KEY_SIZE];
-    int acceptedCount = 0;
-    int duplicates = 0;
-    int rejected = 0;
-    try (Arena staging = Arena.ofConfined()) {
-      final MemorySegment scalars = staging.allocate((long) count * Blst.SCALAR_SIZE, 8);
-      try {
-        for (final SealedKey entry : entries) {
-          final byte[] publicKey = entry.pubKey();
-          final ByteBuffer publicKeyBuffer = ByteBuffer.wrap(publicKey);
-          if (keys.contains(publicKey) || seen.contains(publicKeyBuffer)) {
-            duplicates++;
-            continue;
-          }
-          final MemorySegment scalar =
-              scalars.asSlice((long) acceptedCount * Blst.SCALAR_SIZE, Blst.SCALAR_SIZE);
-          if (opener.open(entry, scalar)) {
-            // only an accepted entry claims its key: a rejected one must not block a valid one
-            seen.add(publicKeyBuffer);
-            System.arraycopy(
-                publicKey, 0, accepted, acceptedCount * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE);
-            acceptedCount++;
-          } else {
-            rejected++;
-          }
-        }
-        final int added = acceptedCount == 0 ? 0 : keys.addAll(accepted, scalars, acceptedCount);
-        if (added == KeyTable.LIMIT_REACHED) {
-          // nothing was added; the connection stays in DekHeld
-          Log.warn("load keys refused: the signer would hold more than " + Protocol.MAX_KEYS);
-          refuse(requestId, Protocol.KEY_LIMIT_REACHED, "the signer cannot hold that many keys");
-          return;
-        }
-        // another connection may have added some of these keys meanwhile
-        duplicates += acceptedCount - added;
-        Log.info(
-            "load keys: "
-                + added
-                + " loaded, "
-                + duplicates
-                + " duplicates, "
-                + rejected
-                + " rejected, "
-                + keys.size()
-                + " in total");
-        // before the answer goes out: a host that sees OK must find the signer initialized
-        server.markInitialized();
-        respond(
-            requestId,
-            Messages.encodeKeyLoadCounts(new KeyLoadCounts(added, duplicates, rejected)));
-      } finally {
-        scalars.fill((byte) 0);
-        opener.wipe();
-      }
-    }
+    Log.info(
+        "load keys: "
+            + counts.loaded()
+            + " loaded, "
+            + counts.duplicates()
+            + " duplicates, "
+            + counts.rejected()
+            + " rejected, "
+            + context.keys().size()
+            + " in total");
+    // before the answer goes out: a host that sees OK must find the signer initialized
+    context.initialized().set(true);
+    return Reply.ok(Messages.encodeKeyLoadCounts(counts));
   }
 }

@@ -12,16 +12,12 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
-import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.signer.keys.Blst;
-import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
-import java.security.SecureRandom;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -30,36 +26,21 @@ public final class SignerServer implements AutoCloseable {
   public static final int MAX_CONNECTIONS = 64;
   private static final long MIN_ACCEPT_BACKOFF_MILLIS = 100;
   private static final long MAX_ACCEPT_BACKOFF_MILLIS = 1000;
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   private final Listener listener;
-  private final KeyTable keys;
-  private final Blst blst;
-  private final EvidenceProvider evidenceProvider;
-  private final int platform;
-  private final String version;
-  private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
+  private final SignerContext context;
   private final Set<Connection> active = ConcurrentHashMap.newKeySet();
+
+  /** Only the accept thread starts connection threads, so the builder needs no locking. */
+  private final Thread.Builder connectionThreads =
+      Thread.ofPlatform().name("enclave-signer-connection-", 1).daemon(true);
+
   private volatile boolean closed;
-
-  /** False from the start until a LOAD_KEYS is answered OK; see {@link #initialized()}. */
-  private volatile boolean initialized;
-
   private Thread acceptThread;
 
-  public SignerServer(
-      final Listener listener,
-      final Blst blst,
-      final EvidenceProvider evidenceProvider,
-      final int platform,
-      final String version) {
+  public SignerServer(final Listener listener, final SignerContext context) {
     this.listener = listener;
-    this.keys = new KeyTable();
-    this.blst = blst;
-    this.evidenceProvider = evidenceProvider;
-    this.platform = platform;
-    this.version = version;
-    RANDOM.nextBytes(bootId);
+    this.context = context;
   }
 
   public synchronized void start() {
@@ -78,7 +59,6 @@ public final class SignerServer implements AutoCloseable {
   }
 
   private void acceptLoop() {
-    long accepted = 0;
     long backoff = MIN_ACCEPT_BACKOFF_MILLIS;
     while (!closed) {
       final Connection connection;
@@ -108,12 +88,8 @@ public final class SignerServer implements AutoCloseable {
         connection.close();
         break;
       }
-      final long number = ++accepted;
       try {
-        Thread.ofPlatform()
-            .name("enclave-signer-connection-" + number)
-            .daemon(true)
-            .start(() -> serve(connection));
+        connectionThreads.start(() -> serve(connection));
       } catch (final RuntimeException | Error e) {
         // no thread for this connection: give up on it, not on the others
         active.remove(connection);
@@ -136,7 +112,7 @@ public final class SignerServer implements AutoCloseable {
 
   private void serve(final Connection connection) {
     try (Arena arena = Arena.ofConfined()) {
-      new ConnectionHandler(connection, this, arena).run();
+      new ConnectionHandler(connection, context, arena).run();
     } catch (final IOException e) {
       if (!closed) {
         // a peer can cause this at will; the messages of these exceptions are fixed text and
@@ -149,43 +125,6 @@ public final class SignerServer implements AutoCloseable {
       active.remove(connection);
       connection.close();
     }
-  }
-
-  /**
-   * Whether a LOAD_KEYS has been answered OK since the start, whatever its counts. Until then SIGN
-   * and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a restarted signer that has
-   * lost its keys from one that does not hold a key.
-   */
-  boolean initialized() {
-    return initialized;
-  }
-
-  void markInitialized() {
-    initialized = true;
-  }
-
-  KeyTable keys() {
-    return keys;
-  }
-
-  Blst blst() {
-    return blst;
-  }
-
-  EvidenceProvider evidenceProvider() {
-    return evidenceProvider;
-  }
-
-  int platform() {
-    return platform;
-  }
-
-  String version() {
-    return version;
-  }
-
-  byte[] bootId() {
-    return bootId;
   }
 
   @Override

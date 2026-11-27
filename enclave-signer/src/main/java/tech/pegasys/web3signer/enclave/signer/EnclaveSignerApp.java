@@ -87,14 +87,13 @@ public final class EnclaveSignerApp {
       System.exit(2);
       return;
     }
-    final Blst blst = new Blst(arguments.blstLibrary());
-    final SignerServer server =
-        new SignerServer(
-            arguments.listen().listen(),
-            blst,
+    final SignerContext context =
+        SignerContext.create(
+            new Blst(arguments.blstLibrary()),
             evidenceProviderFor(arguments.platform()),
             arguments.platform(),
             implementationVersion());
+    final SignerServer server = new SignerServer(arguments.listen().listen(), context);
     server.start();
     Log.info(
         "enclave signer "

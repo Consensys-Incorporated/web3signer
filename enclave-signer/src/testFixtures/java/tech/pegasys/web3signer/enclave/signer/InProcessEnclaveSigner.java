@@ -24,17 +24,13 @@ import java.io.UncheckedIOException;
 public final class InProcessEnclaveSigner implements AutoCloseable {
   private static final Blst BLST = new Blst(BlstTestLibrary.path());
 
+  private final SignerContext context;
   private final SignerServer server;
 
   public InProcessEnclaveSigner() {
+    context = SignerContext.create(BLST, new DevEvidenceProvider(), Protocol.PLATFORM_DEV, "test");
     try {
-      server =
-          new SignerServer(
-              EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(),
-              BLST,
-              new DevEvidenceProvider(),
-              Protocol.PLATFORM_DEV,
-              "test");
+      server = new SignerServer(EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(), context);
     } catch (final IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -45,8 +41,8 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
     return server.address();
   }
 
-  public SignerServer server() {
-    return server;
+  public SignerContext context() {
+    return context;
   }
 
   @Override

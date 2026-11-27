@@ -258,7 +258,7 @@ class ProvisioningTest {
     try (Arena arena = Arena.ofConfined()) {
       assertThat(
               signer
-                  .server()
+                  .context()
                   .keys()
                   .addAll(
                       TestEnvelopes.randomBytes(held * 48), arena.allocate(held * 32L, 8), held))

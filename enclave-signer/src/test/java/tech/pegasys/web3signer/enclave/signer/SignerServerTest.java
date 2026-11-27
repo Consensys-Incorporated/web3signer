@@ -52,6 +52,7 @@ class SignerServerTest {
   private static final Blst BLST = new Blst(BlstTestLibrary.path());
 
   private final List<AutoCloseable> resources = new ArrayList<>();
+  private SignerContext context;
   private SignerServer server;
   private final Random random = new Random(1);
 
@@ -64,7 +65,8 @@ class SignerServerTest {
 
   private SignerServer startServer() throws IOException {
     final Listener tcp = EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen();
-    server = new SignerServer(tcp, BLST, new DevEvidenceProvider(), Protocol.PLATFORM_DEV, "test");
+    context = SignerContext.create(BLST, new DevEvidenceProvider(), Protocol.PLATFORM_DEV, "test");
+    server = new SignerServer(tcp, context);
     server.start();
     resources.add(server);
     return server;
@@ -79,8 +81,8 @@ class SignerServerTest {
 
   /** Puts keys into the key table and initializes the signer, as a LOAD_KEYS answered OK would. */
   private void preload(final List<BLSKeyPair> keys) {
-    TestKeys.load(server.keys(), BLST, keys);
-    server.markInitialized();
+    TestKeys.load(context.keys(), BLST, keys);
+    context.initialized().set(true);
   }
 
   private Connection connect() throws IOException {
@@ -177,9 +179,9 @@ class SignerServerTest {
     random.nextBytes(keys);
     try (Arena arena = Arena.ofConfined()) {
       final MemorySegment scalars = arena.allocate(count * 32L, 8);
-      assertThat(server.keys().addAll(keys, scalars, count)).isEqualTo(count);
+      assertThat(context.keys().addAll(keys, scalars, count)).isEqualTo(count);
     }
-    server.markInitialized();
+    context.initialized().set(true);
     final List<byte[]> listed = client().publicKeys();
     assertThat(listed).hasSize(count);
     for (int i = 0; i < count; i++) {
@@ -248,7 +250,7 @@ class SignerServerTest {
   @Test
   void malformedRequestsAreBadRequestsAndKeepTheConnection() throws IOException {
     startServer();
-    server.markInitialized(); // otherwise SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED first
+    context.initialized().set(true); // otherwise SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED
     final Connection connection = connect();
     // SIGN takes a 48-byte public key and a 32-byte signing root, nothing else
     assertThat(exchange(connection, 1, Protocol.SIGN, new byte[79]).kind())
