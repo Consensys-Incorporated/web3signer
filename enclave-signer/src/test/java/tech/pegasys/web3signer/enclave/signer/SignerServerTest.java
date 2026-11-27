@@ -76,6 +76,12 @@ class SignerServerTest {
     return client;
   }
 
+  /** Puts keys into the key table and initializes the signer, as a LOAD_KEYS answered OK would. */
+  private void preload(final List<BLSKeyPair> keys) {
+    TestKeys.load(server.keys(), BLST, keys);
+    server.markInitialized();
+  }
+
   private Connection connect() throws IOException {
     final Connection connection = server.address().connect(5000, 5000);
     resources.add(connection);
@@ -103,7 +109,7 @@ class SignerServerTest {
   @Test
   void statusReportsThePlatformAndKeyCount() throws IOException {
     startServer();
-    TestKeys.load(server.keys(), BLST, TestKeys.random(2));
+    preload(TestKeys.random(2));
     final Status status = client().status();
     assertThat(status.protocolVersion()).isEqualTo(Protocol.VERSION);
     assertThat(status.platformName()).isEqualTo("dev");
@@ -117,7 +123,7 @@ class SignerServerTest {
   void signaturesVerify() throws IOException {
     startServer();
     final List<BLSKeyPair> keys = TestKeys.random(3);
-    TestKeys.load(server.keys(), BLST, keys);
+    preload(keys);
     final EnclaveClient client = client();
     final Bytes root = Bytes.random(32);
     for (final BLSKeyPair key : keys) {
@@ -131,7 +137,7 @@ class SignerServerTest {
   @Test
   void unknownKeyIsRefused() throws IOException {
     startServer();
-    TestKeys.load(server.keys(), BLST, TestKeys.random(1));
+    preload(TestKeys.random(1));
     final byte[] other = publicKey(TestKeys.random(1).get(0));
     assertThatThrownBy(() -> client().sign(other, new byte[32]))
         .isInstanceOfSatisfying(
@@ -140,6 +146,26 @@ class SignerServerTest {
               assertThat(e.result()).isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
               assertThat(e.detail()).isEqualTo("the enclave does not hold this key");
             });
+  }
+
+  @Test
+  void signAndListKeysAreRefusedBeforeAnyLoadAnswerOk() throws IOException {
+    startServer();
+    final Connection connection = connect();
+    final byte[] signRequest =
+        Messages.encodeSignRequest(new SignRequest(new byte[48], new byte[32]));
+    assertThat(exchange(connection, 1, Protocol.SIGN, signRequest).kind())
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+    // checked before the body is decoded: a body of the wrong layout gets the same answer
+    assertThat(exchange(connection, 2, Protocol.SIGN, new byte[79]).kind())
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+    final byte[] listRequest = Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 10));
+    assertThat(exchange(connection, 3, Protocol.GET_PUBLIC_KEYS, listRequest).kind())
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+    assertThat(exchange(connection, 4, Protocol.GET_PUBLIC_KEYS, new byte[8]).kind())
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+    assertThat(exchange(connection, 5, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
   }
 
   @Test
@@ -152,6 +178,7 @@ class SignerServerTest {
       final MemorySegment scalars = arena.allocate(count * 32L, 8);
       assertThat(server.keys().addAll(keys, scalars, count)).isEqualTo(count);
     }
+    server.markInitialized();
     final List<byte[]> listed = client().publicKeys();
     assertThat(listed).hasSize(count);
     for (int i = 0; i < count; i++) {
@@ -200,7 +227,7 @@ class SignerServerTest {
   void pipelinedRequestsAreAnsweredInOrder() throws IOException {
     startServer();
     final List<BLSKeyPair> keys = TestKeys.random(8);
-    TestKeys.load(server.keys(), BLST, keys);
+    preload(keys);
     final Bytes root = Bytes.random(32);
     final Connection connection = connect();
     for (int i = 0; i < 8; i++) {
@@ -220,6 +247,7 @@ class SignerServerTest {
   @Test
   void malformedRequestsAreBadRequestsAndKeepTheConnection() throws IOException {
     startServer();
+    server.markInitialized(); // otherwise SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED first
     final Connection connection = connect();
     // SIGN takes a 48-byte public key and a 32-byte signing root, nothing else
     assertThat(exchange(connection, 1, Protocol.SIGN, new byte[79]).kind())

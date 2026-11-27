@@ -36,6 +36,7 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
@@ -43,7 +44,6 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 
@@ -62,11 +62,14 @@ final class ConnectionHandler {
       Messages.encodeErrorMessage("the enclave does not hold this key");
   private static final byte[] UNWRAP_FAILED_MESSAGE =
       Messages.encodeErrorMessage("the release blob did not open");
+  private static final String NOT_INITIALIZED_TEXT = "no LOAD_KEYS answered OK since the start";
+
+  /** Shared by all connections: SecureRandom is thread-safe. */
+  private static final SecureRandom RANDOM = new SecureRandom();
 
   private final Connection connection;
   private final SignerServer server;
   private final Blst.Scratch scratch;
-  private final SecureRandom random = new SecureRandom();
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -133,6 +136,10 @@ final class ConnectionHandler {
   }
 
   private void sign(final int requestId, final byte[] body) throws IOException {
+    if (!server.initialized()) {
+      refuse(requestId, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_TEXT);
+      return;
+    }
     final SignRequest request;
     try {
       request = Messages.decodeSignRequest(body);
@@ -168,6 +175,10 @@ final class ConnectionHandler {
   }
 
   private void publicKeys(final int requestId, final byte[] body) throws IOException {
+    if (!server.initialized()) {
+      refuse(requestId, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_TEXT);
+      return;
+    }
     final PublicKeysRequest request;
     try {
       request = Messages.decodePublicKeysRequest(body);
@@ -180,7 +191,10 @@ final class ConnectionHandler {
         Messages.encodePublicKeys(server.keys().page(request.offset(), request.limit())));
   }
 
-  /** Back to Idle: drops the pending release key and zeroes the data key. */
+  /**
+   * Back to Idle: drops the pending release key and zeroes the data key array. The JDK's RSA code
+   * keeps {@code BigInteger} copies of the release key's arithmetic that cannot be zeroed.
+   */
   private void discardProvisioningState() {
     pendingKey = null;
     if (dek != null) {
@@ -202,7 +216,7 @@ final class ConnectionHandler {
     try {
       final KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
       // never SecureRandom.getInstanceStrong(): /dev/random can block inside the enclave
-      generator.initialize(2048, random);
+      generator.initialize(2048, RANDOM);
       keyPair = generator.generateKeyPair();
     } catch (final NoSuchAlgorithmException e) {
       Log.error("RSA key generation failed", e);
@@ -270,7 +284,7 @@ final class ConnectionHandler {
     final int count = entries.size(); // 1..MAX_LOAD_KEYS
     final KeyTable keys = server.keys();
     final SealedKeyOpener opener = new SealedKeyOpener(server.blst(), scratch, dek);
-    final Set<String> seen = new HashSet<>();
+    final Set<ByteBuffer> seen = new HashSet<>();
     final byte[] accepted = new byte[count * PUBLIC_KEY_SIZE];
     int acceptedCount = 0;
     int duplicates = 0;
@@ -280,8 +294,8 @@ final class ConnectionHandler {
       try {
         for (final SealedKey entry : entries) {
           final byte[] publicKey = entry.pubKey();
-          final String publicKeyHex = HexFormat.of().formatHex(publicKey);
-          if (keys.contains(publicKey) || seen.contains(publicKeyHex)) {
+          final ByteBuffer publicKeyBuffer = ByteBuffer.wrap(publicKey);
+          if (keys.contains(publicKey) || seen.contains(publicKeyBuffer)) {
             duplicates++;
             continue;
           }
@@ -289,7 +303,7 @@ final class ConnectionHandler {
               scalars.asSlice((long) acceptedCount * Blst.SCALAR_SIZE, Blst.SCALAR_SIZE);
           if (opener.open(entry, scalar)) {
             // only an accepted entry claims its key: a rejected one must not block a valid one
-            seen.add(publicKeyHex);
+            seen.add(publicKeyBuffer);
             System.arraycopy(
                 publicKey, 0, accepted, acceptedCount * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE);
             acceptedCount++;
@@ -298,6 +312,12 @@ final class ConnectionHandler {
           }
         }
         final int added = acceptedCount == 0 ? 0 : keys.addAll(accepted, scalars, acceptedCount);
+        if (added == KeyTable.LIMIT_REACHED) {
+          // nothing was added; the connection stays in DekHeld
+          Log.warn("load keys refused: the signer would hold more than " + Protocol.MAX_KEYS);
+          refuse(requestId, Protocol.KEY_LIMIT_REACHED, "the signer cannot hold that many keys");
+          return;
+        }
         // another connection may have added some of these keys meanwhile
         duplicates += acceptedCount - added;
         Log.info(
@@ -310,11 +330,14 @@ final class ConnectionHandler {
                 + " rejected, "
                 + keys.size()
                 + " in total");
+        // before the answer goes out: a host that sees OK must find the signer initialized
+        server.markInitialized();
         respond(
             requestId,
             Messages.encodeKeyLoadCounts(new KeyLoadCounts(added, duplicates, rejected)));
       } finally {
         scalars.fill((byte) 0);
+        opener.wipe();
       }
     }
   }

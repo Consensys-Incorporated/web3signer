@@ -50,12 +50,17 @@ dependencies {
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.junit.jupiter:junit-jupiter-api'
   testImplementation 'org.junit.jupiter:junit-jupiter-params'
-  testRuntimeOnly 'tech.pegasys:jblst'
   testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine'
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
   testFixturesApi project(':enclave-protocol')
   testFixturesRuntimeOnly 'tech.pegasys:jblst'
+}
+
+// The enclave runs this jar on a jlink'ed java.base: code that needs another JDK module must not
+// compile, instead of failing with NoClassDefFoundError inside the enclave.
+tasks.named('compileJava') {
+  options.compilerArgs += ['--limit-modules', 'java.base']
 }
 
 // -PenclaveArch=amd64|arm64 (Docker's TARGETARCH); unset or empty means the build machine's arch

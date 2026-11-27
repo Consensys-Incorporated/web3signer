@@ -53,6 +53,9 @@ public final class NsmEvidenceProvider implements EvidenceProvider {
   public NsmEvidenceProvider() {
     final Linker linker = Linker.nativeLinker();
     final Linker.Option errno = Linker.Option.captureCallState("errno");
+    // open and ioctl are variadic C functions: the mode of open is not passed, but the call is
+    // still
+    // marked variadic, as the platform's calling convention for them requires
     open =
         linker.downcallHandle(
             linker.defaultLookup().find("open").orElseThrow(),

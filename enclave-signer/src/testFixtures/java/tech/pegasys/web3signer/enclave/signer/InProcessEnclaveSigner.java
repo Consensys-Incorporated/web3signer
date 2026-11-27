@@ -20,6 +20,8 @@ import java.io.UncheckedIOException;
 
 /** An enclave signer with the dev platform on {@code tcp:127.0.0.1:<free port>}, in this JVM. */
 public final class InProcessEnclaveSigner implements AutoCloseable {
+  private static final Blst BLST = new Blst(BlstTestLibrary.path());
+
   private final SignerServer server;
 
   public InProcessEnclaveSigner() {
@@ -31,7 +33,7 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
       server =
           new SignerServer(
               EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(),
-              new Blst(BlstTestLibrary.path()),
+              BLST,
               new DevEvidenceProvider(),
               Protocol.PLATFORM_DEV,
               maxConnections,

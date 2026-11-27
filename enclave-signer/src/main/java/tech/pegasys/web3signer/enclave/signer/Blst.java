@@ -29,8 +29,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 
 /**
- * BLS12-381 through the blst C API (FFM). Proof-of-possession ciphersuite, public keys in G1. Every
- * argument is a native segment; scratch segments belong to one thread ({@link Scratch}).
+ * BLS12-381 through the blst C API (FFM). Proof-of-possession ciphersuite, public keys in G1. The
+ * arguments are native segments, scratch segments belong to one thread ({@link Scratch}); only the
+ * secret of {@link #scalarFromBigEndian} may be a heap array.
  */
 public final class Blst {
   public static final int SCALAR_SIZE = 32;
@@ -51,8 +52,14 @@ public final class Blst {
 
   public Blst(final Path library) {
     final SymbolLookup lookup = SymbolLookup.libraryLookup(library, Arena.global());
+    // critical: a 32-byte limb conversion that calls back into nothing, so it may read the secret
+    // straight from the heap array instead of a native copy that would have to be zeroed
     scalarFromBendian =
-        bind(lookup, "blst_scalar_from_bendian", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
+        bind(
+            lookup,
+            "blst_scalar_from_bendian",
+            FunctionDescriptor.ofVoid(ADDRESS, ADDRESS),
+            Linker.Option.critical(true));
     skCheck = bind(lookup, "blst_sk_check", FunctionDescriptor.of(JAVA_BOOLEAN, ADDRESS));
     skToPkInG1 = bind(lookup, "blst_sk_to_pk_in_g1", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
     p1Compress = bind(lookup, "blst_p1_compress", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
@@ -70,13 +77,17 @@ public final class Blst {
   }
 
   private static MethodHandle bind(
-      final SymbolLookup lookup, final String name, final FunctionDescriptor descriptor) {
+      final SymbolLookup lookup,
+      final String name,
+      final FunctionDescriptor descriptor,
+      final Linker.Option... options) {
     return Linker.nativeLinker()
         .downcallHandle(
             lookup
                 .find(name)
                 .orElseThrow(() -> new IllegalStateException("blst symbol missing: " + name)),
-            descriptor);
+            descriptor,
+            options);
   }
 
   /** Native scratch memory of one thread. Allocation-free signing. */
@@ -87,7 +98,6 @@ public final class Blst {
     final MemorySegment compressedSignature;
     final MemorySegment p1;
     final MemorySegment compressedPublicKey;
-    final MemorySegment bigEndian;
 
     public Scratch(final Arena arena) {
       message = arena.allocate(Protocol.SIGNING_ROOT_SIZE, ALIGNMENT);
@@ -96,12 +106,6 @@ public final class Blst {
       compressedSignature = arena.allocate(Protocol.SIGNATURE_SIZE, ALIGNMENT);
       p1 = arena.allocate(P1_SIZE, ALIGNMENT);
       compressedPublicKey = arena.allocate(Protocol.PUBLIC_KEY_SIZE, ALIGNMENT);
-      bigEndian = arena.allocate(SCALAR_SIZE, ALIGNMENT);
-    }
-
-    /** Zeroes the memory that held secret material. */
-    public void wipe() {
-      bigEndian.fill((byte) 0);
     }
   }
 
@@ -110,18 +114,16 @@ public final class Blst {
   }
 
   /**
-   * Converts a 32-byte big-endian secret into a {@code blst_scalar}. The bytes pass through the
-   * scratch, which is zeroed afterwards.
+   * Converts the 32-byte big-endian secret at {@code secret[offset..]} into a {@code blst_scalar}.
+   * blst reads the array in place, so no copy of the secret is made here.
    */
   public void scalarFromBigEndian(
-      final Scratch scratch, final byte[] secret, final int offset, final MemorySegment scalar) {
-    MemorySegment.copy(secret, offset, scratch.bigEndian, JAVA_BYTE, 0, SCALAR_SIZE);
+      final byte[] secret, final int offset, final MemorySegment scalar) {
     try {
-      scalarFromBendian.invokeExact(scalar, scratch.bigEndian);
+      scalarFromBendian.invokeExact(
+          scalar, MemorySegment.ofArray(secret).asSlice(offset, SCALAR_SIZE));
     } catch (final Throwable t) {
       throw new IllegalStateException("blst_scalar_from_bendian failed", t);
-    } finally {
-      scratch.wipe();
     }
   }
 

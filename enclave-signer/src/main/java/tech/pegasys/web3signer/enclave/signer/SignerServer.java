@@ -22,11 +22,12 @@ import java.lang.foreign.Arena;
 import java.security.SecureRandom;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 /** Accept loop of the enclave signer. One platform thread per connection, up to a maximum. */
 public final class SignerServer implements AutoCloseable {
   public static final int DEFAULT_MAX_CONNECTIONS = 64;
+  private static final long MIN_ACCEPT_BACKOFF_MILLIS = 100;
+  private static final long MAX_ACCEPT_BACKOFF_MILLIS = 1000;
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private final Listener listener;
@@ -38,9 +39,11 @@ public final class SignerServer implements AutoCloseable {
   private final String version;
   private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
   private final Set<Connection> active = ConcurrentHashMap.newKeySet();
-  private final AtomicLong accepted = new AtomicLong();
-  private final AtomicLong refused = new AtomicLong();
   private volatile boolean closed;
+
+  /** False from the start until a LOAD_KEYS is answered OK; see {@link #initialized()}. */
+  private volatile boolean initialized;
+
   private Thread acceptThread;
 
   public SignerServer(
@@ -76,6 +79,8 @@ public final class SignerServer implements AutoCloseable {
   }
 
   private void acceptLoop() {
+    long accepted = 0;
+    long backoff = MIN_ACCEPT_BACKOFF_MILLIS;
     while (!closed) {
       final Connection connection;
       try {
@@ -83,21 +88,50 @@ public final class SignerServer implements AutoCloseable {
       } catch (final IOException e) {
         if (!closed) {
           Log.error("accept failed", e);
+          // while the error lasts (EMFILE, ENOMEM, ...), do not spin on it
+          if (!pause(backoff)) {
+            return;
+          }
+          backoff = Math.min(backoff * 2, MAX_ACCEPT_BACKOFF_MILLIS);
         }
         continue;
       }
+      backoff = MIN_ACCEPT_BACKOFF_MILLIS;
       if (active.size() >= maxConnections) {
-        refused.incrementAndGet();
         Log.warn("refused connection: " + maxConnections + " connections open");
         connection.close();
         continue;
       }
       active.add(connection);
-      final long number = accepted.incrementAndGet();
-      Thread.ofPlatform()
-          .name("enclave-signer-connection-" + number)
-          .daemon(true)
-          .start(() -> serve(connection));
+      if (closed) {
+        // close() may have walked the active connections before this one was added
+        active.remove(connection);
+        connection.close();
+        break;
+      }
+      final long number = ++accepted;
+      try {
+        Thread.ofPlatform()
+            .name("enclave-signer-connection-" + number)
+            .daemon(true)
+            .start(() -> serve(connection));
+      } catch (final RuntimeException | Error e) {
+        // no thread for this connection: give up on it, not on the others
+        active.remove(connection);
+        connection.close();
+        Log.error("connection thread failed", e);
+      }
+    }
+  }
+
+  /** Sleeps; false when interrupted, with the interrupt flag kept. */
+  private static boolean pause(final long millis) {
+    try {
+      Thread.sleep(millis);
+      return true;
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
     }
   }
 
@@ -106,7 +140,9 @@ public final class SignerServer implements AutoCloseable {
       new ConnectionHandler(connection, this, arena).run();
     } catch (final IOException e) {
       if (!closed) {
-        Log.error("connection ended", e);
+        // a peer can cause this at will; the messages of these exceptions are fixed text and
+        // numbers
+        Log.warn("connection ended: " + e.getMessage());
       }
     } catch (final RuntimeException | Error e) {
       Log.error("connection failed", e);
@@ -114,6 +150,19 @@ public final class SignerServer implements AutoCloseable {
       active.remove(connection);
       connection.close();
     }
+  }
+
+  /**
+   * Whether a LOAD_KEYS has been answered OK since the start, whatever its counts. Until then SIGN
+   * and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a restarted signer that has
+   * lost its keys from one that does not hold a key.
+   */
+  boolean initialized() {
+    return initialized;
+  }
+
+  void markInitialized() {
+    initialized = true;
   }
 
   KeyTable keys() {
@@ -138,14 +187,6 @@ public final class SignerServer implements AutoCloseable {
 
   byte[] bootId() {
     return bootId;
-  }
-
-  public int keyCount() {
-    return keys.size();
-  }
-
-  public int activeConnections() {
-    return active.size();
   }
 
   @Override

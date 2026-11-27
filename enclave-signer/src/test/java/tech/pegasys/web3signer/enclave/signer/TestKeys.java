@@ -36,7 +36,6 @@ final class TestKeys {
 
   static int load(final KeyTable table, final Blst blst, final List<BLSKeyPair> keys) {
     try (Arena arena = Arena.ofConfined()) {
-      final Blst.Scratch scratch = new Blst.Scratch(arena);
       final byte[] publicKeys = new byte[keys.size() * 48];
       final MemorySegment scalars = arena.allocate(keys.size() * 32L, 8);
       for (int i = 0; i < keys.size(); i++) {
@@ -44,7 +43,7 @@ final class TestKeys {
         System.arraycopy(
             key.getPublicKey().toBytesCompressed().toArrayUnsafe(), 0, publicKeys, i * 48, 48);
         blst.scalarFromBigEndian(
-            scratch, key.getSecretKey().toBytes().toArrayUnsafe(), 0, scalars.asSlice(i * 32L, 32));
+            key.getSecretKey().toBytes().toArrayUnsafe(), 0, scalars.asSlice(i * 32L, 32));
       }
       return table.addAll(publicKeys, scalars, keys.size());
     }

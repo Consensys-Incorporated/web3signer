@@ -20,11 +20,12 @@ import java.util.Arrays;
  * KeyTransRecipientInfo with RSAES-OAEP and AES-256-CBC content. A JDK-only BER reader.
  *
  * <p>Reader rules: definite and indefinite lengths at every level, indefinite only on constructed
- * tags; no tag number above 30, no length-of-length above 4, no nesting deeper than 8, no element
- * running past its parent, no bytes after the ContentInfo.
+ * tags; no tag number above 30, no length-of-length above 4, no nesting deeper than 12 (the
+ * RSA-OAEP parameters reach 10 when every element has an indefinite length), no element running
+ * past its parent, no bytes after the ContentInfo.
  */
 final class CmsEnvelopedData {
-  private static final int MAX_DEPTH = 8;
+  private static final int MAX_DEPTH = 12;
   private static final int SEQUENCE = 0x30;
   private static final int SET = 0x31;
   private static final int INTEGER = 0x02;

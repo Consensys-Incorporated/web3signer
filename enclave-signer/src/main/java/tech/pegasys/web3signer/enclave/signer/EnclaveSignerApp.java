@@ -108,5 +108,8 @@ public final class EnclaveSignerApp {
             + " cpus, listening on "
             + server.address());
     server.awaitTermination();
+    // nothing closes the server in production, so the accept loop ending means that it failed
+    Log.warn("accept loop ended");
+    System.exit(1);
   }
 }

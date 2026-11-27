@@ -2,19 +2,21 @@
 
 `enclave-signer` is the program that runs inside the enclave. It holds the BLS secret keys and
 signs for Web3Signer over the protocol described in
-[`enclave-protocol/README.md`](../enclave-protocol/README.md). How to deploy it:
-[`deployments/aws-nitro/README.md`](../deployments/aws-nitro/README.md).
+[`enclave-protocol/README.md`](../enclave-protocol/README.md).
 
 ## What runs in the enclave
 
-The enclave image (`docker/Dockerfile.enclave`, assembled by
-`./gradlew :enclave-signer:enclaveImage`) holds:
+The enclave image, built by `docker/Dockerfile.enclave`, holds:
 
-- a `jlink` runtime with `java.base` only;
+- a `jlink` runtime with `java.base` only, built in the Dockerfile. Both modules compile with
+  `--limit-modules java.base`, so code that needs another JDK module does not build;
 - this module's jar and the `enclave-protocol` jar, nothing else. `verifyEnclaveClasspath` fails the
   build when `runtimeClasspath` holds any other dependency;
 - `native/libblst.so`, taken from the `tech.pegasys:jblst` jar for the target architecture
   (`-PenclaveArch=amd64|arm64`).
+
+`./gradlew :enclave-signer:enclaveImage` assembles the jars and the library in
+`enclave-signer/build/enclave-image`, which the Dockerfile copies into the image.
 
 The signer loads `libblst.so` from `--blst-library=<path>`. The library needs `libstdc++.so.6`,
 `libgcc_s.so.1` and `libc.so.6`, which is why the image is based on `distroless/cc`.
@@ -44,4 +46,5 @@ Using jblst's classes in the enclave would bring:
 
 The cost is a binding to maintain: the signatures in `Blst` must match the blst version that jblst
 ships. `BlstTest` checks the binding against Teku's `BLS.sign` for random keys and signing roots,
-so a jblst upgrade that changes the C API fails that test.
+and against the signatures of the Ethereum BLS test vectors, so a jblst upgrade that changes the C
+API fails that test.

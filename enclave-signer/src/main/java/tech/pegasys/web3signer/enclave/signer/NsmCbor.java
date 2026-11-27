@@ -156,11 +156,7 @@ final class NsmCbor {
     }
 
     int mapSize() throws NsmException {
-      final int head = next();
-      if ((head & 0xe0) != MAJOR_MAP || (head & 0x1f) >= 24) {
-        throw new NsmException("unexpected NSM response");
-      }
-      return head & 0x1f;
+      return length(MAJOR_MAP);
     }
 
     String text() throws NsmException {

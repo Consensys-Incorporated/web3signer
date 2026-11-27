@@ -33,6 +33,7 @@ import tech.pegasys.web3signer.enclave.transport.Connection;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.foreign.Arena;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -198,6 +199,9 @@ class ProvisioningTest {
       assertThat(result(() -> session.loadKeys(seal(new byte[32], TestKeys.random(1)))))
           .isEqualTo(Protocol.INVALID_STATE);
     }
+    // a refused load does not initialize the signer
+    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+        .isEqualTo(Protocol.NOT_INITIALIZED);
   }
 
   @Test
@@ -248,17 +252,75 @@ class ProvisioningTest {
   }
 
   @Test
+  void keysPastTheLimitAreRefusedAndTheSessionStaysUsable() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final int held = Protocol.MAX_KEYS - 1;
+    try (Arena arena = Arena.ofConfined()) {
+      assertThat(
+              signer
+                  .server()
+                  .keys()
+                  .addAll(
+                      TestEnvelopes.randomBytes(held * 48), arena.allocate(held * 32L, 8), held))
+          .isEqualTo(held);
+    }
+    final List<BLSKeyPair> keys = TestKeys.random(2);
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, dek);
+      // two new keys do not fit, so neither is added
+      assertThat(result(() -> session.loadKeys(seal(dek, keys))))
+          .isEqualTo(Protocol.KEY_LIMIT_REACHED);
+      assertThat(session.status().keyCount()).isEqualTo(held);
+      // a refused load does not initialize the signer
+      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+          .isEqualTo(Protocol.NOT_INITIALIZED);
+      // the refusal leaves the data key in place: one key fits, then the limit is reached
+      assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
+          .isEqualTo(new KeyLoadCounts(1, 0, 0));
+      // a load answered OK does
+      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+          .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
+      assertThat(result(() -> session.loadKeys(seal(dek, keys.subList(1, 2)))))
+          .isEqualTo(Protocol.KEY_LIMIT_REACHED);
+      // a key that is already loaded is a duplicate, also at the limit
+      assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
+          .isEqualTo(new KeyLoadCounts(0, 1, 0));
+    }
+  }
+
+  @Test
+  void anOkLoadInitializesTheSignerWhateverItsCounts() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+    assertThat(result(client::publicKeys)).isEqualTo(Protocol.NOT_INITIALIZED);
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, dek);
+      // every entry is sealed under another data key, so every one is rejected
+      assertThat(session.loadKeys(seal(TestEnvelopes.randomBytes(32), TestKeys.random(2))))
+          .isEqualTo(new KeyLoadCounts(0, 0, 2));
+    }
+    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+        .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
+    assertThat(client.publicKeys()).isEmpty();
+  }
+
+  @Test
   void invalidEntriesAreRejectedAndNotSignable() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    final List<BLSKeyPair> keys = TestKeys.random(5);
+    final List<BLSKeyPair> keys = TestKeys.random(6);
     final SealedKey good = TestEnvelopes.seal(dek, publicKey(keys.get(0)), secret(keys.get(0)));
-    final byte[] badTag = good.ciphertext().clone();
+    // a valid entry of a key of its own, with its tag changed
+    final SealedKey tagged = TestEnvelopes.seal(dek, publicKey(keys.get(5)), secret(keys.get(5)));
+    final byte[] badTag = tagged.ciphertext().clone();
     badTag[47] ^= 1;
     final List<SealedKey> entries =
         List.of(
             good,
+            // the same entry again: a duplicate
+            good,
             // wrong tag
-            new SealedKey(good.pubKey(), good.nonce(), badTag),
+            new SealedKey(tagged.pubKey(), tagged.nonce(), badTag),
             // another key's public key: the tag verifies, the derived key does not match
             TestEnvelopes.seal(dek, publicKey(keys.get(2)), secret(keys.get(1))),
             // sealed under another data key
@@ -268,9 +330,10 @@ class ProvisioningTest {
             TestEnvelopes.seal(dek, publicKey(keys.get(4)), new byte[32]));
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(1, 1, 3));
+      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(1, 1, 4));
     }
-    for (int i = 1; i < 5; i++) {
+    // the public key of every rejected entry
+    for (final int i : new int[] {2, 3, 4, 5}) {
       final byte[] key = publicKey(keys.get(i));
       assertThat(result(() -> client.sign(key, new byte[32])))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
@@ -319,10 +382,16 @@ class ProvisioningTest {
           .isEqualTo(Protocol.BAD_REQUEST);
       assertThat(exchange(connection, 4, Protocol.LOAD_KEYS, new byte[0]).kind())
           .isEqualTo(Protocol.BAD_REQUEST);
+      // malformed loads do not initialize the signer
+      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+          .isEqualTo(Protocol.NOT_INITIALIZED);
       // the data key survives a malformed request
       final Frame loaded = exchange(connection, 5, Protocol.LOAD_KEYS, request);
       assertThat(Messages.decodeKeyLoadCounts(loaded.body(), 1))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
+      // a load answered OK does
+      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+          .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
     }
   }
 
@@ -362,7 +431,12 @@ class ProvisioningTest {
     assertThat(logText).contains("load keys");
     final List<byte[]> secrets = new ArrayList<>();
     secrets.add(dek);
-    keys.forEach(key -> secrets.add(secret(key)));
+    keys.forEach(
+        key -> {
+          secrets.add(secret(key));
+          // blst keeps the secret as a scalar, in little-endian byte order
+          secrets.add(reversed(secret(key)));
+        });
     for (final byte[] secret : secrets) {
       assertThat(Bytes.wrap(captured).toUnprefixedHexString())
           .doesNotContain(HexFormat.of().formatHex(secret));
@@ -371,6 +445,14 @@ class ProvisioningTest {
           .doesNotContain(HexFormat.of().formatHex(secret))
           .doesNotContain(HexFormat.of().formatHex(secret, 0, 8));
     }
+  }
+
+  private static byte[] reversed(final byte[] bytes) {
+    final byte[] out = new byte[bytes.length];
+    for (int i = 0; i < bytes.length; i++) {
+      out[i] = bytes[bytes.length - 1 - i];
+    }
+    return out;
   }
 
   private static boolean contains(final byte[] haystack, final byte[] needle) {

@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_KEYS;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 
 import java.lang.foreign.Arena;
@@ -19,6 +20,7 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Append-only key set shared by all connections.
@@ -33,6 +35,9 @@ import java.util.List;
  * </ul>
  */
 public final class KeyTable {
+  /** Returned by {@link #addAll} when the new keys would take the table past {@code MAX_KEYS}. */
+  public static final int LIMIT_REACHED = -1;
+
   private static final int CHUNK_KEYS = 1024;
   private static final long HASH_MULTIPLIER = 0x9E37_79B9_7F4A_7C15L;
 
@@ -91,44 +96,69 @@ public final class KeyTable {
 
   /**
    * Copies {@code count} public keys from {@code publicKeys} (48 bytes each) and their scalars from
-   * {@code scalars} (32 bytes each) into the table. Keys already present are skipped.
+   * {@code scalars} (32 bytes each) into the table. Keys already present are skipped and do not
+   * count towards {@code MAX_KEYS}; if the others would take the table past it, nothing is added. A
+   * key repeated inside {@code publicKeys} counts each time for the limit, so callers remove such
+   * repeats first, as {@code ConnectionHandler} does.
    *
-   * @return the number of keys added
+   * @return the number of keys added, or {@link #LIMIT_REACHED}
    */
   public synchronized int addAll(
       final byte[] publicKeys, final MemorySegment scalars, final int count) {
+    // before any secret is copied: arguments that are too small must not fail partway
+    Objects.checkFromIndexSize(0L, (long) count * PUBLIC_KEY_SIZE, publicKeys.length);
+    Objects.checkFromIndexSize(0L, (long) count * Blst.SCALAR_SIZE, scalars.byteSize());
     final Snapshot old = snapshot;
+    int missing = 0;
+    for (int i = 0; i < count; i++) {
+      if (find(old, publicKeys, i * PUBLIC_KEY_SIZE) < 0) {
+        missing++;
+      }
+    }
+    if (old.count + missing > MAX_KEYS) {
+      return LIMIT_REACHED;
+    }
     final int capacity = old.count + count;
     final byte[] keys = Arrays.copyOf(old.publicKeys, capacity * PUBLIC_KEY_SIZE);
     final MemorySegment[] secrets = Arrays.copyOf(old.secrets, capacity);
     int size = old.count;
     final int bits = 64 - Long.numberOfLeadingZeros(Math.max(1, capacity * 2L - 1));
-    final int[] slots = new int[1 << bits];
     final int shift = 64 - bits;
-    for (int i = 0; i < size; i++) {
-      insert(slots, shift, keys, i);
+    final int[] slots;
+    if (old.slots.length == 1 << bits) {
+      // same size and shift: readers keep using the old array, so copy it
+      slots = old.slots.clone();
+    } else {
+      slots = new int[1 << bits];
+      for (int i = 0; i < size; i++) {
+        insert(slots, shift, keys, i);
+      }
     }
     // shares the arrays being filled, so keys added by this call are found too
     final Snapshot building = new Snapshot(size, keys, secrets, slots, shift);
-    for (int i = 0; i < count; i++) {
-      final int from = i * PUBLIC_KEY_SIZE;
-      if (find(building, publicKeys, from) >= 0) {
-        continue;
+    try {
+      for (int i = 0; i < count; i++) {
+        final int from = i * PUBLIC_KEY_SIZE;
+        if (find(building, publicKeys, from) >= 0) {
+          continue;
+        }
+        System.arraycopy(publicKeys, from, keys, size * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE);
+        final MemorySegment secret = allocateSecret();
+        MemorySegment.copy(scalars, i * (long) Blst.SCALAR_SIZE, secret, 0, Blst.SCALAR_SIZE);
+        secrets[size] = secret;
+        insert(slots, shift, keys, size);
+        size++;
       }
-      System.arraycopy(publicKeys, from, keys, size * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE);
-      final MemorySegment secret = allocateSecret();
-      MemorySegment.copy(scalars, i * (long) Blst.SCALAR_SIZE, secret, 0, Blst.SCALAR_SIZE);
-      secrets[size] = secret;
-      insert(slots, shift, keys, size);
-      size++;
+    } catch (final Throwable t) {
+      // the secrets copied so far belong to no snapshot: zero them
+      for (int j = old.count; j < size; j++) {
+        secrets[j].fill((byte) 0);
+      }
+      throw t;
     }
-    snapshot =
-        new Snapshot(
-            size,
-            Arrays.copyOf(keys, size * PUBLIC_KEY_SIZE),
-            Arrays.copyOf(secrets, size),
-            slots,
-            shift);
+    // the arrays may hold unused entries after skipped duplicates; only count says how many are
+    // used
+    snapshot = new Snapshot(size, keys, secrets, slots, shift);
     return size - old.count;
   }
 

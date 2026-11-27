@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
+import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 import java.security.spec.MGF1ParameterSpec;
 import java.util.Arrays;
@@ -45,10 +46,18 @@ final class DekUnwrapper {
     }
   }
 
-  /** Returns the 32-byte data key. */
+  /**
+   * Returns the 32-byte data key.
+   *
+   * <p>The content key and the plaintext are zeroed, the content key is not copied into a {@code
+   * SecretKeySpec}, and the AES cipher is re-initialised with a zero key, which makes the JDK
+   * overwrite the copy of the content key and the key schedule it keeps. The RSA private-key
+   * operation works on {@code BigInteger}s that cannot be zeroed.
+   */
   static byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
     byte[] contentKey = null;
     byte[] content = null;
+    Cipher aes = null;
     try {
       final CmsEnvelopedData envelope = CmsEnvelopedData.parse(blob);
       if (envelope.encryptedContent().length != CONTENT_SIZE) {
@@ -64,11 +73,9 @@ final class DekUnwrapper {
       if (contentKey.length != 32) {
         throw new UnwrapException();
       }
-      final Cipher aes = Cipher.getInstance("AES/CBC/NoPadding");
+      aes = Cipher.getInstance("AES/CBC/NoPadding");
       aes.init(
-          Cipher.DECRYPT_MODE,
-          new SecretKeySpec(contentKey, "AES"),
-          new IvParameterSpec(envelope.iv()));
+          Cipher.DECRYPT_MODE, new BorrowedAesKey(contentKey), new IvParameterSpec(envelope.iv()));
       content = aes.doFinal(envelope.encryptedContent());
       return Arrays.copyOf(content, Protocol.DEK_SIZE);
     } catch (final Exception e) {
@@ -80,6 +87,20 @@ final class DekUnwrapper {
       if (content != null) {
         Arrays.fill(content, (byte) 0);
       }
+      if (aes != null) {
+        clear(aes);
+      }
+    }
+  }
+
+  private static void clear(final Cipher aes) {
+    try {
+      aes.init(
+          Cipher.DECRYPT_MODE,
+          new SecretKeySpec(new byte[32], "AES"),
+          new IvParameterSpec(new byte[16]));
+    } catch (final GeneralSecurityException | RuntimeException e) {
+      Log.warn("could not clear the cipher state");
     }
   }
 }

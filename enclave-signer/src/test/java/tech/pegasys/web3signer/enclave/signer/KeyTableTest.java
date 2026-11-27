@@ -14,10 +14,13 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_KEYS;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
@@ -103,6 +106,48 @@ class KeyTableTest {
     assertThat(add(table, new int[] {20, 20, 21})).isEqualTo(2);
     assertThat(table.size()).isEqualTo(17);
     assertThat(table.contains(publicKey(20))).isTrue();
+  }
+
+  @Test
+  void argumentsThatAreTooSmallAreRefusedAndNothingIsAdded() {
+    final KeyTable table = new KeyTable();
+    assertThat(add(table, 0, 3)).isEqualTo(3);
+    try (Arena arena = Arena.ofConfined()) {
+      final byte[] keys = new byte[3 * 48];
+      for (int i = 0; i < 3; i++) {
+        System.arraycopy(publicKey(10 + i), 0, keys, i * 48, 48);
+      }
+      final MemorySegment scalars = arena.allocate(3 * 32L, 8);
+      // the last key is cut short: copying it would fail after two secrets were copied
+      assertThatThrownBy(() -> table.addAll(Arrays.copyOf(keys, 3 * 48 - 1), scalars, 3))
+          .isInstanceOf(IndexOutOfBoundsException.class);
+      // the last scalar is cut short
+      assertThatThrownBy(() -> table.addAll(keys, scalars.asSlice(0, 3 * 32L - 1), 3))
+          .isInstanceOf(IndexOutOfBoundsException.class);
+    }
+    assertThat(table.size()).isEqualTo(3);
+    assertThat(table.contains(publicKey(10))).isFalse();
+  }
+
+  @Test
+  void keysPastTheLimitAreRefusedAndNoneOfThemIsAdded() {
+    final KeyTable table = new KeyTable();
+    final int held = MAX_KEYS - 10;
+    for (int from = 0; from < held; from += 4096) {
+      add(table, from, Math.min(4096, held - from));
+    }
+    assertThat(table.size()).isEqualTo(held);
+    // 11 new keys do not fit: not even the first ten are added
+    assertThat(add(table, held, 11)).isEqualTo(KeyTable.LIMIT_REACHED);
+    assertThat(table.size()).isEqualTo(held);
+    assertThat(table.contains(publicKey(held))).isFalse();
+    // keys that are already present do not count: 5 present and 10 new fit exactly
+    assertThat(add(table, held - 5, 15)).isEqualTo(10);
+    assertThat(table.size()).isEqualTo(MAX_KEYS);
+    // at the limit, present keys are still duplicates and a new one is refused
+    assertThat(add(table, 0, 5)).isEqualTo(0);
+    assertThat(add(table, MAX_KEYS, 1)).isEqualTo(KeyTable.LIMIT_REACHED);
+    assertThat(table.size()).isEqualTo(MAX_KEYS);
   }
 
   @Test
