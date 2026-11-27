@@ -109,6 +109,18 @@ class KeyTableTest {
   }
 
   @Test
+  void aKeyRepeatedInOneCallCountsOnceForTheLimit() {
+    final KeyTable table = new KeyTable();
+    final int held = MAX_KEYS - 1;
+    for (int from = 0; from < held; from += 4096) {
+      add(table, from, Math.min(4096, held - from));
+    }
+    // room for one more key: the same new key twice is one key
+    assertThat(add(table, new int[] {held, held})).isEqualTo(1);
+    assertThat(table.size()).isEqualTo(MAX_KEYS);
+  }
+
+  @Test
   void argumentsThatAreTooSmallAreRefusedAndNothingIsAdded() {
     final KeyTable table = new KeyTable();
     assertThat(add(table, 0, 3)).isEqualTo(3);
