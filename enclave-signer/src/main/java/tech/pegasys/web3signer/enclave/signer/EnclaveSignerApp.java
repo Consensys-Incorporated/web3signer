@@ -19,51 +19,47 @@ import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Entry point of the enclave signer. The command line is baked into the enclave image; nothing on
  * the wire can change the platform.
  *
  * <pre>
- * --platform=&lt;aws-nitro|dev&gt; --listen=&lt;address&gt; --blst-library=&lt;path&gt; [--max-connections=&lt;n&gt;]
+ * --platform=&lt;aws-nitro|dev&gt; --listen=&lt;address&gt; --blst-library=&lt;path&gt;
  * </pre>
  */
 public final class EnclaveSignerApp {
   private EnclaveSignerApp() {}
 
-  /** Parsed command line. */
-  record Arguments(int platform, EnclaveAddress listen, Path blstLibrary, int maxConnections) {
+  /** Parsed command line: exactly the three options, each given once. */
+  record Arguments(int platform, EnclaveAddress listen, Path blstLibrary) {
+    private static final Set<String> OPTIONS = Set.of("platform", "listen", "blst-library");
 
     static Arguments parse(final String[] args) {
-      Integer platform = null;
-      EnclaveAddress listen = null;
-      Path blstLibrary = null;
-      int maxConnections = SignerServer.DEFAULT_MAX_CONNECTIONS;
+      final Map<String, String> options = new HashMap<>();
       for (final String arg : args) {
         final int equals = arg.indexOf('=');
         if (!arg.startsWith("--") || equals < 0) {
           throw new IllegalArgumentException("Unexpected argument: " + arg);
         }
-        final String value = arg.substring(equals + 1);
-        switch (arg.substring(0, equals)) {
-          case "--platform" -> platform = Protocol.parsePlatform(value);
-          case "--listen" -> listen = EnclaveAddress.parseListen(value);
-          case "--blst-library" -> blstLibrary = Path.of(value);
-          case "--max-connections" -> {
-            maxConnections = Integer.parseInt(value);
-            if (maxConnections < 1) {
-              throw new IllegalArgumentException("--max-connections must be at least 1");
-            }
-          }
-          default -> throw new IllegalArgumentException("Unknown option: " + arg);
+        final String name = arg.substring("--".length(), equals);
+        if (options.put(name, arg.substring(equals + 1)) != null) {
+          throw new IllegalArgumentException("Repeated option: --" + name);
         }
       }
-      if (platform == null || listen == null || blstLibrary == null) {
+      if (!options.keySet().equals(OPTIONS)) {
         throw new IllegalArgumentException(
-            "Usage: --platform=<aws-nitro|dev> --listen=<address> --blst-library=<path>"
-                + " [--max-connections=<n>]");
+            "Usage: --platform=<aws-nitro|dev> --listen=<address> --blst-library=<path>, got "
+                + new TreeSet<>(options.keySet()));
       }
-      return new Arguments(platform, listen, blstLibrary, maxConnections);
+      return new Arguments(
+          Protocol.parsePlatform(options.get("platform")),
+          EnclaveAddress.parseListen(options.get("listen")),
+          Path.of(options.get("blst-library")));
     }
   }
 
@@ -98,7 +94,6 @@ public final class EnclaveSignerApp {
             blst,
             evidenceProviderFor(arguments.platform()),
             arguments.platform(),
-            arguments.maxConnections(),
             implementationVersion());
     server.start();
     Log.info(

@@ -27,10 +27,6 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
   private final SignerServer server;
 
   public InProcessEnclaveSigner() {
-    this(SignerServer.DEFAULT_MAX_CONNECTIONS);
-  }
-
-  public InProcessEnclaveSigner(final int maxConnections) {
     try {
       server =
           new SignerServer(
@@ -38,7 +34,6 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
               BLST,
               new DevEvidenceProvider(),
               Protocol.PLATFORM_DEV,
-              maxConnections,
               "test");
     } catch (final IOException e) {
       throw new UncheckedIOException(e);

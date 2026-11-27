@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Accept loop of the enclave signer. One platform thread per connection, up to a maximum. */
 public final class SignerServer implements AutoCloseable {
-  public static final int DEFAULT_MAX_CONNECTIONS = 64;
+  public static final int MAX_CONNECTIONS = 64;
   private static final long MIN_ACCEPT_BACKOFF_MILLIS = 100;
   private static final long MAX_ACCEPT_BACKOFF_MILLIS = 1000;
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -37,7 +37,6 @@ public final class SignerServer implements AutoCloseable {
   private final Blst blst;
   private final EvidenceProvider evidenceProvider;
   private final int platform;
-  private final int maxConnections;
   private final String version;
   private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
   private final Set<Connection> active = ConcurrentHashMap.newKeySet();
@@ -53,14 +52,12 @@ public final class SignerServer implements AutoCloseable {
       final Blst blst,
       final EvidenceProvider evidenceProvider,
       final int platform,
-      final int maxConnections,
       final String version) {
     this.listener = listener;
     this.keys = new KeyTable();
     this.blst = blst;
     this.evidenceProvider = evidenceProvider;
     this.platform = platform;
-    this.maxConnections = maxConnections;
     this.version = version;
     RANDOM.nextBytes(bootId);
   }
@@ -99,8 +96,8 @@ public final class SignerServer implements AutoCloseable {
         continue;
       }
       backoff = MIN_ACCEPT_BACKOFF_MILLIS;
-      if (active.size() >= maxConnections) {
-        Log.warn("refused connection: " + maxConnections + " connections open");
+      if (active.size() >= MAX_CONNECTIONS) {
+        Log.warn("refused connection: " + MAX_CONNECTIONS + " connections open");
         connection.close();
         continue;
       }

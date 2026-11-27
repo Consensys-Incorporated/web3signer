@@ -64,8 +64,7 @@ class SignerServerTest {
 
   private SignerServer startServer() throws IOException {
     final Listener tcp = EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen();
-    server =
-        new SignerServer(tcp, BLST, new DevEvidenceProvider(), Protocol.PLATFORM_DEV, 64, "test");
+    server = new SignerServer(tcp, BLST, new DevEvidenceProvider(), Protocol.PLATFORM_DEV, "test");
     server.start();
     resources.add(server);
     return server;
@@ -206,7 +205,7 @@ class SignerServerTest {
   @Test
   void connectionAboveTheMaximumIsRefused() throws IOException {
     startServer();
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < SignerServer.MAX_CONNECTIONS; i++) {
       final Connection connection = connect();
       assertThat(exchange(connection, i, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
           .isEqualTo(Protocol.OK);
