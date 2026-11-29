@@ -17,6 +17,7 @@ import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 
 import java.security.SecureRandom;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -26,6 +27,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param keys the keys held, shared by all connections
  * @param blst BLS signing
  * @param evidenceProvider issues the evidence of GET_EVIDENCE
+ * @param unwrappers opens the release blob of UNWRAP_DEK, by {@code Protocol.BLOB_FORMAT_*}; a
+ *     format that is not a key here is unsupported
  * @param platform the platform reported by STATUS
  * @param version the version reported by STATUS
  * @param bootId random per signer instance, reported by STATUS: a host that sees it change knows
@@ -39,6 +42,7 @@ public record SignerContext(
     KeyTable keys,
     Blst blst,
     EvidenceProvider evidenceProvider,
+    Map<Integer, DekUnwrapper> unwrappers,
     int platform,
     String version,
     byte[] bootId,
@@ -48,11 +52,19 @@ public record SignerContext(
   public static SignerContext create(
       final Blst blst,
       final EvidenceProvider evidenceProvider,
+      final Map<Integer, DekUnwrapper> unwrappers,
       final int platform,
       final String version) {
     final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
     new SecureRandom().nextBytes(bootId);
     return new SignerContext(
-        new KeyTable(), blst, evidenceProvider, platform, version, bootId, new AtomicBoolean());
+        new KeyTable(),
+        blst,
+        evidenceProvider,
+        Map.copyOf(unwrappers),
+        platform,
+        version,
+        bootId,
+        new AtomicBoolean());
   }
 }

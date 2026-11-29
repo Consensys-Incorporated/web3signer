@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.signer.aws;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.BorrowedAesKey;
+import tech.pegasys.web3signer.enclave.signer.DekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.Log;
 
 import java.security.GeneralSecurityException;
@@ -27,38 +28,32 @@ import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Opens the release blob (format 1) with the enclave's one-time RSA key.
+ * Opens the KMS {@code CiphertextForRecipient} (blob format 1) with the enclave's one-time RSA key.
  *
- * <p>The content is decrypted with {@code AES/CBC/NoPadding} and must be exactly 48 bytes; the data
- * key is the first 32. The padding block is never inspected, and every failure surfaces as the same
- * {@link UnwrapException} without detail: the parent carries the blob and could otherwise use the
- * enclave as a padding oracle.
+ * <p>The content is 48 bytes: the 32-byte data key and a block of PKCS#7 padding. Only the first
+ * two blocks are decrypted, with {@code AES/CBC/NoPadding}, which is all that CBC needs of the
+ * ciphertext to give them. The padding block is never decrypted, let alone inspected: a check of it
+ * would be a padding oracle that lets the parent, which carries the blob, recover the data key.
+ * Every failure surfaces as the same {@link UnwrapException} without detail.
  */
-public final class DekUnwrapper {
+public final class KmsDekUnwrapper implements DekUnwrapper {
   private static final int CONTENT_SIZE = 48;
-
-  private DekUnwrapper() {}
-
-  /** Any failure while unwrapping. Deliberately carries no detail and no cause. */
-  public static final class UnwrapException extends Exception {
-    private static final long serialVersionUID = 1L;
-
-    UnwrapException() {
-      super("unwrap failed");
-    }
-  }
+  private static final int CONTENT_KEY_SIZE = 32;
+  private static final OAEPParameterSpec OAEP =
+      new OAEPParameterSpec(
+          "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
 
   /**
    * Returns the 32-byte data key.
    *
-   * <p>The content key and the plaintext are zeroed, the content key is not copied into a {@code
-   * SecretKeySpec}, and the AES cipher is re-initialised with a zero key, which makes the JDK
-   * overwrite the copy of the content key and the key schedule it keeps. The RSA private-key
-   * operation works on {@code BigInteger}s that cannot be zeroed.
+   * <p>The content key is zeroed and not copied into a {@code SecretKeySpec}, and the AES cipher is
+   * re-initialised with a zero key, which makes the JDK overwrite the copy of the content key and
+   * the key schedule it keeps. The RSA private-key operation works on {@code BigInteger}s that
+   * cannot be zeroed.
    */
-  public static byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
+  @Override
+  public byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
     byte[] contentKey = null;
-    byte[] content = null;
     Cipher aes = null;
     try {
       final CmsEnvelopedData envelope = CmsEnvelopedData.parse(blob);
@@ -66,28 +61,20 @@ public final class DekUnwrapper {
         throw new UnwrapException();
       }
       final Cipher oaep = Cipher.getInstance("RSA/ECB/OAEPPadding");
-      oaep.init(
-          Cipher.DECRYPT_MODE,
-          rsaKey,
-          new OAEPParameterSpec(
-              "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT));
+      oaep.init(Cipher.DECRYPT_MODE, rsaKey, OAEP);
       contentKey = oaep.doFinal(envelope.encryptedKey());
-      if (contentKey.length != 32) {
+      if (contentKey.length != CONTENT_KEY_SIZE) {
         throw new UnwrapException();
       }
       aes = Cipher.getInstance("AES/CBC/NoPadding");
       aes.init(
           Cipher.DECRYPT_MODE, new BorrowedAesKey(contentKey), new IvParameterSpec(envelope.iv()));
-      content = aes.doFinal(envelope.encryptedContent());
-      return Arrays.copyOf(content, Protocol.DEK_SIZE);
+      return aes.doFinal(envelope.encryptedContent(), 0, Protocol.DEK_SIZE);
     } catch (final Exception e) {
       throw new UnwrapException();
     } finally {
       if (contentKey != null) {
         Arrays.fill(contentKey, (byte) 0);
-      }
-      if (content != null) {
-        Arrays.fill(content, (byte) 0);
       }
       if (aes != null) {
         clear(aes);
@@ -99,7 +86,7 @@ public final class DekUnwrapper {
     try {
       aes.init(
           Cipher.DECRYPT_MODE,
-          new SecretKeySpec(new byte[32], "AES"),
+          new SecretKeySpec(new byte[CONTENT_KEY_SIZE], "AES"),
           new IvParameterSpec(new byte[16]));
     } catch (final GeneralSecurityException | RuntimeException e) {
       Log.warn("could not clear the cipher state");

@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static tech.pegasys.web3signer.enclave.signer.TestEnvelopes.HEX;
 
+import tech.pegasys.web3signer.enclave.signer.DekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.TestEnvelopes;
 
 import java.io.IOException;
@@ -40,7 +41,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-class DekUnwrapperTest {
+class KmsDekUnwrapperTest {
+  private static final DekUnwrapper UNWRAPPER = new KmsDekUnwrapper();
+
   private static KeyPair rsa;
   private static byte[] dek;
   private static byte[] ber;
@@ -55,7 +58,7 @@ class DekUnwrapperTest {
   }
 
   private static byte[] resource(final String name) throws IOException {
-    try (InputStream in = DekUnwrapperTest.class.getResourceAsStream("/" + name)) {
+    try (InputStream in = KmsDekUnwrapperTest.class.getResourceAsStream("/" + name)) {
       return HEX.parseHex(new String(in.readAllBytes(), StandardCharsets.US_ASCII).trim());
     }
   }
@@ -107,16 +110,16 @@ class DekUnwrapperTest {
         new IvParameterSpec(envelope.iv()));
     assertThat(aes.doFinal(envelope.encryptedContent())).isEqualTo(expectedContent);
 
-    assertThat(DekUnwrapper.unwrap(key, cms)).isEqualTo(Arrays.copyOf(expectedContent, 32));
+    assertThat(UNWRAPPER.unwrap(key, cms)).isEqualTo(Arrays.copyOf(expectedContent, 32));
   }
 
   @Test
   void roundTripsBerAndDerEnvelopes() throws Exception {
     assertThat(ber[1] & 0xff).isEqualTo(0x80);
-    assertThat(DekUnwrapper.unwrap(rsa.getPrivate(), ber)).isEqualTo(dek);
+    assertThat(UNWRAPPER.unwrap(rsa.getPrivate(), ber)).isEqualTo(dek);
     final byte[] der = TestEnvelopes.envelope(rsa.getPublic(), dek, false);
     assertThat(der[1] & 0xff).isNotEqualTo(0x80);
-    assertThat(DekUnwrapper.unwrap(rsa.getPrivate(), der)).isEqualTo(dek);
+    assertThat(UNWRAPPER.unwrap(rsa.getPrivate(), der)).isEqualTo(dek);
   }
 
   @Test
@@ -126,7 +129,7 @@ class DekUnwrapperTest {
     for (int i = 0; i < 16; i++) {
       final byte[] tampered = ber.clone();
       tampered[lastBlock + i] ^= 0x01;
-      assertThat(DekUnwrapper.unwrap(rsa.getPrivate(), tampered)).isEqualTo(dek);
+      assertThat(UNWRAPPER.unwrap(rsa.getPrivate(), tampered)).isEqualTo(dek);
     }
   }
 
@@ -134,7 +137,7 @@ class DekUnwrapperTest {
   void tamperedIvGivesAnotherKeyWithoutError() throws Exception {
     final byte[] tampered = ber.clone();
     tampered[indexOf(ber, CmsEnvelopedData.parse(ber).iv())] ^= 0x01;
-    final byte[] other = DekUnwrapper.unwrap(rsa.getPrivate(), tampered);
+    final byte[] other = UNWRAPPER.unwrap(rsa.getPrivate(), tampered);
     assertThat(other).hasSize(32).isNotEqualTo(dek);
   }
 
@@ -153,6 +156,36 @@ class DekUnwrapperTest {
     assertThat(CmsEnvelopedData.parse(envelope).encryptedContent())
         .hasSize(plaintextSize == 16 ? 32 : 64);
     assertUnwrapFails(envelope);
+  }
+
+  /** {@code ber} with the RSA-wrapped content key replaced by a wrapped {@code contentKey}. */
+  private static byte[] withContentKey(final byte[] contentKey) throws Exception {
+    final byte[] wrapped = CmsEnvelopedData.parse(ber).encryptedKey();
+    final Cipher oaep = Cipher.getInstance("RSA/ECB/OAEPPadding");
+    oaep.init(
+        Cipher.ENCRYPT_MODE,
+        rsa.getPublic(),
+        new OAEPParameterSpec(
+            "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT));
+    final byte[] replacement = oaep.doFinal(contentKey);
+    assertThat(replacement).hasSameSizeAs(wrapped);
+    final byte[] blob = ber.clone();
+    System.arraycopy(replacement, 0, blob, indexOf(ber, wrapped), replacement.length);
+    return blob;
+  }
+
+  /** The envelope says AES-256, so a content key of any other size must not be used as AES. */
+  @ParameterizedTest
+  @ValueSource(ints = {16, 24, 31, 33, 48})
+  void aContentKeyOtherThan32BytesFails(final int keySize) throws Exception {
+    assertUnwrapFails(withContentKey(TestEnvelopes.randomBytes(keySize)));
+  }
+
+  @Test
+  void aReplacedContentKeyOf32BytesUnwraps() throws Exception {
+    final byte[] other =
+        UNWRAPPER.unwrap(rsa.getPrivate(), withContentKey(TestEnvelopes.randomBytes(32)));
+    assertThat(other).hasSize(32).isNotEqualTo(dek);
   }
 
   @Test
@@ -178,7 +211,7 @@ class DekUnwrapperTest {
     for (int i = 0; i < 10_000; i++) {
       final byte[] mutated = mutate(ber, random);
       try {
-        final byte[] result = DekUnwrapper.unwrap(rsa.getPrivate(), mutated);
+        final byte[] result = UNWRAPPER.unwrap(rsa.getPrivate(), mutated);
         assertThat(result).hasSize(32);
       } catch (final DekUnwrapper.UnwrapException e) {
         assertThat(e).hasMessage("unwrap failed").hasNoCause();
@@ -211,7 +244,7 @@ class DekUnwrapperTest {
   }
 
   private static void assertUnwrapFails(final byte[] blob) {
-    assertThatThrownBy(() -> DekUnwrapper.unwrap(rsa.getPrivate(), blob))
+    assertThatThrownBy(() -> UNWRAPPER.unwrap(rsa.getPrivate(), blob))
         .isExactlyInstanceOf(DekUnwrapper.UnwrapException.class)
         .hasNoCause();
   }

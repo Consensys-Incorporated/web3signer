@@ -228,7 +228,11 @@ class ProvisioningTest {
         };
     final SignerContext context =
         SignerContext.create(
-            new Blst(BlstTestLibrary.path()), flaky, Protocol.PLATFORM_DEV, "test");
+            new Blst(BlstTestLibrary.path()),
+            flaky,
+            InProcessEnclaveSigner.UNWRAPPERS,
+            Protocol.PLATFORM_DEV,
+            "test");
     final byte[] dek = TestEnvelopes.randomBytes(32);
     try (SignerServer server =
             new SignerServer(EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(), context);

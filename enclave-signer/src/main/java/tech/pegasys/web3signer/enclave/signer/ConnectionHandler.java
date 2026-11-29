@@ -28,7 +28,6 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.signer.aws.DekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -217,11 +216,12 @@ final class ConnectionHandler {
     final PrivateKey key = pendingKey;
     discardProvisioningState();
     final UnwrapDekRequest request = Messages.decodeUnwrapDekRequest(body);
-    if (request.format() != Protocol.BLOB_FORMAT_CMS) {
+    final DekUnwrapper unwrapper = context.unwrappers().get(request.format());
+    if (unwrapper == null) {
       return Reply.refused(UNSUPPORTED, "unsupported blob format " + request.format());
     }
     try {
-      dek = DekUnwrapper.unwrap(key, request.blob());
+      dek = unwrapper.unwrap(key, request.blob());
     } catch (final DekUnwrapper.UnwrapException e) {
       Log.warn("data key unwrap failed");
       return UNWRAP_FAILED;

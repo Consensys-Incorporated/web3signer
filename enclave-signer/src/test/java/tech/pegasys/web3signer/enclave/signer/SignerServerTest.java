@@ -65,7 +65,13 @@ class SignerServerTest {
 
   private SignerServer startServer() throws IOException {
     final Listener tcp = EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen();
-    context = SignerContext.create(BLST, new DevEvidenceProvider(), Protocol.PLATFORM_DEV, "test");
+    context =
+        SignerContext.create(
+            BLST,
+            new DevEvidenceProvider(),
+            InProcessEnclaveSigner.UNWRAPPERS,
+            Protocol.PLATFORM_DEV,
+            "test");
     server = new SignerServer(tcp, context);
     server.start();
     resources.add(server);

@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.aws.KmsDekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.aws.NsmEvidenceProvider;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
@@ -91,6 +92,7 @@ public final class EnclaveSignerApp {
         SignerContext.create(
             new Blst(arguments.blstLibrary()),
             evidenceProviderFor(arguments.platform()),
+            Map.of(Protocol.BLOB_FORMAT_CMS, new KmsDekUnwrapper()),
             arguments.platform(),
             implementationVersion());
     final SignerServer server = new SignerServer(arguments.listen().listen(), context);
