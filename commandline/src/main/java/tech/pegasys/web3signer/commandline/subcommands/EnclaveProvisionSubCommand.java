@@ -33,8 +33,6 @@ import picocli.CommandLine.Option;
         "Load a key bundle into a running enclave signer: get the enclave's evidence, release"
             + " the data key to it, load the keys. Additive.")
 public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
-  // bounds each connect attempt, so that --wait-seconds holds when packets are dropped
-  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
 
   @Option(
       names = "--address",

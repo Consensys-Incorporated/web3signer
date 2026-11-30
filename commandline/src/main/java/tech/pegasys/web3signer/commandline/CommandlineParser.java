@@ -30,8 +30,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import com.google.common.collect.Lists;
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.core.config.Configurator;
 import picocli.CommandLine;
 import picocli.CommandLine.Help.Ansi;
 import picocli.CommandLine.IDefaultValueProvider;
@@ -93,19 +95,30 @@ public class CommandlineParser {
   }
 
   private int executionStrategy(final ParseResult parseResult) {
+    final boolean enclaveTool = isEnclaveToolRequested(parseResult);
     // initialize logging before execution
     if (System.getProperty("log4j.configurationFile") != null
         || System.getProperty("log4j2.configurationFile") != null) {
       LOG.debug("Using custom Log4j configuration file");
     } else {
-      // Apply programmatic configuration
+      // Apply programmatic configuration; the enclave tools print their results on stdout
       LoggingConfigurator.configureLogging(
-          baseCommand.getLogLevel(), baseCommand.getLoggingFormat(), outputWriter);
+          baseCommand.getLogLevel(),
+          baseCommand.getLoggingFormat(),
+          enclaveTool ? errorWriter : outputWriter);
+    }
+    if (enclaveTool) {
+      // at DEBUG the HTTP client logs response bodies, and GenerateDataKey's holds the data key
+      Configurator.setLevel(
+          Map.of(
+              "org.apache.hc.client5.http.wire", Level.INFO,
+              "org.apache.hc.client5.http.headers", Level.INFO,
+              "org.apache.http.wire", Level.INFO,
+              "org.apache.http.headers", Level.INFO));
     }
 
-    // Don't log startup message for any help/version requests, or for the enclave tools, whose
-    // output goes to the same writer
-    if (!isHelpOrVersionRequested(parseResult) && !isEnclaveToolRequested(parseResult)) {
+    // Don't log startup message for any help/version requests, or for the enclave tools
+    if (!isHelpOrVersionRequested(parseResult) && !enclaveTool) {
       // App initialization information
       LOG.info("Starting Web3Signer version {}", ApplicationInfo.version());
       LOG.debug("Command line arguments: {}", String.join(" ", parseResult.originalArgs()));

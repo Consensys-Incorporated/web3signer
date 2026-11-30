@@ -62,6 +62,9 @@ public class EnclaveSubCommand implements Runnable {
       versionProvider = VersionProvider.class,
       mixinStandardHelpOptions = true)
   abstract static class Tool implements Callable<Integer> {
+    // short, so that a --wait-seconds deadline holds when packets to the enclave are dropped
+    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
+
     @Spec CommandSpec spec;
 
     PrintWriter out() {
