@@ -22,8 +22,8 @@ import org.junit.jupiter.api.Test;
 class SignerUnavailableExceptionTest {
 
   @Test
-  void describesAnExceptionWithoutACause() {
-    assertThat(SignerUnavailableException.describe(new IllegalStateException("closed")))
+  void keepsTheMessageOfAnExceptionWithoutACause() {
+    assertThat(SignerUnavailableException.messageWithRootCause(new IllegalStateException("closed")))
         .isEqualTo("closed");
   }
 
@@ -33,21 +33,22 @@ class SignerUnavailableExceptionTest {
         new IllegalStateException(
             "unavailable", new IOException("wrapped", new ConnectException("Connection refused")));
 
-    assertThat(SignerUnavailableException.describe(e)).isEqualTo("unavailable: Connection refused");
+    assertThat(SignerUnavailableException.messageWithRootCause(e))
+        .isEqualTo("unavailable: Connection refused");
   }
 
   @Test
-  void usesTheDeepestCauseThatHasAMessage() {
+  void leavesOutARootCauseWithoutAMessage() {
     final Exception e =
         new IllegalStateException(
             "unavailable", new IOException("Connection reset", new IOException((String) null)));
 
-    assertThat(SignerUnavailableException.describe(e)).isEqualTo("unavailable: Connection reset");
+    assertThat(SignerUnavailableException.messageWithRootCause(e)).isEqualTo("unavailable");
   }
 
   @Test
   void usesTheClassNameWhenThereIsNoMessage() {
-    assertThat(SignerUnavailableException.describe(new NullPointerException()))
+    assertThat(SignerUnavailableException.messageWithRootCause(new NullPointerException()))
         .isEqualTo("NullPointerException");
   }
 
