@@ -43,14 +43,25 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import de.neuland.assertj.logging.ExpectedLogging;
+import de.neuland.assertj.logging.ExpectedLoggingAssertions;
+import de.neuland.assertj.logging.LogEvent;
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 class BlsEnclaveBulkLoaderTest {
+  @RegisterExtension
+  private final ExpectedLogging logging = ExpectedLogging.forSource(BlsEnclaveBulkLoader.class);
 
-  private record Parameters(String address, int maxConnections) implements EnclaveSignerParameters {
+  private record Parameters(String address, int maxConnections, int requestTimeoutMillis)
+      implements EnclaveSignerParameters {
     Parameters(final String address) {
       this(address, 4);
+    }
+
+    Parameters(final String address, final int maxConnections) {
+      this(address, maxConnections, 5000);
     }
 
     @Override
@@ -70,7 +81,7 @@ class BlsEnclaveBulkLoaderTest {
 
     @Override
     public int getRequestTimeoutMillis() {
-      return 5000;
+      return requestTimeoutMillis;
     }
   }
 
@@ -121,6 +132,21 @@ class BlsEnclaveBulkLoaderTest {
       final MappedResults<ArtifactSigner> reloaded = loader.load();
       assertThat(reloaded.getErrorCount()).isEqualTo(1);
       assertThat(reloaded.getValues()).containsExactlyElementsOf(loaded.getValues());
+      // an outage needs no stack trace
+      ExpectedLoggingAssertions.assertThat(logging)
+          .hasNoErrorMessage()
+          .warningMessages()
+          .allSatisfy(event -> assertThat(event.getThrowable()).isNull())
+          .extracting(LogEvent::getMessage)
+          .satisfiesExactly(
+              message ->
+                  assertThat(message)
+                      .startsWith(
+                          "Unable to load keys from the enclave signer: "
+                              + "Enclave signer unavailable: "),
+              message ->
+                  assertThat(message)
+                      .isEqualTo("Keeping 2 enclave signer keys from the last successful load"));
     } finally {
       enclave.close();
     }
@@ -155,6 +181,17 @@ class BlsEnclaveBulkLoaderTest {
       final MappedResults<ArtifactSigner> reloaded = loader.load();
       assertThat(reloaded.getErrorCount()).isEqualTo(1);
       assertThat(reloaded.getValues()).containsExactlyElementsOf(loaded.getValues());
+      // anything other than an outage is logged with its stack trace
+      ExpectedLoggingAssertions.assertThat(logging)
+          .errorMessages()
+          .singleElement()
+          .satisfies(
+              event -> {
+                assertThat(event.getMessage())
+                    .isEqualTo("Unable to load keys from the enclave signer");
+                assertThat(event.getThrowable())
+                    .isInstanceOf(UnsupportedProtocolVersionException.class);
+              });
     }
   }
 
@@ -197,6 +234,14 @@ class BlsEnclaveBulkLoaderTest {
       final MappedResults<ArtifactSigner> result = loader.load();
       assertThat(result.getErrorCount()).isEqualTo(1);
       assertThat(result.getValues()).isEmpty();
+      // not provisioned yet counts as an outage, and there are no keys to keep
+      ExpectedLoggingAssertions.assertThat(logging)
+          .hasNoErrorMessage()
+          .warningMessages()
+          .extracting(LogEvent::getMessage)
+          .containsExactly(
+              "Unable to load keys from the enclave signer: "
+                  + "Enclave signer refused GET_PUBLIC_KEYS: NOT_INITIALIZED (no keys loaded)");
     }
   }
 
@@ -297,6 +342,19 @@ class BlsEnclaveBulkLoaderTest {
   }
 
   @Test
+  void statusUsesTheRequestTimeoutWhenItIsShorter() throws Exception {
+    // accepts connections (backlog) but never reads or answers
+    try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        BlsEnclaveBulkLoader loader =
+            new BlsEnclaveBulkLoader(
+                new Parameters("tcp:127.0.0.1:" + silent.getLocalPort(), 4, 100))) {
+      assertThatThrownBy(loader::status)
+          .isInstanceOf(SignerUnavailableException.class)
+          .hasMessageContaining("did not answer within 100 ms");
+    }
+  }
+
+  @Test
   void returnsAnErrorResultWhenNothingListens() {
     try (BlsEnclaveBulkLoader loader =
         new BlsEnclaveBulkLoader(new Parameters("tcp:127.0.0.1:1"))) {
@@ -370,6 +428,13 @@ class BlsEnclaveBulkLoaderTest {
     assertThatThrownBy(() -> new BlsEnclaveBulkLoader(new Parameters("tcp:127.0.0.1:1", 1)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("at least 2");
+  }
+
+  @Test
+  void rejectsARequestTimeoutUnderOneMillisecond() {
+    assertThatThrownBy(() -> new BlsEnclaveBulkLoader(new Parameters("tcp:127.0.0.1:1", 4, 0)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("request timeout");
   }
 
   @Test

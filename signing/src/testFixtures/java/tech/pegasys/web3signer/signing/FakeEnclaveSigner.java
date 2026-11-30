@@ -109,13 +109,16 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return peakConnections.get();
   }
 
-  /** Holds every later {@code SIGN} without answering until {@link #releaseSigning}. */
+  /**
+   * Holds every later {@code SIGN} without answering until {@link #releaseSigning}. Forgets the
+   * requests held before, so {@link #awaitHeldSign} waits for one held from now on.
+   */
   public void holdSigning() {
     heldSigns.drainPermits();
     signingRelease = new CountDownLatch(1);
   }
 
-  /** Waits until a {@code SIGN} is being held. */
+  /** Waits until a {@code SIGN} is being held, and throws if none is within 5 s. */
   public void awaitHeldSign() throws InterruptedException {
     if (!heldSigns.tryAcquire(5, TimeUnit.SECONDS)) {
       throw new IllegalStateException("No SIGN was held within 5 s");
@@ -254,7 +257,10 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return new Frame(request.requestId(), result, Messages.encodeErrorMessage(message));
   }
 
-  /** Stops listening and drops every open connection, like a stopped enclave. */
+  /**
+   * Stops listening and drops every open connection, like a stopped enclave. Releases any held
+   * {@code SIGN} first.
+   */
   @Override
   public void close() {
     releaseSigning();

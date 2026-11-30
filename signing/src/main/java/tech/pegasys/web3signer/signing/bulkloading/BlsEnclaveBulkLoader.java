@@ -106,6 +106,12 @@ public class BlsEnclaveBulkLoader implements Closeable {
     }
   }
 
+  /**
+   * Loads one signer per key the enclave signer holds.
+   *
+   * @return the signers with no errors, or after a failure the signers of the last successful load
+   *     with one error
+   */
   public MappedResults<ArtifactSigner> load() {
     try {
       final List<ArtifactSigner> signers = new ArrayList<>();

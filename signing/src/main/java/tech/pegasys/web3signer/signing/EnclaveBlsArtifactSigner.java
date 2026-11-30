@@ -32,6 +32,8 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner, DeletableKey {
   private final String identifier;
 
   /**
+   * A signer for {@code publicKey} that signs through {@code client}.
+   *
    * @throws IllegalArgumentException when the public key is not 48 bytes
    */
   public EnclaveBlsArtifactSigner(final EnclaveClient client, final byte[] publicKey) {
@@ -57,6 +59,8 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner, DeletableKey {
    *     signing roots only, so the signing extension endpoint is not available for enclave keys
    * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
    *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
+   * @throws EnclaveException when the enclave signer refuses for any other reason, for example
+   *     {@code BAD_REQUEST} or {@code INTERNAL_ERROR}
    */
   @Override
   public BlsArtifactSignature sign(final Bytes message) {

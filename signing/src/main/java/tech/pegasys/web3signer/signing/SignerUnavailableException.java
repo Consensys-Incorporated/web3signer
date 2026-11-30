@@ -22,8 +22,6 @@ import com.google.common.base.Throwables;
  * cause's message.
  */
 public class SignerUnavailableException extends RuntimeException {
-  private static final long serialVersionUID = 1L;
-
   /**
    * The message is "Signer unavailable: " followed by {@link #messageWithRootCause} of the cause.
    */
