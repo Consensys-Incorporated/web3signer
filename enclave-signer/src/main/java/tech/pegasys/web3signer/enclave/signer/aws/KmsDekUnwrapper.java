@@ -30,15 +30,17 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * Opens the KMS {@code CiphertextForRecipient} (blob format 1) with the enclave's one-time RSA key.
  *
- * <p>The content is 48 bytes: the 32-byte data key and a block of PKCS#7 padding. Only the first
- * two blocks are decrypted, with {@code AES/CBC/NoPadding}, which is all that CBC needs of the
- * ciphertext to give them. The padding block is never decrypted, let alone inspected: a check of it
- * would be a padding oracle that lets the parent, which carries the blob, recover the data key.
- * Every failure surfaces as the same {@link UnwrapException} without detail.
+ * <p>The message says which AES-CBC it was encrypted with, and the RSA-wrapped content key must be
+ * of that size. The content is 48 bytes: a 32-byte data key and a block of PKCS#7 padding, which is
+ * the size of a data key that fits the AES-256 of the sealed keys (a longer or shorter key would
+ * only show later, as every entry failing its tag). Only the first two blocks are decrypted, with
+ * {@code AES/CBC/NoPadding}, which is all that CBC needs of the ciphertext to give them. The
+ * padding block is never decrypted, so nothing about it can be learned from the outcome. Every
+ * failure surfaces as the same {@link UnwrapException} without detail.
  */
 public final class KmsDekUnwrapper implements DekUnwrapper {
   private static final int CONTENT_SIZE = 48;
-  private static final int CONTENT_KEY_SIZE = 32;
+  private static final int ZERO_KEY_SIZE = 32;
   private static final OAEPParameterSpec OAEP =
       new OAEPParameterSpec(
           "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
@@ -63,7 +65,7 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
       final Cipher oaep = Cipher.getInstance("RSA/ECB/OAEPPadding");
       oaep.init(Cipher.DECRYPT_MODE, rsaKey, OAEP);
       contentKey = oaep.doFinal(envelope.encryptedKey());
-      if (contentKey.length != CONTENT_KEY_SIZE) {
+      if (contentKey.length != envelope.contentKeySize()) {
         throw new UnwrapException();
       }
       aes = Cipher.getInstance("AES/CBC/NoPadding");
@@ -86,7 +88,7 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
     try {
       aes.init(
           Cipher.DECRYPT_MODE,
-          new SecretKeySpec(new byte[CONTENT_KEY_SIZE], "AES"),
+          new SecretKeySpec(new byte[ZERO_KEY_SIZE], "AES"),
           new IvParameterSpec(new byte[16]));
     } catch (final GeneralSecurityException | RuntimeException e) {
       Log.warn("could not clear the cipher state");

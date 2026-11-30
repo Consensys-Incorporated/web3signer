@@ -32,6 +32,7 @@ import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cms.CMSAlgorithm;
@@ -60,11 +61,24 @@ public final class TestEnvelopes {
   }
 
   /**
-   * CMS EnvelopedData: RSA-OAEP SHA-256/MGF1 SHA-256, subject key identifier recipient, AES-256-CBC
-   * content. {@code stream} gives BER with indefinite lengths, otherwise DER.
+   * An envelope with AES-256-CBC content, see {@link #envelope(PublicKey, byte[], boolean,
+   * ASN1ObjectIdentifier)}.
    */
   public static byte[] envelope(
       final PublicKey recipient, final byte[] plaintext, final boolean stream) {
+    return envelope(recipient, plaintext, stream, CMSAlgorithm.AES256_CBC);
+  }
+
+  /**
+   * CMS EnvelopedData: RSA-OAEP SHA-256/MGF1 SHA-256, subject key identifier recipient, content
+   * encrypted with the AES-CBC variant {@code cipher} ({@code CMSAlgorithm.AES*_CBC}). {@code
+   * stream} gives BER with indefinite lengths, otherwise DER.
+   */
+  public static byte[] envelope(
+      final PublicKey recipient,
+      final byte[] plaintext,
+      final boolean stream,
+      final ASN1ObjectIdentifier cipher) {
     try {
       final byte[] subjectKeyId =
           MessageDigest.getInstance("SHA-256").digest(recipient.getEncoded());
@@ -76,8 +90,7 @@ public final class TestEnvelopes {
                       "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT));
       final JceKeyTransRecipientInfoGenerator recipientInfo =
           new JceKeyTransRecipientInfoGenerator(subjectKeyId, oaep, recipient);
-      final OutputEncryptor encryptor =
-          new JceCMSContentEncryptorBuilder(CMSAlgorithm.AES256_CBC).build();
+      final OutputEncryptor encryptor = new JceCMSContentEncryptorBuilder(cipher).build();
       if (stream) {
         final CMSEnvelopedDataStreamGenerator generator = new CMSEnvelopedDataStreamGenerator();
         generator.addRecipientInfoGenerator(recipientInfo);

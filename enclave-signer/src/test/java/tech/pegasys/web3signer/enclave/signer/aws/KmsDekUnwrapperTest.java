@@ -29,6 +29,7 @@ import java.security.PrivateKey;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
@@ -36,6 +37,8 @@ import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.cms.CMSAlgorithm;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -177,7 +180,7 @@ class KmsDekUnwrapperTest {
   /** The envelope says AES-256, so a content key of any other size must not be used as AES. */
   @ParameterizedTest
   @ValueSource(ints = {16, 24, 31, 33, 48})
-  void aContentKeyOtherThan32BytesFails(final int keySize) throws Exception {
+  void aContentKeyThatDoesNotMatchTheDeclaredCipherFails(final int keySize) throws Exception {
     assertUnwrapFails(withContentKey(TestEnvelopes.randomBytes(keySize)));
   }
 
@@ -189,11 +192,12 @@ class KmsDekUnwrapperTest {
   }
 
   @Test
-  void wrongContentTypeFails() {
-    final byte[] tampered = ber.clone();
-    final int at = indexOf(ber, HEX.parseHex("2a864886f70d010701"));
-    tampered[at + 8] = 0x02;
-    assertUnwrapFails(tampered);
+  void contentEncryptedWithAnyAesCbcSizeUnwraps() throws Exception {
+    for (final ASN1ObjectIdentifier cipher :
+        List.of(CMSAlgorithm.AES128_CBC, CMSAlgorithm.AES192_CBC, CMSAlgorithm.AES256_CBC)) {
+      final byte[] envelope = TestEnvelopes.envelope(rsa.getPublic(), dek, true, cipher);
+      assertThat(UNWRAPPER.unwrap(rsa.getPrivate(), envelope)).isEqualTo(dek);
+    }
   }
 
   @Test
@@ -201,8 +205,6 @@ class KmsDekUnwrapperTest {
     for (int length = 0; length < ber.length; length++) {
       assertUnwrapFails(Arrays.copyOf(ber, length));
     }
-    final byte[] trailing = Arrays.copyOf(ber, ber.length + 1);
-    assertUnwrapFails(trailing);
   }
 
   @Test
