@@ -16,7 +16,6 @@ import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 
-import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import picocli.CommandLine.Command;
@@ -55,8 +54,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   int execute() throws InterruptedException {
     final long deadline = System.nanoTime() + seconds(waitSeconds, "--wait-seconds", 0).toNanos();
     try (EnclaveClient client =
-        EnclaveClient.create(
-            address(address), new EnclaveClient.Options(1, Duration.ofSeconds(2)))) {
+        EnclaveClient.create(address(address), new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
       String problem;
       while (true) {
         try {

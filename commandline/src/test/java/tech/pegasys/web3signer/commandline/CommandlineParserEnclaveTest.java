@@ -21,14 +21,21 @@ import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -287,6 +294,60 @@ class CommandlineParserEnclaveTest {
     assertThat(commandError.toString())
         .startsWith("Error parsing parameters: ")
         .doesNotContain("missing");
+  }
+
+  @Test
+  void sealAtDebugLevelLogsToStderrWithoutTheDataKey() throws IOException {
+    final byte[] dataKey = new byte[32];
+    Arrays.fill(dataKey, (byte) 0x5a);
+    final String plaintext = Base64.getEncoder().encodeToString(dataKey);
+    final String keyArn = "arn:aws:kms:us-east-1:111122223333:key/test";
+    // stands in for KMS GenerateDataKey, whose answer carries the plaintext data key
+    final HttpServer kms =
+        HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+    kms.createContext(
+        "/",
+        exchange -> {
+          exchange.getRequestBody().readAllBytes();
+          final byte[] body =
+              ("{\"KeyId\":\""
+                      + keyArn
+                      + "\",\"Plaintext\":\""
+                      + plaintext
+                      + "\",\"CiphertextBlob\":\"AQID\"}")
+                  .getBytes(StandardCharsets.UTF_8);
+          exchange.getResponseHeaders().add("Content-Type", "application/x-amz-json-1.1");
+          exchange.sendResponseHeaders(200, body.length);
+          exchange.getResponseBody().write(body);
+          exchange.close();
+        });
+    kms.start();
+    final Map<String, String> properties =
+        Map.of(
+            "aws.endpointUrlKms", "http://127.0.0.1:" + kms.getAddress().getPort(),
+            "aws.accessKeyId", "test",
+            "aws.secretAccessKey", "test");
+    properties.forEach(System::setProperty);
+    try {
+      final Path raw =
+          Files.writeString(
+              dir.resolve("raw.txt"),
+              FakeEnclaveSigner.randomKeys(1).get(0).getSecretKey().toBytes().toHexString());
+      final int result =
+          parser.parseCommandLine(
+              "--logging=DEBUG",
+              "enclave",
+              "seal",
+              "--aws-kms-key-id=" + keyArn,
+              "--raw-keys-file=" + raw,
+              "--output=" + dir.resolve("out.json"));
+      assertThat(result).as(commandError.toString()).isZero();
+      assertThat(commandOutput.toString()).startsWith("Sealed 1 keys").doesNotContain("DEBUG");
+      assertThat(commandError.toString()).contains("DEBUG").doesNotContain(plaintext);
+    } finally {
+      properties.keySet().forEach(System::clearProperty);
+      kms.stop(0);
+    }
   }
 
   @Test
