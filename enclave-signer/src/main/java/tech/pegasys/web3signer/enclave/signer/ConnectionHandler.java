@@ -40,7 +40,6 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
-import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.List;
 
@@ -61,9 +60,6 @@ final class ConnectionHandler {
       Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
   private static final Reply NOT_INITIALIZED =
       Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
-
-  /** Shared by all connections: SecureRandom is thread-safe. */
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   @SuppressWarnings("ArrayRecordComponent")
   private record Reply(int result, byte[] body) {
@@ -93,7 +89,7 @@ final class ConnectionHandler {
   }
 
   /** A new RSA-2048 release key; only provisioning connections need one. */
-  private static KeyPair newReleaseKey() {
+  private KeyPair newReleaseKey() {
     final KeyPairGenerator generator;
     try {
       generator = KeyPairGenerator.getInstance("RSA");
@@ -101,7 +97,7 @@ final class ConnectionHandler {
       throw new IllegalStateException("RSA is not available", e);
     }
     // never SecureRandom.getInstanceStrong(): /dev/random can block inside the enclave
-    generator.initialize(2048, RANDOM);
+    generator.initialize(2048, context.random());
     return generator.generateKeyPair();
   }
 
