@@ -59,12 +59,12 @@ class EnclaveBlsArtifactSignerTest {
     // accepts connections (backlog) but never reads or answers
     try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         EnclaveClient client =
-            client(EnclaveAddress.parseConnect("tcp:127.0.0.1:" + silent.getLocalPort()), 200)) {
+            client(EnclaveAddress.tcp("127.0.0.1", silent.getLocalPort()), 200)) {
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
       assertThatThrownBy(() -> signer.sign(root))
           .isInstanceOf(SignerUnavailableException.class)
-          .hasMessageStartingWith("Signer unavailable: ")
+          .hasMessageStartingWith("Signer unavailable: Enclave signer did not answer within 200 ms")
           .hasCauseInstanceOf(EnclaveUnavailableException.class);
     }
   }
@@ -104,12 +104,28 @@ class EnclaveBlsArtifactSignerTest {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
-      enclave.refuseSigning(Protocol.BAD_REQUEST);
+      enclave.refuse(Protocol.SIGN, Protocol.BAD_REQUEST);
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
       assertThatThrownBy(() -> signer.sign(root))
           .isExactlyInstanceOf(EnclaveException.class)
           .hasMessageStartingWith("Enclave signer refused SIGN: BAD_REQUEST");
+    }
+  }
+
+  @Test
+  void keyIsNotDeletable() {
+    try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
+      assertThat(new EnclaveBlsArtifactSigner(client, publicKey).isDeletable()).isFalse();
+    }
+  }
+
+  @Test
+  void rejectsAPublicKeyOfTheWrongSize() {
+    try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
+      assertThatThrownBy(() -> new EnclaveBlsArtifactSigner(client, new byte[47]))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("BLS public key must be 48 bytes, not 47");
     }
   }
 

@@ -13,30 +13,30 @@
 package tech.pegasys.web3signer.signing;
 
 /**
- * A signer could not produce a signature because the service holding its key is unreachable or
- * cannot use the key right now, for example a stopped enclave signer. The condition is expected to
- * clear once that service is back. The message is meant for the API client and the log, and already
- * includes the cause's message.
+ * The service holding a signer's key is unreachable or cannot use the key, for example a stopped
+ * enclave signer. This usually clears once that service is back. The message already includes the
+ * cause's message.
  */
 public class SignerUnavailableException extends RuntimeException {
   private static final long serialVersionUID = 1L;
 
-  public SignerUnavailableException(final String message, final Throwable cause) {
-    super(message, cause);
-  }
-
-  /** The message carries the cause's message and its root cause's message. */
+  /** The message is "Signer unavailable: " followed by {@link #describe} of the cause. */
   public SignerUnavailableException(final Throwable cause) {
     super("Signer unavailable: " + describe(cause), cause);
   }
 
-  private static String describe(final Throwable e) {
+  /**
+   * The message of {@code e}, or its class name when it has none, followed by the message of its
+   * deepest cause that has one.
+   */
+  public static String describe(final Throwable e) {
+    final String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     String rootCauseMessage = null;
     for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
       if (cause.getMessage() != null) {
         rootCauseMessage = cause.getMessage();
       }
     }
-    return rootCauseMessage == null ? e.getMessage() : e.getMessage() + ": " + rootCauseMessage;
+    return rootCauseMessage == null ? message : message + ": " + rootCauseMessage;
   }
 }

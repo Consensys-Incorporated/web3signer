@@ -22,7 +22,7 @@ import java.util.Objects;
 import com.google.common.base.MoreObjects;
 import org.apache.tuweni.bytes.Bytes;
 
-public class BlsArtifactSigner implements ArtifactSigner {
+public class BlsArtifactSigner implements ArtifactSigner, DeletableKey {
 
   private final BLSKeyPair keyPair;
   private final SignerOrigin origin;
@@ -59,8 +59,13 @@ public class BlsArtifactSigner implements ArtifactSigner {
   }
 
   // only signers loaded from key store files are editable, everything else is read only
+  @Override
+  public boolean isDeletable() {
+    return origin == SignerOrigin.FILE_KEYSTORE;
+  }
+
   public boolean isReadOnlyKey() {
-    return origin != SignerOrigin.FILE_KEYSTORE;
+    return !isDeletable();
   }
 
   @Override

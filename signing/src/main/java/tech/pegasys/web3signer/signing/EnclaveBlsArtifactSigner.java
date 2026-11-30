@@ -12,14 +12,13 @@
  */
 package tech.pegasys.web3signer.signing;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import tech.pegasys.teku.bls.BLSSignature;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.signing.util.IdentifierUtils;
-
-import java.util.HexFormat;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -27,15 +26,23 @@ import org.apache.tuweni.bytes.Bytes;
  * A BLS signer whose secret key lives in an enclave signer. Read-only: the key cannot be deleted or
  * replaced through Web3Signer.
  */
-public class EnclaveBlsArtifactSigner implements ArtifactSigner {
+public class EnclaveBlsArtifactSigner implements ArtifactSigner, DeletableKey {
   private final EnclaveClient client;
   private final byte[] publicKey;
   private final String identifier;
 
+  /**
+   * @throws IllegalArgumentException when the public key is not 48 bytes
+   */
   public EnclaveBlsArtifactSigner(final EnclaveClient client, final byte[] publicKey) {
+    checkArgument(
+        publicKey.length == Protocol.PUBLIC_KEY_SIZE,
+        "BLS public key must be %s bytes, not %s",
+        Protocol.PUBLIC_KEY_SIZE,
+        publicKey.length);
     this.client = client;
     this.publicKey = publicKey.clone();
-    this.identifier = IdentifierUtils.normaliseIdentifier(HexFormat.of().formatHex(publicKey));
+    this.identifier = Bytes.wrap(publicKey).toHexString();
   }
 
   @Override
@@ -70,13 +77,19 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
       }
       throw e;
     }
-    // lazy: no point decompression
+    // lazy, so the signature isn't decompressed
     return new BlsArtifactSignature(BLSSignature.fromBytesCompressed(Bytes.wrap(signature)));
   }
 
   @Override
   public KeyType getKeyType() {
     return KeyType.BLS;
+  }
+
+  /** The key lives in the enclave signer, so deleting it here would only stop it signing. */
+  @Override
+  public boolean isDeletable() {
+    return false;
   }
 
   @Override

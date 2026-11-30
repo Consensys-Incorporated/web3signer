@@ -29,7 +29,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-import com.google.common.base.Throwables;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -55,7 +54,7 @@ public class BlsEnclaveBulkLoader implements Closeable {
    */
   public record EnclaveSignerStatus(long keyCount, String bootId) {}
 
-  private final EnclaveSignerParameters parameters;
+  private final EnclaveAddress address;
   private final EnclaveClient client;
   private final EnclaveClient statusClient;
   private volatile List<ArtifactSigner> lastLoaded = List.of();
@@ -63,18 +62,23 @@ public class BlsEnclaveBulkLoader implements Closeable {
   /**
    * Creates the clients without connecting; connections are opened on demand.
    *
-   * @throws IllegalArgumentException when the enclave signer address is invalid
+   * @throws IllegalArgumentException when the enclave signer address is invalid, the max
+   *     connections are fewer than 2 or the request timeout is under 1 ms
    */
   public BlsEnclaveBulkLoader(final EnclaveSignerParameters parameters) {
-    this.parameters = parameters;
-    final EnclaveAddress address = EnclaveAddress.parseConnect(parameters.getAddress());
+    address = EnclaveAddress.parseConnect(parameters.getAddress());
+    if (parameters.getMaxConnections() < 2) {
+      throw new IllegalArgumentException(
+          "Enclave signer max connections must be at least 2, one for the status check: "
+              + parameters.getMaxConnections());
+    }
     client =
         EnclaveClient.create(
             address,
             new EnclaveClient.Options(
-                parameters.getConnections(),
+                parameters.getMaxConnections() - 1,
                 Duration.ofMillis(parameters.getRequestTimeoutMillis())));
-    // a client of its own with a short timeout, so that status() never waits behind signing
+    // the last connection, with a short timeout, so that status() never waits behind signing
     statusClient =
         EnclaveClient.create(
             address,
@@ -107,16 +111,22 @@ public class BlsEnclaveBulkLoader implements Closeable {
       for (final byte[] publicKey : client.publicKeys()) {
         signers.add(new EnclaveBlsArtifactSigner(client, publicKey));
       }
-      LOG.info("Enclave signer at {}: {} keys", parameters.getAddress(), signers.size());
+      LOG.info("Enclave signer at {}: {} keys", address, signers.size());
       lastLoaded = List.copyOf(signers);
       return MappedResults.newInstance(signers, 0);
     } catch (final RuntimeException e) {
       if (isOutage(e)) {
-        LOG.warn("Unable to load keys from the enclave signer: {}", reason(e));
+        LOG.warn(
+            "Unable to load keys from the enclave signer: {}",
+            SignerUnavailableException.describe(e));
       } else {
         LOG.error("Unable to load keys from the enclave signer", e);
       }
-      return failedLoad();
+      final List<ArtifactSigner> previous = lastLoaded;
+      if (!previous.isEmpty()) {
+        LOG.warn("Keeping {} enclave signer keys from the last successful load", previous.size());
+      }
+      return MappedResults.newInstance(new ArrayList<>(previous), 1);
     }
   }
 
@@ -124,23 +134,6 @@ public class BlsEnclaveBulkLoader implements Closeable {
   private boolean isOutage(final RuntimeException e) {
     return e instanceof EnclaveUnavailableException
         || (e instanceof EnclaveException refused && refused.result() == Protocol.NOT_INITIALIZED);
-  }
-
-  /** The message, with the root cause's (such as "Connection refused") when there is one. */
-  private String reason(final RuntimeException e) {
-    if (e.getCause() == null) {
-      return e.getMessage();
-    }
-    final String rootMessage = Throwables.getRootCause(e).getMessage();
-    return rootMessage == null ? e.getMessage() : e.getMessage() + ": " + rootMessage;
-  }
-
-  private MappedResults<ArtifactSigner> failedLoad() {
-    final List<ArtifactSigner> previous = lastLoaded;
-    if (!previous.isEmpty()) {
-      LOG.warn("Keeping {} enclave signer keys from the last successful load", previous.size());
-    }
-    return MappedResults.newInstance(new ArrayList<>(previous), 1);
   }
 
   @Override

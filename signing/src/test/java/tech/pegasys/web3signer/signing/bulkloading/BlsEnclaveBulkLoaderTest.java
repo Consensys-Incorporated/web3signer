@@ -17,7 +17,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
+import tech.pegasys.web3signer.signing.ArtifactSignature;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.BlsArtifactSignature;
 import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
@@ -32,15 +35,24 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
 class BlsEnclaveBulkLoaderTest {
 
-  private record Parameters(String address) implements EnclaveSignerParameters {
+  private record Parameters(String address, int maxConnections) implements EnclaveSignerParameters {
+    Parameters(final String address) {
+      this(address, 4);
+    }
+
     @Override
     public boolean isEnabled() {
       return true;
@@ -52,8 +64,8 @@ class BlsEnclaveBulkLoaderTest {
     }
 
     @Override
-    public int getConnections() {
-      return 4;
+    public int getMaxConnections() {
+      return maxConnections;
     }
 
     @Override
@@ -66,8 +78,7 @@ class BlsEnclaveBulkLoaderTest {
   void loadsOneSignerPerEnclaveKeyAndSignsThroughTheEnclave() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-        BlsEnclaveBulkLoader loader =
-            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
       enclave.load(keys);
 
       final MappedResults<ArtifactSigner> result = loader.load();
@@ -97,10 +108,9 @@ class BlsEnclaveBulkLoaderTest {
   }
 
   @Test
-  void keepsTheLastLoadedSignersWithAnErrorWhenTheEnclaveStopsAnswering() {
+  void keepsTheLastLoadedSignersWithAnErrorWhenTheEnclaveIsStopped() {
     final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-    try (BlsEnclaveBulkLoader loader =
-        new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+    try (BlsEnclaveBulkLoader loader = loader(enclave)) {
       enclave.load(FakeEnclaveSigner.randomKeys(2));
       final MappedResults<ArtifactSigner> loaded = loader.load();
       assertThat(loaded.getErrorCount()).isZero();
@@ -117,10 +127,41 @@ class BlsEnclaveBulkLoaderTest {
   }
 
   @Test
+  void keepsTheLastLoadedSignersWithAnErrorWhenTheEnclaveRefusesToListKeys() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      final MappedResults<ArtifactSigner> loaded = loader.load();
+      assertThat(loaded.getErrorCount()).isZero();
+
+      enclave.refuse(Protocol.GET_PUBLIC_KEYS, Protocol.INTERNAL_ERROR);
+
+      final MappedResults<ArtifactSigner> reloaded = loader.load();
+      assertThat(reloaded.getErrorCount()).isEqualTo(1);
+      assertThat(reloaded.getValues()).containsExactlyElementsOf(loaded.getValues());
+    }
+  }
+
+  @Test
+  void keepsTheLastLoadedSignersWithAnErrorWhenTheEnclaveSpeaksAnotherProtocolVersion() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      final MappedResults<ArtifactSigner> loaded = loader.load();
+      assertThat(loaded.getErrorCount()).isZero();
+
+      enclave.speakProtocolVersion(Protocol.VERSION + 1);
+
+      final MappedResults<ArtifactSigner> reloaded = loader.load();
+      assertThat(reloaded.getErrorCount()).isEqualTo(1);
+      assertThat(reloaded.getValues()).containsExactlyElementsOf(loaded.getValues());
+    }
+  }
+
+  @Test
   void replacesTheKeptSignersOnceARestartedEnclaveIsProvisionedAgain() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-        BlsEnclaveBulkLoader loader =
-            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
       enclave.load(FakeEnclaveSigner.randomKeys(2));
       final MappedResults<ArtifactSigner> loaded = loader.load();
       assertThat(loaded.getErrorCount()).isZero();
@@ -152,8 +193,7 @@ class BlsEnclaveBulkLoaderTest {
   @Test
   void returnsAnErrorResultWhenTheEnclaveHoldsNoKeysYet() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-        BlsEnclaveBulkLoader loader =
-            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
       final MappedResults<ArtifactSigner> result = loader.load();
       assertThat(result.getErrorCount()).isEqualTo(1);
       assertThat(result.getValues()).isEmpty();
@@ -164,8 +204,7 @@ class BlsEnclaveBulkLoaderTest {
   void loadsTheKeysOnceTheEnclaveIsProvisioned() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-        BlsEnclaveBulkLoader loader =
-            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
       assertThat(loader.load().getErrorCount()).isEqualTo(1);
 
       enclave.load(keys);
@@ -183,8 +222,7 @@ class BlsEnclaveBulkLoaderTest {
   void signersAreUnavailableOnceTheLoaderIsClosed() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner()) {
       enclave.load(FakeEnclaveSigner.randomKeys(1));
-      final BlsEnclaveBulkLoader loader =
-          new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()));
+      final BlsEnclaveBulkLoader loader = loader(enclave);
       final MappedResults<ArtifactSigner> loaded = loader.load();
       final ArtifactSigner signer = loaded.getValues().iterator().next();
 
@@ -204,8 +242,7 @@ class BlsEnclaveBulkLoaderTest {
   @Test
   void statusReportsTheKeysAndBootId() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-        BlsEnclaveBulkLoader loader =
-            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
       assertThat(loader.status()).isEqualTo(new EnclaveSignerStatus(0, enclave.bootId()));
 
       enclave.load(FakeEnclaveSigner.randomKeys(3));
@@ -217,8 +254,7 @@ class BlsEnclaveBulkLoaderTest {
   @Test
   void statusIsUnavailableOnceTheEnclaveIsStopped() {
     final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-    try (BlsEnclaveBulkLoader loader =
-        new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+    try (BlsEnclaveBulkLoader loader = loader(enclave)) {
       loader.status();
 
       enclave.close();
@@ -228,6 +264,19 @@ class BlsEnclaveBulkLoaderTest {
           .hasMessageStartingWith("Signer unavailable: ");
     } finally {
       enclave.close();
+    }
+  }
+
+  @Test
+  void statusIsUnavailableWhenTheEnclaveSpeaksAnotherProtocolVersion() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.speakProtocolVersion(Protocol.VERSION + 1);
+
+      assertThatThrownBy(loader::status)
+          .isInstanceOf(SignerUnavailableException.class)
+          .hasMessageStartingWith("Signer unavailable: Signer speaks protocol version")
+          .hasCauseInstanceOf(UnsupportedProtocolVersionException.class);
     }
   }
 
@@ -258,8 +307,78 @@ class BlsEnclaveBulkLoaderTest {
   }
 
   @Test
+  void staysWithinTheMaxConnectionsWhileSigningAndAnsweringStatus() throws Exception {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader =
+            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString(), 2))) {
+      enclave.load(FakeEnclaveSigner.randomKeys(1));
+      final ArtifactSigner signer = loader.load().getValues().iterator().next();
+
+      final ExecutorService executor = Executors.newFixedThreadPool(8);
+      try {
+        final List<Future<?>> requests =
+            IntStream.range(0, 8)
+                .<Future<?>>mapToObj(
+                    i ->
+                        executor.submit(
+                            () -> {
+                              for (int j = 0; j < 20; j++) {
+                                signer.sign(Bytes.random(32));
+                                loader.status();
+                              }
+                            }))
+                .toList();
+        for (final Future<?> request : requests) {
+          request.get();
+        }
+      } finally {
+        executor.shutdownNow();
+      }
+
+      assertThat(enclave.peakConnections()).isLessThanOrEqualTo(2);
+    }
+  }
+
+  @Test
+  void statusDoesNotWaitBehindSigning() throws Exception {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader =
+            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString(), 2))) {
+      enclave.load(FakeEnclaveSigner.randomKeys(1));
+      final ArtifactSigner signer = loader.load().getValues().iterator().next();
+      enclave.holdSigning();
+
+      final ExecutorService executor = Executors.newSingleThreadExecutor();
+      try {
+        final Future<ArtifactSignature<?>> signing =
+            executor.submit(() -> signer.sign(Bytes.random(32)));
+        enclave.awaitHeldSign();
+
+        // the only signing connection is busy, but status has one of its own
+        assertThat(loader.status().keyCount()).isEqualTo(1);
+
+        enclave.releaseSigning();
+        assertThat(signing.get(5, TimeUnit.SECONDS)).isNotNull();
+      } finally {
+        executor.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  void rejectsFewerThanTwoMaxConnections() {
+    assertThatThrownBy(() -> new BlsEnclaveBulkLoader(new Parameters("tcp:127.0.0.1:1", 1)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("at least 2");
+  }
+
+  @Test
   void rejectsAnInvalidAddress() {
     assertThatThrownBy(() -> new BlsEnclaveBulkLoader(new Parameters("udp:x:1")))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  private BlsEnclaveBulkLoader loader(final FakeEnclaveSigner enclave) {
+    return new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()));
   }
 }

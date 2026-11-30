@@ -25,6 +25,7 @@ import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -34,6 +35,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -50,11 +55,15 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final Thread acceptThread;
   private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
   private final Set<Thread> serveThreads = ConcurrentHashMap.newKeySet();
+  private final AtomicInteger peakConnections = new AtomicInteger();
   private final List<BLSKeyPair> keys = new CopyOnWriteArrayList<>();
   private final Map<Bytes, BLSKeyPair> byPublicKey = new ConcurrentHashMap<>();
   private volatile byte[] bootId = newBootId();
   private volatile boolean initialized;
-  private volatile int signRefusal = Protocol.OK;
+  private final Map<Integer, Integer> refusals = new ConcurrentHashMap<>();
+  private volatile int protocolVersion = Protocol.VERSION;
+  private volatile CountDownLatch signingRelease;
+  private final Semaphore heldSigns = new Semaphore(0);
 
   public FakeEnclaveSigner() {
     try {
@@ -84,9 +93,46 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return HexFormat.of().formatHex(bootId);
   }
 
-  /** Answers every later {@code SIGN} with {@code result}, or signs again for {@code OK}. */
-  public void refuseSigning(final int result) {
-    signRefusal = result;
+  /**
+   * Answers every later request of {@code kind} with {@code result}, or as usual for {@code OK}.
+   */
+  public void refuse(final int kind, final int result) {
+    if (result == Protocol.OK) {
+      refusals.remove(kind);
+    } else {
+      refusals.put(kind, result);
+    }
+  }
+
+  /** The most connections that were open at once. */
+  public int peakConnections() {
+    return peakConnections.get();
+  }
+
+  /** Holds every later {@code SIGN} without answering until {@link #releaseSigning}. */
+  public void holdSigning() {
+    signingRelease = new CountDownLatch(1);
+  }
+
+  /** Waits until a {@code SIGN} is being held. */
+  public void awaitHeldSign() throws InterruptedException {
+    if (!heldSigns.tryAcquire(5, TimeUnit.SECONDS)) {
+      throw new IllegalStateException("No SIGN was held within 5 s");
+    }
+  }
+
+  /** Answers the held {@code SIGN} requests, and every later one at once. */
+  public void releaseSigning() {
+    final CountDownLatch release = signingRelease;
+    signingRelease = null;
+    if (release != null) {
+      release.countDown();
+    }
+  }
+
+  /** Answers every later {@code STATUS} as a signer speaking {@code version} of the protocol. */
+  public void speakProtocolVersion(final int version) {
+    protocolVersion = version;
   }
 
   /** Adds keys, as a successful {@code LOAD_KEYS} would; an empty list initializes the signer. */
@@ -120,6 +166,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         return;
       }
       connections.add(connection);
+      peakConnections.accumulateAndGet(connections.size(), Math::max);
       serveThreads.add(Thread.ofPlatform().daemon(true).start(() -> serve(connection)));
     }
   }
@@ -139,9 +186,18 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   }
 
   private Frame answer(final Frame request) throws IOException {
+    final Integer refusal = refusals.get(request.kind());
+    if (refusal != null) {
+      return error(request, refusal, "refused by the fake");
+    }
     return switch (request.kind()) {
-      case Protocol.STATUS ->
-          ok(request, Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake"));
+      case Protocol.STATUS -> {
+        final byte[] status =
+            Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake");
+        // the protocol version is the first field
+        status[0] = (byte) protocolVersion;
+        yield ok(request, status);
+      }
       case Protocol.GET_PUBLIC_KEYS -> {
         if (!initialized) {
           yield error(request, Protocol.NOT_INITIALIZED, "no keys loaded");
@@ -158,9 +214,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
                     .toList()));
       }
       case Protocol.SIGN -> {
-        if (signRefusal != Protocol.OK) {
-          yield error(request, signRefusal, "refused by the fake");
-        }
+        holdIfAsked();
         if (!initialized) {
           yield error(request, Protocol.NOT_INITIALIZED, "no keys loaded");
         }
@@ -177,6 +231,20 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     };
   }
 
+  private void holdIfAsked() throws IOException {
+    final CountDownLatch release = signingRelease;
+    if (release == null) {
+      return;
+    }
+    heldSigns.release();
+    try {
+      release.await();
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException();
+    }
+  }
+
   private static Frame ok(final Frame request, final byte[] body) {
     return new Frame(request.requestId(), Protocol.OK, body);
   }
@@ -188,6 +256,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   /** Stops listening and drops every open connection, like a stopped enclave. */
   @Override
   public void close() {
+    releaseSigning();
     listener.close();
     // on Linux a socket is only closed once the thread blocked on it wakes, so wait for them
     join(acceptThread);

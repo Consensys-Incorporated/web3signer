@@ -19,8 +19,15 @@ public interface EnclaveSignerParameters {
   /** {@code vsock:<cid>:<port>} or {@code tcp:<host>:<port>}. */
   String getAddress();
 
-  /** Largest number of connections to the enclave signer, opened on demand. */
-  int getConnections();
+  /**
+   * Largest number of connections to the enclave signer, opened on demand. One is kept for the
+   * status check and the rest limit the signing requests in flight, so it must be at least 2.
+   */
+  int getMaxConnections();
 
+  /**
+   * How long a request waits for a free connection, and the timeout of each connect, write and
+   * read. Also caps the status check's shorter timeout. At least 1 ms.
+   */
   int getRequestTimeoutMillis();
 }
