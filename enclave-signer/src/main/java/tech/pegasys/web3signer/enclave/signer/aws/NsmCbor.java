@@ -13,18 +13,33 @@
 package tech.pegasys.web3signer.enclave.signer.aws;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 
 /**
  * The few CBOR shapes the Nitro Security Module interface needs: map headers, text strings, byte
  * strings and null. Encodes the attestation request and decodes its response.
+ *
+ * <p>Every item starts with a byte that holds its major type in the top three bits and the
+ * additional information below them (RFC 8949 section 3). For the types here the additional
+ * information is the length itself when it is below {@link #ONE_BYTE}, and otherwise says that the
+ * length follows in 1, 2 or 4 bytes, big endian.
  */
 final class NsmCbor {
+  private static final int MAJOR_MASK = 0xe0;
   private static final int MAJOR_BYTES = 0x40;
   private static final int MAJOR_TEXT = 0x60;
   private static final int MAJOR_MAP = 0xa0;
+  private static final int INFO_MASK = 0x1f;
+  private static final int ONE_BYTE = 24;
+  private static final int TWO_BYTES = 25;
+  private static final int FOUR_BYTES = 26;
+  private static final int MAX_ONE_BYTE = 0xff;
+  private static final int MAX_TWO_BYTES = 0xffff;
   private static final int NULL = 0xf6;
+
+  private static final String UNEXPECTED = "unexpected NSM response";
 
   private NsmCbor() {}
 
@@ -72,17 +87,17 @@ final class NsmCbor {
   }
 
   private static void header(final ByteArrayOutputStream out, final int major, final int length) {
-    if (length < 24) {
+    if (length < ONE_BYTE) {
       out.write(major | length);
-    } else if (length < 0x100) {
-      out.write(major | 24);
+    } else if (length <= MAX_ONE_BYTE) {
+      out.write(major | ONE_BYTE);
       out.write(length);
-    } else if (length < 0x10000) {
-      out.write(major | 25);
+    } else if (length <= MAX_TWO_BYTES) {
+      out.write(major | TWO_BYTES);
       out.write(length >>> 8);
       out.write(length);
     } else {
-      out.write(major | 26);
+      out.write(major | FOUR_BYTES);
       out.write(length >>> 24);
       out.write(length >>> 16);
       out.write(length >>> 8);
@@ -96,81 +111,89 @@ final class NsmCbor {
    */
   static byte[] attestationDocument(final byte[] response) throws NsmException {
     final Reader reader = new Reader(response);
-    if (reader.mapSize() != 1) {
-      throw new NsmException("unexpected NSM response");
+    try {
+      reader.map(1);
+      final String kind = reader.text();
+      if (kind.equals("Error")) {
+        throw new NsmException("NSM error " + reader.text());
+      }
+      if (!kind.equals("Attestation")) {
+        throw new NsmException(UNEXPECTED);
+      }
+      reader.map(1);
+      reader.key("document");
+      final byte[] document = reader.bytes();
+      reader.end();
+      return document;
+    } catch (final BufferUnderflowException e) {
+      throw new NsmException("truncated NSM response");
     }
-    final String kind = reader.text();
-    if (kind.equals("Error")) {
-      throw new NsmException("NSM error " + reader.text());
-    }
-    if (!kind.equals("Attestation") || reader.mapSize() != 1 || !reader.text().equals("document")) {
-      throw new NsmException("unexpected NSM response");
-    }
-    final byte[] document = reader.bytes();
-    if (reader.position != response.length) {
-      throw new NsmException("unexpected NSM response");
-    }
-    return document;
   }
 
+  /** Reads items from a response, each call checking what it reads. */
   private static final class Reader {
-    private final byte[] data;
-    private int position;
+    private final ByteBuffer buffer;
 
-    Reader(final byte[] data) {
-      this.data = data;
-    }
-
-    private int next() throws NsmException {
-      if (position >= data.length) {
-        throw new NsmException("truncated NSM response");
-      }
-      return data[position++] & 0xff;
+    Reader(final byte[] response) {
+      buffer = ByteBuffer.wrap(response); // big endian, as CBOR is
     }
 
     /** Reads a header of the given major type and returns its length argument. */
     private int length(final int major) throws NsmException {
-      final int head = next();
-      if ((head & 0xe0) != major) {
-        throw new NsmException("unexpected NSM response");
+      final int head = buffer.get() & 0xff;
+      if ((head & MAJOR_MASK) != major) {
+        throw new NsmException(UNEXPECTED);
       }
-      final int info = head & 0x1f;
-      if (info < 24) {
-        return info;
+      final int info = head & INFO_MASK;
+      final long length;
+      switch (info) {
+        case ONE_BYTE -> length = buffer.get() & 0xffL;
+        case TWO_BYTES -> length = buffer.getShort() & 0xffffL;
+        case FOUR_BYTES -> length = buffer.getInt() & 0xffffffffL;
+        default -> {
+          if (info > ONE_BYTE) {
+            throw new NsmException("unsupported CBOR length in NSM response");
+          }
+          length = info;
+        }
       }
-      final int size =
-          switch (info) {
-            case 24 -> 1;
-            case 25 -> 2;
-            case 26 -> 4;
-            default -> throw new NsmException("unsupported CBOR length in NSM response");
-          };
-      long value = 0;
-      for (int i = 0; i < size; i++) {
-        value = (value << 8) | next();
-      }
-      if (value > data.length - position) {
+      if (length > buffer.remaining()) {
         throw new NsmException("truncated NSM response");
       }
-      return (int) value;
+      return (int) length;
     }
 
-    int mapSize() throws NsmException {
-      return length(MAJOR_MAP);
+    /** Reads the header of a map that has exactly {@code entries} entries. */
+    void map(final int entries) throws NsmException {
+      if (length(MAJOR_MAP) != entries) {
+        throw new NsmException(UNEXPECTED);
+      }
     }
 
     String text() throws NsmException {
-      final int length = length(MAJOR_TEXT);
-      final String value = new String(data, position, length, StandardCharsets.UTF_8);
-      position += length;
-      return value;
+      final byte[] value = new byte[length(MAJOR_TEXT)];
+      buffer.get(value);
+      return new String(value, StandardCharsets.UTF_8);
+    }
+
+    /** Reads a text string that must be {@code expected}. */
+    void key(final String expected) throws NsmException {
+      if (!text().equals(expected)) {
+        throw new NsmException(UNEXPECTED);
+      }
     }
 
     byte[] bytes() throws NsmException {
-      final int length = length(MAJOR_BYTES);
-      final byte[] value = Arrays.copyOfRange(data, position, position + length);
-      position += length;
+      final byte[] value = new byte[length(MAJOR_BYTES)];
+      buffer.get(value);
       return value;
+    }
+
+    /** Requires that the whole response has been read. */
+    void end() throws NsmException {
+      if (buffer.hasRemaining()) {
+        throw new NsmException(UNEXPECTED);
+      }
     }
   }
 }
