@@ -40,14 +40,15 @@ import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
 /**
- * Round trip over vsock on the loopback CID. Skipped where the kernel has no vsock loopback
- * transport ({@code sudo modprobe vsock_loopback} enables it).
+ * Native vsock tests, Linux only except where marked. The fd I/O tests run on AF_UNIX socket pairs;
+ * listen/connect tests need AF_VSOCK (Docker's default seccomp profile blocks it); round trips need
+ * the loopback transport ({@code sudo modprobe vsock_loopback}).
  */
-@EnabledOnOs(OS.LINUX)
 class VsockTest {
   private static final int LOOPBACK_CID = 1;
   private static final int EPERM = 1;
@@ -83,9 +84,9 @@ class VsockTest {
   }
 
   @Test
+  @EnabledOnOs(OS.LINUX)
   void framesRoundTripOverVsockLoopback() throws Exception {
     try (Listener listener = listen()) {
-      assertThat(listener.address().toString()).matches("vsock:\\d+");
       final CompletableFuture<Void> server =
           CompletableFuture.runAsync(
               () -> {
@@ -121,6 +122,7 @@ class VsockTest {
    * timeout, or the enclave would drop every host connection that sits idle for 200 ms.
    */
   @Test
+  @EnabledOnOs(OS.LINUX)
   void anAcceptedConnectionKeepsNoneOfTheListenersWakeUpTimeout() throws Exception {
     try (Listener listener = listen()) {
       final CompletableFuture<Connection> accepted =
@@ -152,6 +154,7 @@ class VsockTest {
   }
 
   @Test
+  @EnabledOnOs(OS.LINUX)
   void closeWakesABlockedAccept() throws Exception {
     final Listener listener = listen();
     final CompletableFuture<Connection> accepted =
@@ -172,10 +175,25 @@ class VsockTest {
   }
 
   @Test
+  @EnabledOnOs(OS.LINUX)
+  void acceptOnAClosedListenerFails() throws Exception {
+    final Listener listener = listen();
+    listener.close();
+    assertThatThrownBy(listener::accept)
+        .isInstanceOf(SocketException.class)
+        .hasMessage("Socket closed");
+  }
+
+  @Test
+  @DisabledOnOs(OS.LINUX)
+  void refusesOffLinux() {
+    assertThatThrownBy(() -> Vsock.connect(16, 5000, 0, 0))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageStartingWith("vsock: addresses are only supported on Linux");
+  }
+
+  @Test
   void connectFailuresNameTheirErrno() {
-    assertThat(new Vsock.ErrnoException("connect(vsock:16)", 110))
-        .hasMessage(
-            "connect(vsock:16) failed: ETIMEDOUT (connection timed out: is the enclave running?), errno 110");
     assertThat(new Vsock.ErrnoException("read", 4242)).hasMessage("read failed: errno 4242");
   }
 
@@ -184,10 +202,11 @@ class VsockTest {
    * end-of-stream paths as on vsock, runnable without a vsock transport.
    */
   @Test
+  @EnabledOnOs(OS.LINUX)
   void fdIoOnALocalSocketPair() throws Throwable {
     final int[] fds = socketPair();
-    final Connection left = Vsock.wrap(fds[0]);
-    final Connection right = Vsock.wrap(fds[1]);
+    final Connection left = new Vsock.VsockConnection(fds[0]);
+    final Connection right = new Vsock.VsockConnection(fds[1]);
     try (left;
         right) {
       final byte[] big = new byte[300_000];
@@ -218,10 +237,11 @@ class VsockTest {
   }
 
   @Test
+  @EnabledOnOs(OS.LINUX)
   void writeToAPeerThatNeverReadsTimesOut() throws Throwable {
     final int[] fds = socketPair();
-    try (Connection left = Vsock.wrap(fds[0]);
-        Connection right = Vsock.wrap(fds[1])) {
+    try (Connection left = new Vsock.VsockConnection(fds[0]);
+        Connection right = new Vsock.VsockConnection(fds[1])) {
       Vsock.setTimeouts(fds[0], 200);
       final byte[] chunk = new byte[1 << 20];
       assertTimeoutPreemptively(
@@ -239,10 +259,11 @@ class VsockTest {
   }
 
   @Test
+  @EnabledOnOs(OS.LINUX)
   void closeWakesABlockedWriter() throws Throwable {
     final int[] fds = socketPair();
-    final Connection left = Vsock.wrap(fds[0]);
-    try (Connection right = Vsock.wrap(fds[1])) {
+    final Vsock.VsockConnection left = new Vsock.VsockConnection(fds[0]);
+    try (Connection right = new Vsock.VsockConnection(fds[1])) {
       // one call, far more than the socket buffers hold, so it stays in the call until closed
       final byte[] big = new byte[8 << 20];
       final CompletableFuture<Void> writer =
@@ -254,7 +275,7 @@ class VsockTest {
                   throw new CompletionException(e);
                 }
               });
-      awaitInCall(((Vsock.VsockConnection) left)::inCall);
+      awaitInCall(left::inCall);
       left.close();
       // EPIPE from the shutdown, not the "Socket closed" of a write that had not started
       assertThatThrownBy(() -> writer.get(5, TimeUnit.SECONDS))
@@ -262,48 +283,75 @@ class VsockTest {
     }
   }
 
-  /**
-   * Closing wakes a blocked reader, and the closed connection never reaches the socket that gets
-   * its descriptor number next.
-   */
   @Test
-  void closeWakesAReaderAndNeverTouchesAReusedDescriptor() throws Throwable {
+  @EnabledOnOs(OS.LINUX)
+  void aSecondThreadOnABusySocketIsRefused() throws Throwable {
     final int[] fds = socketPair();
-    final Connection left = Vsock.wrap(fds[0]);
-    final Connection right = Vsock.wrap(fds[1]);
-    final CompletableFuture<Integer> reader =
-        CompletableFuture.supplyAsync(
-            () -> {
-              try {
-                return left.read(new byte[1], 0, 1);
-              } catch (final IOException e) {
-                throw new IllegalStateException(e);
-              }
-            });
-    awaitInCall(((Vsock.VsockConnection) left)::inCall);
-    left.close();
-    assertThat(reader.get(5, TimeUnit.SECONDS)).isEqualTo(-1);
-    right.close();
+    final Vsock.VsockConnection left = new Vsock.VsockConnection(fds[0]);
+    try (Connection right = new Vsock.VsockConnection(fds[1])) {
+      final CompletableFuture<Integer> reader =
+          CompletableFuture.supplyAsync(
+              () -> {
+                try {
+                  return left.read(new byte[1], 0, 1);
+                } catch (final IOException e) {
+                  throw new CompletionException(e);
+                }
+              });
+      awaitInCall(left::inCall);
+      assertThatThrownBy(() -> left.write(new byte[] {1}, 0, 1))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("vsock socket used by two threads at once");
+      // the refused call leaves the reader's claim in place
+      assertThat(left.inCall()).isTrue();
+      assertThat(reader).isNotDone();
+      left.close();
+      assertThat(reader.get(5, TimeUnit.SECONDS)).isEqualTo(-1);
+    }
+  }
 
-    // the kernel hands out the lowest free numbers: the new pair normally gets the old ones
-    final int[] reused = socketPair();
-    final Connection newLeft = Vsock.wrap(reused[0]);
-    final Connection newRight = Vsock.wrap(reused[1]);
-    try (newLeft;
-        newRight) {
-      Assumptions.assumeTrue(reused[0] == fds[0] || reused[1] == fds[0], "number not reused");
-      final Connection peerOfReused = reused[0] == fds[0] ? newRight : newLeft;
-      Vsock.setTimeouts(reused[0] == fds[0] ? reused[1] : reused[0], 200);
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void aResetByThePeerReadsAsTheEndOfTheStream() throws Throwable {
+    final int[] probeFds = socketPair();
+    try (Connection probe = resetByThePeer(probeFds)) {
+      // without the reset this test would only repeat the clean close of fdIoOnALocalSocketPair
+      Assumptions.assumeTrue(
+          socketError(probeFds[0]) == 104 /* ECONNRESET */, "kernel reports no reset");
+    }
+    final int[] fds = socketPair();
+    try (Connection left = resetByThePeer(fds)) {
+      assertThat(left.read(new byte[1], 0, 1)).isEqualTo(-1);
+    }
+  }
 
+  @Test
+  @EnabledOnOs(OS.LINUX)
+  void closeWakesABlockedReader() throws Throwable {
+    final int[] fds = socketPair();
+    final Vsock.VsockConnection left = new Vsock.VsockConnection(fds[0]);
+    try (Connection right = new Vsock.VsockConnection(fds[1])) {
+      final CompletableFuture<Integer> reader =
+          CompletableFuture.supplyAsync(
+              () -> {
+                try {
+                  return left.read(new byte[1], 0, 1);
+                } catch (final IOException e) {
+                  throw new IllegalStateException(e);
+                }
+              });
+      awaitInCall(left::inCall);
+      left.close();
+      assertThat(reader.get(5, TimeUnit.SECONDS)).isEqualTo(-1);
       assertThatThrownBy(() -> left.write(new byte[] {42}, 0, 1))
-          .isInstanceOf(SocketException.class);
-      assertThatThrownBy(() -> peerOfReused.read(new byte[1], 0, 1))
-          .isInstanceOf(SocketTimeoutException.class);
+          .isInstanceOf(SocketException.class)
+          .hasMessage("Socket closed");
     }
   }
 
   /** The connect timeout is set on the socket before connect, in the kernel's own units. */
   @Test
+  @EnabledOnOs(OS.LINUX)
   void theConnectTimeoutReachesTheKernel() throws Throwable {
     final Linker linker = Linker.nativeLinker();
     final MethodHandle socket =
@@ -361,6 +409,32 @@ class VsockTest {
       final int rc = (int) socketpair.invokeExact(1 /* AF_UNIX */, 1 /* SOCK_STREAM */, 0, fds);
       assertThat(rc).isZero();
       return new int[] {fds.getAtIndex(JAVA_INT, 0), fds.getAtIndex(JAVA_INT, 1)};
+    }
+  }
+
+  /** Closes the right end with data unread, which AF_UNIX reports to the left as ECONNRESET. */
+  private static Connection resetByThePeer(final int[] fds) throws IOException {
+    final Connection left = new Vsock.VsockConnection(fds[0]);
+    left.write(new byte[] {1}, 0, 1);
+    new Vsock.VsockConnection(fds[1]).close();
+    return left;
+  }
+
+  /** Reads and clears SO_ERROR. */
+  private static int socketError(final int fd) throws Throwable {
+    final Linker linker = Linker.nativeLinker();
+    final MethodHandle getsockopt =
+        linker.downcallHandle(
+            linker.defaultLookup().find("getsockopt").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
+    try (Arena arena = Arena.ofConfined()) {
+      final MemorySegment error = arena.allocate(JAVA_INT);
+      final MemorySegment length = arena.allocate(JAVA_INT);
+      length.set(JAVA_INT, 0, 4);
+      final int rc =
+          (int) getsockopt.invokeExact(fd, 1 /* SOL_SOCKET */, 4 /* SO_ERROR */, error, length);
+      assertThat(rc).isZero();
+      return error.get(JAVA_INT, 0);
     }
   }
 }

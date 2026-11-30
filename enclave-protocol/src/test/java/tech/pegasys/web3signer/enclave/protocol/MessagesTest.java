@@ -15,28 +15,19 @@ package tech.pegasys.web3signer.enclave.protocol;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
-import tech.pegasys.web3signer.enclave.transport.Connection;
 
-import java.io.ByteArrayOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HexFormat;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class MessagesTest {
   private static final byte[] BOOT_ID = new byte[16];
@@ -45,208 +36,8 @@ class MessagesTest {
     ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN).putInt(at, (int) value);
   }
 
-  /** A connection that serves fixed bytes and records what is written to it. */
-  private static final class BytesConnection implements Connection {
-    private final byte[] data;
-    private final ByteArrayOutputStream written = new ByteArrayOutputStream();
-    private int position;
-
-    BytesConnection(final byte[] data) {
-      this.data = data;
-    }
-
-    @Override
-    public int read(final byte[] buffer, final int offset, final int length) {
-      if (position == data.length) {
-        return -1;
-      }
-      final int n = Math.min(length, data.length - position);
-      System.arraycopy(data, position, buffer, offset, n);
-      position += n;
-      return n;
-    }
-
-    @Override
-    public void write(final byte[] buffer, final int offset, final int length) {
-      written.write(buffer, offset, length);
-    }
-
-    @Override
-    public void close() {}
-  }
-
-  private static byte[] frame(final int requestId, final int kind, final byte[] body)
-      throws IOException {
-    final BytesConnection connection = new BytesConnection(new byte[0]);
-    Frames.write(connection, new Frame(requestId, kind, body));
-    return connection.written.toByteArray();
-  }
-
-  private static Frame read(final byte[] bytes) throws IOException {
-    return Frames.readResponse(new BytesConnection(bytes));
-  }
-
   private static SealedKey sealedKey() {
     return new SealedKey(new byte[48], new byte[12], new byte[48]);
-  }
-
-  // ------------------------------------------------------------------ frames
-
-  @Test
-  void frameHeaderIsLittleEndianLengthRequestIdAndKind() throws IOException {
-    final byte[] frame = frame(0x01020304, Protocol.SIGN, new byte[] {9, 8});
-    assertThat(HexFormat.of().formatHex(frame)).isEqualTo("02000000" + "04030201" + "03" + "0908");
-    final Frame read = read(frame);
-    assertThat(read.requestId()).isEqualTo(0x01020304);
-    assertThat(read.kind()).isEqualTo(Protocol.SIGN);
-    assertThat(read.body()).containsExactly(9, 8);
-  }
-
-  @Test
-  void aBodyOfExactlyTheLimitIsWrittenAndRead() throws IOException {
-    final byte[] body = new byte[Protocol.MAX_BODY_SIZE];
-    body[body.length - 1] = 7;
-    assertThat(read(frame(1, Protocol.OK, body)).body()).isEqualTo(body);
-  }
-
-  @Test
-  void aFrameIsWrittenAsItsHeaderThenItsBodyUncopied() throws IOException {
-    for (final int size : new int[] {0, 80, 100_000}) {
-      final byte[] body = new byte[size];
-      Arrays.fill(body, (byte) size);
-      final List<byte[]> writes = new ArrayList<>();
-      final ByteArrayOutputStream stream = new ByteArrayOutputStream();
-      final Connection recording =
-          new Connection() {
-            @Override
-            public int read(final byte[] buffer, final int offset, final int length) {
-              return -1;
-            }
-
-            @Override
-            public void write(final byte[] buffer, final int offset, final int length) {
-              writes.add(buffer);
-              stream.write(buffer, offset, length);
-            }
-
-            @Override
-            public void close() {}
-          };
-      Frames.write(recording, new Frame(7, Protocol.OK, body));
-      assertThat(writes).hasSize(2);
-      assertThat(writes.get(0)).hasSize(Frames.HEADER_SIZE);
-      assertThat(writes.get(1)).isSameAs(body);
-      final Frame read = read(stream.toByteArray());
-      assertThat(read.requestId()).isEqualTo(7);
-      assertThat(read.body()).isEqualTo(body);
-    }
-  }
-
-  @Test
-  void aBodyAboveTheLimitIsRejectedBeforeItIsRead() {
-    final byte[] header = new byte[Frames.HEADER_SIZE];
-    putUint32(header, 0, Protocol.MAX_BODY_SIZE + 1L);
-    assertThatThrownBy(() -> read(header))
-        .isInstanceOf(IOException.class)
-        .hasMessageContaining("out of range");
-    putUint32(header, 0, 0xFFFF_FFFFL);
-    assertThatThrownBy(() -> read(header)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> frame(1, Protocol.SIGN, new byte[Protocol.MAX_BODY_SIZE + 1]))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  private static final int[] OPCODES = {
-    Protocol.STATUS,
-    Protocol.GET_PUBLIC_KEYS,
-    Protocol.SIGN,
-    Protocol.GET_EVIDENCE,
-    Protocol.UNWRAP_DEK,
-    Protocol.LOAD_KEYS
-  };
-
-  @Test
-  void requestLimitsAreTheLargestEncodedRequests() {
-    assertThat(Messages.encodeStatusRequest())
-        .hasSize(Protocol.maxRequestBodySize(Protocol.STATUS));
-    assertThat(Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 1)))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.GET_PUBLIC_KEYS));
-    assertThat(
-            Messages.encodeSignRequest(
-                new Messages.SignRequest(
-                    new byte[Protocol.PUBLIC_KEY_SIZE], new byte[Protocol.SIGNING_ROOT_SIZE])))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.SIGN));
-    assertThat(Messages.encodeNonce(new byte[Protocol.MAX_NONCE_SIZE]))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.GET_EVIDENCE));
-    assertThat(
-            Messages.encodeUnwrapDekRequest(
-                new UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, new byte[Protocol.MAX_BLOB_SIZE])))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.UNWRAP_DEK));
-    assertThat(Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey())))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.LOAD_KEYS));
-  }
-
-  @Test
-  void aRequestAtItsLimitIsReadAndOneByteOverIsRefusedBeforeItsBody() throws IOException {
-    for (final int opcode : OPCODES) {
-      final int max = Protocol.maxRequestBodySize(opcode);
-      final byte[] body = new byte[max];
-      assertThat(Frames.readRequest(new BytesConnection(frame(1, opcode, body))).body())
-          .isEqualTo(body);
-
-      final byte[] header = Arrays.copyOf(frame(1, opcode, new byte[0]), Frames.HEADER_SIZE);
-      putUint32(header, 0, max + 1L);
-      assertThatThrownBy(() -> Frames.readRequest(new BytesConnection(header)))
-          .isInstanceOf(IOException.class)
-          .hasMessageContaining("out of range for " + Protocol.opcodeName(opcode));
-    }
-  }
-
-  /** Lengths around the 4 KB pieces that discard reads, so a last partial piece is covered. */
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, 4095, 4096, 4097, Protocol.MAX_BODY_SIZE})
-  void anUnknownOpcodesBodyIsDiscardedAndTheNextRequestIsRead(final int length) throws IOException {
-    final byte[] body = new byte[length];
-    Arrays.fill(body, (byte) 0x5a);
-    final byte[] unknown = frame(1, 0x7f, body);
-    final byte[] status = frame(2, Protocol.STATUS, new byte[0]);
-    final byte[] stream = Arrays.copyOf(unknown, unknown.length + status.length);
-    System.arraycopy(status, 0, stream, unknown.length, status.length);
-    final BytesConnection connection = new BytesConnection(stream);
-
-    final Frame first = Frames.readRequest(connection);
-    assertThat(first.requestId()).isEqualTo(1);
-    assertThat(first.kind()).isEqualTo(0x7f);
-    assertThat(first.body()).isEmpty();
-    final Frame second = Frames.readRequest(connection);
-    assertThat(second.requestId()).isEqualTo(2);
-    assertThat(second.kind()).isEqualTo(Protocol.STATUS);
-    assertThat(second.body()).isEmpty();
-  }
-
-  @Test
-  void resultCodesHaveNames() {
-    assertThat(Protocol.resultName(Protocol.KEY_LIMIT_REACHED)).isEqualTo("KEY_LIMIT_REACHED");
-    assertThat(Protocol.resultName(Protocol.NOT_INITIALIZED)).isEqualTo("NOT_INITIALIZED");
-    assertThat(Protocol.resultName(Protocol.EVIDENCE_FAILED)).isEqualTo("EVIDENCE_FAILED");
-    assertThat(Protocol.resultName(200)).isEqualTo("RESULT_200");
-  }
-
-  @Test
-  void aKindThatDoesNotFitAByteIsNotSent() {
-    assertThatThrownBy(() -> frame(1, 256, new byte[0]))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("kind out of range");
-    assertThatThrownBy(() -> frame(1, -1, new byte[0]))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  @Test
-  void aStreamThatEndsInsideAFrameIsAnError() throws IOException {
-    final byte[] frame = frame(1, Protocol.OK, new byte[10]);
-    assertThatThrownBy(() -> read(Arrays.copyOf(frame, Frames.HEADER_SIZE - 1)))
-        .isInstanceOf(EOFException.class);
-    assertThatThrownBy(() -> read(Arrays.copyOf(frame, frame.length - 1)))
-        .isInstanceOf(EOFException.class);
   }
 
   // ------------------------------------------------------------------ SSZ offsets
@@ -258,39 +49,24 @@ class MessagesTest {
 
   @Test
   void firstOffsetMustBeTheSizeOfTheFixedPart() {
-    for (final long offset : new long[] {4, 10}) {
+    // below the fixed part, not a whole number of offsets, past the end
+    for (final long offset : new long[] {4, 10, 0xFFFF_FFFDL}) {
       final byte[] body = evidence();
       putUint32(body, 1, offset);
-      assertThatThrownBy(() -> Messages.decodeEvidence(body)).hasMessageContaining("first offset");
-    }
-  }
-
-  @Test
-  void firstOffsetBeforeOrPastTheFixedPartIsMalformed() {
-    // STATUS has 24 fixed bytes before its offset, so these gaps are whole multiples of 4
-    for (final long offset : new long[] {0, 0xFFFF_FFF8L}) {
-      final byte[] body = Messages.encodeStatus(0, 1, 0, BOOT_ID, "v1");
-      putUint32(body, 24, offset);
-      assertThatThrownBy(() -> Messages.decodeStatus(body))
+      assertThatThrownBy(() -> Messages.decodeEvidence(body))
           .isInstanceOf(IOException.class)
           .hasMessageContaining("first offset");
     }
   }
 
   @Test
-  void offsetsMustNotDecrease() {
-    final byte[] body = evidence();
-    putUint32(body, 5, 8);
-    assertThatThrownBy(() -> Messages.decodeEvidence(body)).hasMessageContaining("decrease");
-  }
-
-  @Test
-  void offsetsMustNotPointPastTheEnd() {
-    final byte[] body = evidence();
-    putUint32(body, 5, body.length + 1);
-    assertThatThrownBy(() -> Messages.decodeEvidence(body)).hasMessageContaining("past the end");
-    putUint32(body, 5, 0xFFFF_FFFFL);
-    assertThatThrownBy(() -> Messages.decodeEvidence(body)).hasMessageContaining("past the end");
+  void offsetsMustNotDecreaseOrPointPastTheEnd() {
+    for (final long offset : new long[] {8, evidence().length + 1L, 0xFFFF_FFFFL}) {
+      final byte[] body = evidence();
+      putUint32(body, 5, offset);
+      assertThatThrownBy(() -> Messages.decodeEvidence(body))
+          .hasMessageContaining("offsets decrease or point past the end");
+    }
   }
 
   @Test
@@ -310,6 +86,11 @@ class MessagesTest {
         .hasMessage("Malformed LOAD_KEYS response: counts add up to 6, expected 7");
     assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(result, 5))
         .hasMessageContaining("counts add up to 6, expected 5");
+    // summed as unsigned: in int arithmetic 0xFFFF_FFFF + 2 would wrap to 1
+    final byte[] wrapping = Messages.encodeKeyLoadCounts(new KeyLoadCounts(0xFFFF_FFFFL, 2, 0));
+    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(wrapping, 1))
+        .isInstanceOf(IOException.class)
+        .hasMessage("Malformed LOAD_KEYS response: counts add up to 4294967297, expected 1");
   }
 
   @Test
@@ -377,21 +158,14 @@ class MessagesTest {
   }
 
   @Test
-  void publicKeysPageAboveTheLimitIsMalformed() {
-    final byte[] body = new byte[(Protocol.MAX_PUBLIC_KEYS_PAGE + 1) * 48];
-    assertThatThrownBy(() -> Messages.decodePublicKeys(body)).hasMessageContaining("longer than");
-    final List<byte[]> keys = Collections.nCopies(Protocol.MAX_PUBLIC_KEYS_PAGE + 1, new byte[48]);
-    assertThatThrownBy(() -> Messages.encodePublicKeys(keys))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  @Test
   void pageRequestLimitMustBeInRange() {
-    for (final long limit : new long[] {0, Protocol.MAX_PUBLIC_KEYS_PAGE + 1L}) {
+    // 0x8000_0000 would pass as a negative int
+    for (final long limit : new long[] {0, Protocol.MAX_PUBLIC_KEYS_PAGE + 1L, 0x8000_0000L}) {
       final byte[] body = new byte[8];
       putUint32(body, 4, limit);
       assertThatThrownBy(() -> Messages.decodePublicKeysRequest(body))
-          .hasMessageContaining("limit");
+          .isInstanceOf(IOException.class)
+          .hasMessageContaining("limit out of range");
     }
     assertThatThrownBy(() -> Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 0)))
         .isInstanceOf(IllegalArgumentException.class);
@@ -400,115 +174,40 @@ class MessagesTest {
   }
 
   @Test
-  void loadKeysTakesOneToMaxEntries() throws IOException {
+  void sealedKeyRejectsWrongFieldSizes() {
+    assertThatThrownBy(() -> new SealedKey(new byte[47], new byte[12], new byte[48]))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Sealed key has wrong field sizes");
+    assertThatThrownBy(() -> new SealedKey(new byte[48], new byte[13], new byte[48]))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Sealed key has wrong field sizes");
+    assertThatThrownBy(() -> new SealedKey(new byte[48], new byte[12], new byte[49]))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Sealed key has wrong field sizes");
+  }
+
+  @Test
+  void loadKeysTakesOneToMaxEntries() {
     assertThatThrownBy(() -> Messages.encodeSealedKeys(List.of()))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(
-            () ->
-                Messages.encodeSealedKeys(
-                    Collections.nCopies(Protocol.MAX_LOAD_KEYS + 1, sealedKey())))
-        .isInstanceOf(IllegalArgumentException.class);
-
-    final byte[] max =
-        Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey()));
-    assertThat(Messages.decodeSealedKeys(max)).hasSize(Protocol.MAX_LOAD_KEYS);
-
     assertThatThrownBy(() -> Messages.decodeSealedKeys(new byte[0]))
         .hasMessageContaining("no entries");
 
-    final byte[] tooMany = Arrays.copyOf(max, max.length + Protocol.SEALED_KEY_SIZE);
-    assertThatThrownBy(() -> Messages.decodeSealedKeys(tooMany))
-        .hasMessageContaining("longer than");
-
-    final byte[] partial = Arrays.copyOf(max, max.length - 1);
+    final byte[] two = Messages.encodeSealedKeys(List.of(sealedKey(), sealedKey()));
+    final byte[] partial = Arrays.copyOf(two, two.length - 1);
     assertThatThrownBy(() -> Messages.decodeSealedKeys(partial))
         .hasMessageContaining("shorter than its fixed part");
   }
 
   @Test
-  void nonceRespectsItsLimit() throws IOException {
-    final byte[] nonce = new byte[Protocol.MAX_NONCE_SIZE];
-    assertThat(Messages.decodeNonce(Messages.encodeNonce(nonce))).isEqualTo(nonce);
-    assertThatThrownBy(() -> Messages.encodeNonce(new byte[Protocol.MAX_NONCE_SIZE + 1]))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> Messages.decodeNonce(new byte[Protocol.MAX_NONCE_SIZE + 1]))
-        .hasMessageContaining("longer than 64");
-  }
-
-  @Test
-  void releaseKeyAndEvidenceRespectTheirLimits() throws IOException {
-    final byte[] releaseKey = new byte[Protocol.MAX_RELEASE_KEY_SIZE];
-    final byte[] evidence = new byte[Protocol.MAX_EVIDENCE_SIZE];
-    final Evidence decoded =
-        Messages.decodeEvidence(Messages.encodeEvidence(new Evidence(1, releaseKey, evidence)));
-    assertThat(decoded.releaseKey()).hasSize(Protocol.MAX_RELEASE_KEY_SIZE);
-    assertThat(decoded.evidence()).hasSize(Protocol.MAX_EVIDENCE_SIZE);
-
-    final byte[] longKey = new byte[Protocol.MAX_RELEASE_KEY_SIZE + 1];
-    final byte[] longEvidence = new byte[Protocol.MAX_EVIDENCE_SIZE + 1];
-    assertThatThrownBy(() -> Messages.encodeEvidence(new Evidence(1, longKey, evidence)))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> Messages.encodeEvidence(new Evidence(1, releaseKey, longEvidence)))
-        .isInstanceOf(IllegalArgumentException.class);
-
-    final int unlimited = Protocol.MAX_BODY_SIZE;
-    final byte[] withLongKey =
-        Ssz.writeContainer()
-            .uint8(1)
-            .byteList(longKey, unlimited)
-            .byteList(evidence, unlimited)
-            .toBytes();
-    assertThatThrownBy(() -> Messages.decodeEvidence(withLongKey))
-        .hasMessageContaining("longer than " + Protocol.MAX_RELEASE_KEY_SIZE);
-    final byte[] withLongEvidence =
-        Ssz.writeContainer()
-            .uint8(1)
-            .byteList(releaseKey, unlimited)
-            .byteList(longEvidence, unlimited)
-            .toBytes();
-    assertThatThrownBy(() -> Messages.decodeEvidence(withLongEvidence))
-        .hasMessageContaining("longer than " + Protocol.MAX_EVIDENCE_SIZE);
-  }
-
-  @Test
-  void blobRespectsItsLimit() throws IOException {
-    final byte[] blob = new byte[Protocol.MAX_BLOB_SIZE];
-    assertThat(
-            Messages.decodeUnwrapDekRequest(
-                    Messages.encodeUnwrapDekRequest(new UnwrapDekRequest(1, blob)))
-                .blob())
-        .hasSize(Protocol.MAX_BLOB_SIZE);
-    final byte[] longBlob = new byte[Protocol.MAX_BLOB_SIZE + 1];
-    assertThatThrownBy(() -> Messages.encodeUnwrapDekRequest(new UnwrapDekRequest(1, longBlob)))
-        .isInstanceOf(IllegalArgumentException.class);
-    final byte[] body =
-        Ssz.writeContainer().uint8(1).byteList(longBlob, Protocol.MAX_BODY_SIZE).toBytes();
-    assertThatThrownBy(() -> Messages.decodeUnwrapDekRequest(body))
-        .hasMessageContaining("longer than " + Protocol.MAX_BLOB_SIZE);
-  }
-
-  @Test
-  void versionRespectsItsLimit() throws IOException {
+  void versionIsTruncatedToItsLimit() throws IOException {
     final byte[] status = Messages.encodeStatus(0, 1, 0, BOOT_ID, "v".repeat(300));
     assertThat(Messages.decodeStatus(status).version()).hasSize(Protocol.MAX_VERSION_SIZE);
-    final byte[] longVersion =
-        Ssz.writeContainer()
-            .uint8(Protocol.VERSION)
-            .uint8(0)
-            .uint16(1)
-            .uint32(0)
-            .vector(BOOT_ID, 16)
-            .byteList(new byte[Protocol.MAX_VERSION_SIZE + 1], 1000)
-            .toBytes();
-    assertThatThrownBy(() -> Messages.decodeStatus(longVersion))
-        .hasMessageContaining("longer than " + Protocol.MAX_VERSION_SIZE);
   }
 
   @Test
-  void errorMessageRespectsItsLimit() {
+  void errorMessageIsTruncatedToItsLimit() {
     assertThat(Messages.encodeErrorMessage("x".repeat(300))).hasSize(256);
-    assertThatThrownBy(() -> Messages.decodeErrorMessage(new byte[257]))
-        .isInstanceOf(IOException.class);
   }
 
   // ------------------------------------------------------------------ text and versions

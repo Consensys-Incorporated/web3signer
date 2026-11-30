@@ -28,7 +28,6 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNATURE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -209,9 +208,7 @@ public final class Messages {
 
   // ------------------------------------------------------------------ SIGN
 
-  /**
-   * {@code SignRequest}; throws {@link IllegalArgumentException} on a key or root of wrong size.
-   */
+  /** {@code SignRequest}. */
   public static byte[] encodeSignRequest(final SignRequest request) {
     return Ssz.writeContainer()
         .vector(request.pubKey(), PUBLIC_KEY_SIZE)
@@ -374,8 +371,11 @@ public final class Messages {
   }
 
   private static byte[] printableAscii(final String value, final int maxSize) {
-    final String text = value.length() > maxSize ? value.substring(0, maxSize) : value;
-    return printableAscii(text.getBytes(StandardCharsets.US_ASCII))
-        .getBytes(StandardCharsets.US_ASCII);
+    final byte[] bytes = new byte[Math.min(value.length(), maxSize)];
+    for (int i = 0; i < bytes.length; i++) {
+      final char c = value.charAt(i);
+      bytes[i] = c >= 0x20 && c < 0x7f ? (byte) c : (byte) '?';
+    }
+    return bytes;
   }
 }

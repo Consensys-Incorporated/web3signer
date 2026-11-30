@@ -97,14 +97,12 @@ final class Ssz {
     T decode(Reader in) throws IOException;
   }
 
-  /** Throws {@link IllegalArgumentException}: a value the message cannot carry. */
   private static void checkArgument(final boolean valid, final String message) {
     if (!valid) {
       throw new IllegalArgumentException(message);
     }
   }
 
-  /** Throws the {@link IOException} of a malformed body. */
   static void checkBody(final boolean valid, final String what, final String reason)
       throws IOException {
     if (!valid) {
@@ -269,9 +267,8 @@ final class Ssz {
       bounds = new int[count + 1];
       bounds[0] = (int) fixedSize;
       for (int i = 1; i <= count; i++) {
-        // read signed: an offset of 2^31 or more is negative, so the order check refuses it; the
-        // end
-        // of the body closes the last byte list
+        // signed: an offset >= 2^31 is negative and fails the order check; the body end closes
+        // the last list
         bounds[i] = i < count ? in.getInt() : in.limit();
         checkBody(bounds[i] >= bounds[i - 1], "offsets decrease or point past the end");
       }

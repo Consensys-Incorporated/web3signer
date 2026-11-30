@@ -106,12 +106,8 @@ final class ScriptedTcpServer implements AutoCloseable {
     respond(connection, request, Protocol.OK, Messages.encodeSignature(fakeSignature(signingRoot)));
   }
 
-  static byte[] status(final int cpus) {
-    return status(cpus, 0);
-  }
-
-  static byte[] status(final int cpus, final long keyCount) {
-    return Messages.encodeStatus(Protocol.PLATFORM_DEV, cpus, keyCount, new byte[16], "test");
+  static byte[] status(final long keyCount) {
+    return Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keyCount, new byte[16], "test");
   }
 
   @Override

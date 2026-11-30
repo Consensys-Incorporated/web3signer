@@ -146,8 +146,9 @@ public final class EnclaveClient implements Closeable {
    * @throws EnclaveUnavailableException also when the enclave restarted while the keys were listed,
    *     since the pages then come from two different key sets, listed more than {@link
    *     Protocol#MAX_KEYS} keys, or listed a number of keys its key counts rule out
-   * @throws EnclaveException with {@link Protocol#NOT_INITIALIZED} when the signer has loaded no
-   *     keys since it started, so that a restarted signer is not taken to hold none
+   * @throws EnclaveException with {@link Protocol#NOT_INITIALIZED} when the signer has answered no
+   *     {@code LOAD_KEYS} with {@code OK} since it started, so that a restarted signer is not taken
+   *     to hold none
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version
    */
   public List<byte[]> publicKeys() {
@@ -179,7 +180,7 @@ public final class EnclaveClient implements Closeable {
       final List<byte[]> page =
           sendPooled(Protocol.GET_PUBLIC_KEYS, request, Messages::decodePublicKeys);
       keys.addAll(page);
-      // a signer that keeps filling pages would otherwise be listed until we run out of memory
+      // bounds a signer that never sends a short page
       if (keys.size() > Protocol.MAX_KEYS) {
         throw new EnclaveUnavailableException(
             "Enclave signer listed more than " + Protocol.MAX_KEYS + " keys");
@@ -243,6 +244,7 @@ public final class EnclaveClient implements Closeable {
     try {
       requireOpen();
       final Connection pooled = idle.pollFirst();
+      IOException stale = null;
       if (pooled != null) {
         try {
           return sendAndDecode(pooled, opcode, body, decoder);
@@ -250,12 +252,15 @@ public final class EnclaveClient implements Closeable {
           if (closed || e instanceof SocketTimeoutException) {
             throw unavailable(e);
           }
-          // most likely stale: try a new connection
+          stale = e; // most likely stale: try a new connection
         }
       }
       try {
         return sendAndDecode(connect(options.requestTimeoutMillis()), opcode, body, decoder);
       } catch (final IOException e) {
+        if (stale != null) {
+          e.addSuppressed(stale);
+        }
         throw unavailable(e);
       }
     } finally {

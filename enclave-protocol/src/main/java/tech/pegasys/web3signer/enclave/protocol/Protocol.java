@@ -24,9 +24,7 @@ public final class Protocol {
   public static final int UNWRAP_DEK = 0x11;
   public static final int LOAD_KEYS = 0x12;
 
-  // Result codes: the kind of a response frame. 0 to 3 keep their meaning from the consensus
-  // req/resp protocol (Success, InvalidRequest, ServerError, ResourceUnavailable); our own codes
-  // start at 128.
+  // Result codes: the kind of a response frame; 0-3 as in consensus req/resp, ours start from 128.
   public static final int OK = 0;
   public static final int BAD_REQUEST = 1;
   public static final int INTERNAL_ERROR = 2;

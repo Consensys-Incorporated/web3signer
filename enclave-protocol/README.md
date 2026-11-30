@@ -2,7 +2,7 @@
 
 `enclave-protocol` is the wire protocol between Web3Signer and the enclave signer, a small program
 that holds BLS secret keys inside an enclave (AWS Nitro Enclaves today). Both sides use it: the
-enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
+enclave signer (`enclave-signer`) and, on the host, Web3Signer through `EnclaveClient`.
 
 | Package | Contents |
 |---|---|
@@ -19,9 +19,8 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   of `Uint8`, `Uint16`, `Uint32`, byte vectors and byte lists, with the byte lists last, and lists
   of fixed-size containers as a whole body). An encoder and its decoder list the fields in the same
   order as the SSZ type, and tests check every message against Teku's SSZ implementation.
-- **The enclave image stays minimal.** The signer runs on a jlink `java.base` runtime. This module
-  depends on the JDK only, and `enclave-signer` fails its build if anything else reaches its runtime
-  classpath.
+- **The enclave image stays minimal.** Depends on the JDK only; see
+  [`enclave-signer/README.md`](../enclave-signer/README.md).
 - **Signing is the hot path.** One signature costs about 450 µs of CPU in the enclave, and the
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
@@ -35,12 +34,11 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 
 | Form | Use |
 |---|---|
-| `vsock:<cid>:<port>` | Connect to an enclave, for example `vsock:16:5000`. CIDs 0, 1, 2 and 4294967295 are refused |
+| `vsock:<cid>:<port>` | Connect to an enclave, for example `vsock:16:5000`. CIDs 0, 1, 2 and 4294967295 and port 4294967295 are refused |
 | `vsock:<port>` | Listen inside the enclave, any CID |
 | `tcp:<host>:<port>` | Connect or listen over TCP: the `dev` platform and tests |
 
-vsock is used through the FFM API (`AF_VSOCK` on Linux), without native code of our own. `ECONNRESET`,
-`ENOTCONN` and a read of 0 bytes all mean that the peer is gone.
+vsock is used through the FFM API (`AF_VSOCK` on Linux), without native code of our own.
 
 TCP has no channel security. Platforms whose enclave is reached over a network (for example
 confidential VMs) need an authenticated channel, such as attested TLS, before TCP can carry
@@ -81,8 +79,7 @@ class FrameHeader(Container):
 - **Body:** a request's body is the request content of the message its `kind` names (see
   [Messages](#messages)). A response with `kind` `OK` carries that message's response content. Any
   other result code carries an [`ErrorMessage`](#errormessage), printable ASCII, as the consensus
-  req/resp errors do. The enclave fills it with fixed text only, never with anything that depends on
-  secret data.
+  req/resp errors do. It never carries anything that depends on secret data.
 - **Byte order:** every integer is little-endian, as in all SSZ.
 - **Request ids:** the response to a request carries the same `request_id`. On one connection the
   server reads one request at a time and answers in request order. The client sends one request at
@@ -104,12 +101,12 @@ class FrameHeader(Container):
   | `UNWRAP_DEK` | 65,541 |
   | `LOAD_KEYS` | 442,368 |
 
-For example, a `STATUS` request with request id 7 has an empty body, and a `RESOURCE_UNAVAILABLE`
-answer to request 7 carries the error message `no key`:
+For example, a request with the unknown opcode `0x7f` and request id 7 has an empty body, and the
+`UNSUPPORTED` answer to it carries the error message `unknown opcode 0x7f`:
 
 ```
-00000000 07000000 01                      length 0, request id 7, STATUS
-06000000 07000000 03 6e6f206b6579         length 6, request id 7, RESOURCE_UNAVAILABLE, "no key"
+00000000 07000000 7f                                          length 0, request id 7, opcode 0x7f
+13000000 07000000 80 756e6b6e6f776e206f70636f64652030783766   length 19, request id 7, UNSUPPORTED
 ```
 
 ## Messages
@@ -244,12 +241,11 @@ Response Content:
 ```
 
 Reports what the signer is and what it holds. `protocol_version` comes first, so that a client can
-refuse a signer of another version even when the rest of its answer has another layout (see
-[Versioning](#versioning)). `platform` is `0` dev or `1` AWS Nitro. `cpus` is the processors
-available to the signer, capped at 65,535. `key_count` is the number of loaded keys. `boot_id` is 16
-random bytes chosen when the signer starts: a new boot id means that the enclave restarted and lost
-its keys. `version` is the signer's implementation version, printable ASCII because it ends up in
-logs.
+refuse a signer of another version even when the rest of its answer has another layout. `platform`
+is `0` dev or `1` AWS Nitro. `cpus` is the processors available to the signer, capped at 65,535.
+`key_count` is the number of loaded keys. `boot_id` is 16 random bytes chosen when the signer
+starts: a new boot id means that the enclave restarted and lost its keys. `version` is the signer's
+implementation version, printable ASCII because it ends up in logs.
 
 ### GET_PUBLIC_KEYS
 
@@ -324,10 +320,11 @@ Response Content:
 ```
 
 Starts [provisioning](#provisioning). The signer generates a fresh RSA release key and returns its
-DER SubjectPublicKeyInfo as `release_key`, with the platform's evidence that binds it and the nonce,
+DER SubjectPublicKeyInfo as `release_key`, with the platform's evidence for it and for the nonce,
 which is the whole request. Evidence is the platform's proof of what runs in the enclave (the IETF
-RATS term). Evidence types: `0` dev, `1` an AWS Nitro attestation document whose public key is the
-release key. A platform that produces no evidence answers `EVIDENCE_FAILED`.
+RATS term). Evidence types: `0` dev, which is the release key itself and binds no nonce and proves
+nothing; `1` an AWS Nitro attestation document whose public key is the release key and whose nonce
+is the request's. A platform that produces no evidence answers `EVIDENCE_FAILED`.
 
 The release key travels beside the evidence because some platforms only have room for a hash of it
 inside: SEV-SNP and TDX reports carry 64 bytes of our data. The key release service must encrypt to
@@ -352,7 +349,8 @@ No Response Content.
 
 Hands the signer the release blob that a key release service encrypted to the release key of the
 last `GET_EVIDENCE`. The signer opens it and keeps the data key inside for `LOAD_KEYS`. Format `1`
-is the CMS EnvelopedData that AWS KMS returns for a recipient; another format is `UNSUPPORTED`. The
+is the CMS EnvelopedData that AWS KMS returns for a recipient: RSAES-OAEP with SHA-256, AES-256-CBC
+content, and a 32-byte data key (KMS `AES_256`); another format is `UNSUPPORTED`. The
 release key serves this one attempt whatever its outcome, and every blob that does not open is
 answered with the same `UNWRAP_FAILED`. Without a release key the answer is `INVALID_STATE`.
 
@@ -381,12 +379,12 @@ Response Content:
 Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. The data key from `UNWRAP_DEK`
 encrypts each 32-byte secret with AES-256-GCM, with the public key as additional data; `ciphertext`
 is the encrypted secret followed by the tag. `loaded` counts the keys added, `duplicates` the
-entries whose public key was already loaded, by an earlier request or an earlier entry of this one,
-and `rejected` the entries that did not open or whose secret does not match its public key. Without
-a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer past
-`MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
-`loaded + duplicates + rejected` always equals the number of entries, and the client treats any
-other answer as malformed.
+entries whose public key the signer already held or an earlier entry of this request opened (they
+are not decrypted), and `rejected` the entries that did not open or whose secret does not match its
+public key. Without a data key the answer is `INVALID_STATE`. A request whose new keys would take
+the signer past `MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not
+count. `loaded + duplicates + rejected` always equals the number of entries, and the client treats
+any other answer as malformed.
 
 ### Result codes
 
@@ -424,7 +422,7 @@ may wait for a person to approve it).
 
 ```mermaid
 sequenceDiagram
-  participant H as Host (web3signer enclave provision)
+  participant H as Host (Web3Signer)
   participant E as Enclave signer
   participant K as AWS KMS
   H->>E: GET_EVIDENCE(nonce)
@@ -457,20 +455,18 @@ Failures:
 Invariants:
 
 - **No operation returns secret material.** `SIGN` returns signatures, `GET_PUBLIC_KEYS` public keys.
-- **Each release key serves one unwrap**, whatever its outcome. A failed unwrap needs a new
-  `GET_EVIDENCE`.
 - **Every unwrap failure looks the same** (`UNWRAP_FAILED`, the same error message, no padding
   check), so the parent cannot use the enclave as a decryption oracle.
 - **`LOAD_KEYS` only adds keys.** An entry is accepted only if GCM authenticates it, the secret is a
   valid BLS scalar, and its public key equals the entry's. Already loaded keys count as duplicates.
   Removing keys means restarting the enclave.
-- **The first `LOAD_KEYS` answered `OK` initializes the signer** until it restarts, whatever its
-  counts (see [Result codes](#result-codes)).
 - **Loading is not limited to the operator's keys.** GCM proves only that an entry was sealed under
   the unwrapped data key, not where that data key came from. The release key is public in the
   `GET_EVIDENCE` answer, so any process that can reach the signer can wrap a data key of its own and
   load keys it sealed itself. It cannot read, replace or remove keys already loaded, and `MAX_KEYS`
-  stops it from running the enclave out of memory.
+  stops it from running the enclave out of memory. It can fill the signer up to `MAX_KEYS`, after
+  which every `LOAD_KEYS`, the operator's too, is refused with `KEY_LIMIT_REACHED` until the enclave
+  restarts.
 
 ## Client behaviour
 
@@ -489,18 +485,13 @@ Invariants:
   with `EnclaveUnavailableException` and the caller can list again. A signer that lists more than
   `MAX_KEYS` keys fails the call the same way, rather than being paged forever. So does a list
   shorter than the first `STATUS` key count or longer than the second: keys are only ever added.
-- **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection, the
-  connect, and each read and write call; provisioning responses take the session's timeout. A frame takes at least two reads, the
-  header and the body, so a signer that answers slowly but steadily can take longer than one
-  timeout. A request to a signer that stops answering fails after about one timeout (the read on its
-  pooled connection). The worst case is a full wait for a free connection, then a stale pooled
-  connection, then a new one whose connect, write and read each run up to the timeout: 5 times the
-  timeout, 10 s with the defaults.
+- **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection, the connect,
+  and each read and write call; provisioning responses take the session's timeout. A frame takes at
+  least two reads, the header and the body, so a signer that answers slowly but steadily can take
+  longer than one timeout. A request to a signer that stops answering fails after about one timeout
+  (the read on its pooled connection).
 - **Closing:** `close` closes every connection, provisioning sessions included, which fails the
-  requests in flight, and fails the callers that wait for a connection. A connection can be closed
-  while another thread is inside a call on it: the socket is shut down at once, which wakes that
-  thread, and the descriptor and the native buffers are freed when the call returns, so a descriptor
-  number is never reused under a running call.
+  requests in flight, and fails the callers that wait for a connection.
 - **Failures:** `EnclaveUnavailableException` when the enclave cannot answer (timeout, no free
   connection, connection failure, closed client); `EnclaveException` with the result code and the
   enclave's message when it refuses; `UnsupportedProtocolVersionException` from `STATUS` when the
@@ -509,10 +500,3 @@ Invariants:
   request fails: those keys stay loaded. A request that failed other than by a refusal (a timeout,
   a lost connection) may have loaded its keys as well, since the signer loads before it answers.
   Loading again is safe: keys already held count as duplicates.
-
-## Versioning
-
-`STATUS` reports the protocol version as its first field. The client reads it before the rest of
-the body and refuses a signer that speaks another version without retrying, so a later `STATUS`
-layout is reported as a version mismatch rather than as a malformed answer. A signer answers an
-opcode it does not know with `UNSUPPORTED`.

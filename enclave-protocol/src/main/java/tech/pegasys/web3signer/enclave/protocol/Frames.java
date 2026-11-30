@@ -36,8 +36,7 @@ public final class Frames {
   public record Frame(int requestId, int kind, byte[] body) {}
 
   /**
-   * Writes one frame: the header, then the body as it is, so that a body is never copied while a
-   * slow peer holds up the write.
+   * Writes the header, then the body without copying it.
    *
    * @throws IllegalArgumentException when the kind does not fit a {@code Uint8} or the body is
    *     above {@link Protocol#MAX_BODY_SIZE}
@@ -69,8 +68,8 @@ public final class Frames {
 
   /**
    * Reads one request. A length above {@link Protocol#maxRequestBodySize} for its opcode throws
-   * before the body. The body of an unknown opcode is discarded unread, so that the request can
-   * still be answered with {@code UNSUPPORTED}, and comes back empty.
+   * before the body. An unknown opcode's body is skipped and returned empty, so the request can be
+   * answered with {@code UNSUPPORTED}.
    */
   public static Frame readRequest(final Connection connection) throws IOException {
     final Header header = readHeader(connection);

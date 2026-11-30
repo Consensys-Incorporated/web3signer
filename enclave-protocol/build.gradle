@@ -37,6 +37,12 @@ dependencies {
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+// The enclave runs this module on a jlink'ed java.base: code that needs another JDK module must not
+// compile, instead of failing with NoClassDefFoundError inside the enclave.
+tasks.named('compileJava') {
+  options.compilerArgs += ['--limit-modules', 'java.base']
+}
+
 // Doclint as for the rest of the repository, except for missing comments.
 javadoc {
   options.addStringOption('Xdoclint:all,-missing', '-quiet')

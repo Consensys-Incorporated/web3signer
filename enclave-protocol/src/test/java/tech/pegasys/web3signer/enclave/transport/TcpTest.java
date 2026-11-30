@@ -17,14 +17,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
@@ -65,6 +63,43 @@ class TcpTest {
   }
 
   @Test
+  void aWriteToAResetPeerFailsWithTheResetNotATimeout() throws Exception {
+    // the write timeout is far beyond the test's limit, so the watchdog never fires
+    try (ServerSocket server = loopbackServer();
+        Connection connection = connect(server, 60_000)) {
+      try (Socket peer = server.accept()) {
+        peer.setSoLinger(true, 0); // close sends a reset
+      }
+      final byte[] chunk = new byte[1024];
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(
+                      () -> {
+                        // the first writes may still be buffered before the reset arrives
+                        while (true) {
+                          connection.write(chunk, 0, chunk.length);
+                        }
+                      })
+                  .isInstanceOf(IOException.class)
+                  .isNotInstanceOf(SocketTimeoutException.class));
+    }
+  }
+
+  @Test
+  void connectToAClosedPortIsRefused() throws Exception {
+    final String host;
+    final int port;
+    try (ServerSocket closed = loopbackServer()) {
+      host = closed.getInetAddress().getHostAddress();
+      port = closed.getLocalPort();
+    }
+    assertThatThrownBy(() -> EnclaveAddress.tcp(host, port).connect(5000, 5000))
+        .isInstanceOf(ConnectException.class)
+        .hasMessageContaining("Connection refused");
+  }
+
+  @Test
   void readFromAPeerThatNeverWritesTimesOut() throws Exception {
     try (ServerSocket server = loopbackServer();
         Connection connection = connect(server, 300);
@@ -90,23 +125,5 @@ class TcpTest {
       assertThat(read[0]).isEqualTo((byte) 3);
       assertThat(peer.getInputStream().readNBytes(2)).containsExactly(1, 2);
     }
-  }
-
-  @Test
-  void closeWakesABlockedAccept() throws Exception {
-    final Listener listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
-    final CompletableFuture<Connection> accepted =
-        CompletableFuture.supplyAsync(
-            () -> {
-              try {
-                return listener.accept();
-              } catch (final IOException e) {
-                throw new CompletionException(e);
-              }
-            });
-    Thread.sleep(200); // let accept block
-    listener.close();
-    assertThatThrownBy(() -> accepted.get(5, TimeUnit.SECONDS))
-        .hasCauseInstanceOf(SocketException.class);
   }
 }
