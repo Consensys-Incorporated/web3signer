@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.host;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
@@ -24,12 +25,14 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
+import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.bouncycastle.cms.CMSEnvelopedData;
 import org.junit.jupiter.api.AfterEach;
@@ -82,7 +85,8 @@ class KeyProvisionerTest {
   void loadsEveryKeyIntoTheEnclave() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
     final KeyProvisioner.Result result = provision(seal(keys), dev);
-    assertThat(result).isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(3, 0, 0), 3, 3));
+    assertThat(result)
+        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(3, 0, 0), OptionalLong.of(3)));
     assertThat(keys).allMatch(enclave::holds);
   }
 
@@ -91,14 +95,13 @@ class KeyProvisionerTest {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(5));
     provision(bundle, dev);
     assertThat(provision(bundle, dev))
-        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(0, 5, 0), 5, 5));
+        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(0, 5, 0), OptionalLong.of(5)));
   }
 
   @Test
   void addsToTheKeysAlreadyLoaded() {
     provision(seal(FakeEnclaveSigner.randomKeys(2)), dev);
-    assertThat(provision(seal(FakeEnclaveSigner.randomKeys(3)), dev).enclaveKeyCount())
-        .isEqualTo(5);
+    assertThat(provision(seal(FakeEnclaveSigner.randomKeys(3)), dev).enclaveKeyCount()).hasValue(5);
   }
 
   @Test
@@ -109,9 +112,33 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void failsAsIncompleteWhenALaterLoadRequestIsRefused() {
+    enclave.refuseLoadKeysAfter(1);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(Protocol.MAX_LOAD_KEYS + 1));
+    assertThatThrownBy(() -> provision(bundle, dev))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessageStartingWith(
+            "Provisioning incomplete: Loading keys failed after "
+                + Protocol.MAX_LOAD_KEYS
+                + " loaded, 0 duplicates and 0 rejected: ")
+        .hasMessageContaining("KEY_LIMIT_REACHED");
+    assertThat(enclave.keyCount()).isEqualTo(Protocol.MAX_LOAD_KEYS);
+  }
+
+  @Test
+  void succeedsWithoutAKeyCountWhenTheConnectionDropsAfterLoading() {
+    enclave.dropConnectionAfterLoadKeys();
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
+    final KeyProvisioner.Result result = provision(seal(keys), dev);
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(2, 0, 0));
+    assertThat(result.enclaveKeyCount()).isEmpty();
+    assertThat(keys).allMatch(enclave::holds);
+  }
+
+  @Test
   void anEmptyBundleFailsBeforeContactingTheEnclave() {
     final KeyBundle empty = seal(List.of());
-    try (EnclaveClient nowhere = clientForUnusedPort()) {
+    try (EnclaveClient nowhere = clientWhereNothingListens()) {
       assertThatThrownBy(() -> new KeyProvisioner(dev, nowhere, OPTIONS).provision(empty))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage("The key bundle contains no keys; nothing to provision");
@@ -217,6 +244,40 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void reportsAFailedKeyPolicyCheckWithoutWaitingForTheEnclave() {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    try (TestBroker broker = new TestBroker(dev);
+        EnclaveClient nowhere = clientWhereNothingListens()) {
+      broker.policyFailure = new IllegalStateException("policy too open");
+      final KeyProvisioner.Options waitLong =
+          new KeyProvisioner.Options(
+              Duration.ofMinutes(1), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, true, null);
+      assertThatThrownBy(() -> new KeyProvisioner(broker, nowhere, waitLong).provision(bundle))
+          .isSameAs(broker.policyFailure);
+    }
+  }
+
+  @Test
+  void failsAtOnceOnAnEnclaveOfAnotherProtocolVersion() {
+    enclave.setProtocolVersion(Protocol.VERSION + 1);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final KeyProvisioner.Options waitLong =
+        new KeyProvisioner.Options(
+            Duration.ofMinutes(1), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(10),
+        () ->
+            assertThatThrownBy(() -> new KeyProvisioner(dev, client, waitLong).provision(bundle))
+                .isInstanceOf(EnclaveHostException.class)
+                .hasMessage(
+                    "Signer speaks protocol version "
+                        + (Protocol.VERSION + 1)
+                        + ", expected "
+                        + Protocol.VERSION));
+    assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
   void skipsTheKeyPolicyCheckWhenNotAsked() {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     try (TestBroker broker = new TestBroker(dev)) {
@@ -237,7 +298,7 @@ class KeyProvisionerTest {
   @Test
   void givesUpWhenNothingListens() throws IOException {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
-    try (EnclaveClient nowhere = clientForUnusedPort()) {
+    try (EnclaveClient nowhere = clientWhereNothingListens()) {
       assertThatThrownBy(
               () ->
                   new KeyProvisioner(
@@ -254,16 +315,29 @@ class KeyProvisionerTest {
     }
   }
 
-  /** A client for a port that was free a moment ago, so that nothing answers. */
-  private static EnclaveClient clientForUnusedPort() {
-    final int port;
-    try (ServerSocket socket = new ServerSocket(0)) {
-      port = socket.getLocalPort();
-    } catch (final IOException e) {
-      throw new IllegalStateException(e);
-    }
-    return EnclaveClient.create(
-        EnclaveAddress.tcp("127.0.0.1", port), EnclaveClient.Options.DEFAULT);
+  @Test
+  void waitsForAnEnclaveThatStartsLate() {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(1);
+    enclave.setAnswering(false);
+    CompletableFuture.runAsync(
+        () -> enclave.setAnswering(true), CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
+    final KeyProvisioner.Result result =
+        new KeyProvisioner(
+                dev,
+                client,
+                new KeyProvisioner.Options(
+                    Duration.ofSeconds(10),
+                    EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT,
+                    false,
+                    null))
+            .provision(seal(keys));
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(1, 0, 0));
+    assertThat(keys).allMatch(enclave::holds);
+  }
+
+  /** A client for port 1, where nothing listens without root, even with other test JVMs running. */
+  private static EnclaveClient clientWhereNothingListens() {
+    return EnclaveClient.create(EnclaveAddress.tcp("127.0.0.1", 1), EnclaveClient.Options.DEFAULT);
   }
 
   /** Delegates to a real broker, with overrides for the checks under test. */

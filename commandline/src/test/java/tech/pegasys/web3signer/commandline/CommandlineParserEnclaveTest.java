@@ -23,13 +23,19 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class CommandlineParserEnclaveTest {
   private final StringWriter commandOutput = new StringWriter();
@@ -100,7 +106,10 @@ class CommandlineParserEnclaveTest {
     assertThat(keys).allMatch(enclave::holds);
 
     assertThat(parser.parseCommandLine("enclave", "status", address(), "--min-keys=2")).isZero();
-    assertThat(commandOutput.toString()).contains("platform dev").contains("keys 2");
+    assertThat(commandOutput.toString())
+        .contains("platform dev")
+        .contains("keys 2")
+        .doesNotContain("Starting Web3Signer version");
   }
 
   @Test
@@ -126,23 +135,125 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine("enclave", "provision", address(), "--bundle=" + bundle);
     assertThat(result).isNotZero();
     assertThat(commandError.toString())
-        .contains("--dev-master-key-file is required for the dev platform");
+        .contains("--dev-master-key-file is required for a bundle sealed with --platform=dev");
   }
 
   @Test
   void sealForTheDevPlatformNeedsAMasterKey() {
     final int result =
         parser.parseCommandLine(
-            "enclave", "seal", "--platform=dev", "--raw-keys-file=keys.txt", "--output=out.json");
+            "enclave",
+            "seal",
+            "--platform=dev",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
     assertThat(result).isNotZero();
-    assertThat(commandError.toString()).contains("--dev-master-key-file is required");
+    assertThat(commandError.toString())
+        .contains("--dev-master-key-file is required for --platform=dev");
+  }
+
+  @Test
+  void sealNeedsARegionForAKmsAlias() {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--aws-kms-key-id=alias/validators",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--aws-region is required unless --aws-kms-key-id is an ARN");
+  }
+
+  @Test
+  void sealRefusesARegionThatDoesNotMatchTheKeyArn() {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
+            "--aws-region=us-east-1",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--aws-region us-east-1 does not match the region eu-west-1 of --aws-kms-key-id");
+  }
+
+  @Test
+  void sealRefusesAMalformedKeyArn() {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--aws-kms-key-id=arn:aws:s3:eu-west-1:111122223333:bucket/x",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--aws-kms-key-id: Not a KMS key ARN: arn:aws:s3:eu-west-1");
+  }
+
+  @Test
+  void sealNeedsAKeySource() {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--platform=dev",
+            "--dev-master-key-file=" + dir.resolve("m"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("One of --keystores-path or --raw-keys-file is required");
+  }
+
+  @Test
+  void sealNeedsKeystoresForAPasswordOption() {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--keystores-password-file=" + dir.resolve("pw.txt"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--keystores-password-file and --keystores-passwords-path need --keystores-path");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void sealNeedsExactlyOnePasswordOptionForKeystores(final boolean both) {
+    final List<String> args =
+        new ArrayList<>(
+            List.of(
+                "enclave",
+                "seal",
+                "--keystores-path=" + dir.resolve("keys"),
+                "--output=" + dir.resolve("out.json")));
+    if (both) {
+      args.add("--keystores-password-file=" + dir.resolve("pw.txt"));
+      args.add("--keystores-passwords-path=" + dir.resolve("pw"));
+    }
+    final int result = parser.parseCommandLine(args.toArray(String[]::new));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains(
+            "--keystores-path needs exactly one of --keystores-password-file or"
+                + " --keystores-passwords-path");
   }
 
   @Test
   void sealRefusesAnUnknownPlatform() {
     final int result =
         parser.parseCommandLine(
-            "enclave", "seal", "--platform=sgx", "--raw-keys-file=keys.txt", "--output=out.json");
+            "enclave",
+            "seal",
+            "--platform=sgx",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
     assertThat(result).isNotZero();
     assertThat(commandError.toString()).contains("--platform: Unknown platform: sgx");
   }
@@ -156,10 +267,84 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void statusWaitsUntilEnoughKeysAreLoaded() {
+    final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
+    CompletableFuture.runAsync(
+        () -> enclave.hold(key), CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
+    final int result =
+        parser.parseCommandLine(
+            "enclave", "status", address(), "--min-keys=1", "--wait-seconds=10");
+    assertThat(result).as(commandError.toString()).isZero();
+    assertThat(commandOutput.toString()).contains("keys 1");
+  }
+
+  @Test
+  void provisionChecksTheAddressBeforeReadingTheBundle() {
+    final int result =
+        parser.parseCommandLine(
+            "enclave", "provision", "--address=nowhere", "--bundle=" + dir.resolve("missing"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .startsWith("Error parsing parameters: ")
+        .doesNotContain("missing");
+  }
+
+  @Test
+  void saysWhatIsWrongWithAMissingFile() {
+    final Path missing = dir.resolve("missing.json");
+    final int result =
+        parser.parseCommandLine("enclave", "provision", address(), "--bundle=" + missing);
+    assertThat(result).isEqualTo(1);
+    assertThat(commandError.toString()).isEqualTo("Error: no such file " + missing + "\n");
+  }
+
+  @Test
+  void printsTheStackTraceWhenDebugging() {
+    final int result =
+        parser.parseCommandLine(
+            "--logging=DEBUG",
+            "enclave",
+            "provision",
+            address(),
+            "--bundle=" + dir.resolve("missing.json"));
+    assertThat(result).isEqualTo(1);
+    assertThat(commandError.toString()).contains("java.nio.file.NoSuchFileException");
+  }
+
+  @Test
+  void toolsPrintTheVersionAndHelp() {
+    assertThat(parser.parseCommandLine("enclave", "seal", "--version")).isZero();
+    assertThat(commandOutput.toString()).isNotBlank();
+    assertThat(parser.parseCommandLine("enclave", "status", "help")).isZero();
+    assertThat(commandOutput.toString()).contains("Usage: web3signer enclave status");
+  }
+
+  @Test
+  void enclaveWithoutAToolFails() {
+    assertThat(parser.parseCommandLine("enclave")).isNotZero();
+    assertThat(commandError.toString()).contains("Missing required subcommand");
+  }
+
+  @Test
   void statusFailsWhenNothingListens() {
     final int result = parser.parseCommandLine("enclave", "status", "--address=tcp:127.0.0.1:1");
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("Error:");
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "--wait-seconds=-1|--wait-seconds must be at least 0, not -1",
+        "--response-timeout-seconds=0|--response-timeout-seconds must be at least 1, not 0"
+      })
+  void provisionRefusesAnInvalidTimeout(final String option, final String error) {
+    final int result =
+        parser.parseCommandLine(
+            "enclave", "provision", address(), "--bundle=" + dir.resolve("b.json"), option);
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString()).contains(error);
   }
 
   @Test

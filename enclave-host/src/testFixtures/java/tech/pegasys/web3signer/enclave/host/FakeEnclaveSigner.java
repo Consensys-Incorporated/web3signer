@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -61,6 +62,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final Set<Thread> serveThreads = ConcurrentHashMap.newKeySet();
   private final Map<Bytes, BLSSecretKey> keys = new ConcurrentHashMap<>();
   private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
+  private final AtomicInteger loadRequests = new AtomicInteger();
+  private volatile int loadRequestLimit = Integer.MAX_VALUE;
+  private volatile boolean dropAfterLoadKeys;
+  private volatile boolean answering = true;
+  private volatile int protocolVersion = Protocol.VERSION;
 
   public FakeEnclaveSigner() {
     RANDOM.nextBytes(bootId);
@@ -90,6 +96,36 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return keys.size();
   }
 
+  /** Holds {@code key} as if it had been provisioned. */
+  public void hold(final BLSKeyPair key) {
+    keys.put(key.getPublicKey().toBytesCompressed(), key.getSecretKey());
+  }
+
+  /**
+   * Whether to answer: while not, every connection is closed unanswered, as a proxy in front of an
+   * enclave that is not up yet.
+   */
+  public void setAnswering(final boolean answering) {
+    this.answering = answering;
+  }
+
+  /** Answers {@code STATUS} as a signer of protocol {@code version}. */
+  public void setProtocolVersion(final int version) {
+    protocolVersion = version;
+  }
+
+  /** Closes the connection right after answering each {@code LOAD_KEYS}, as a crashed proxy. */
+  public void dropConnectionAfterLoadKeys() {
+    dropAfterLoadKeys = true;
+  }
+
+  /**
+   * Refuses every {@code LOAD_KEYS} request after the first {@code requests}, as a full enclave.
+   */
+  public void refuseLoadKeysAfter(final int requests) {
+    loadRequestLimit = requests;
+  }
+
   private void acceptLoop() {
     while (true) {
       final Connection connection;
@@ -116,9 +152,12 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
     void serve() {
       try (connection) {
-        while (true) {
+        while (answering) {
           final Frame request = Frames.readRequest(connection);
           Frames.write(connection, answer(request));
+          if (dropAfterLoadKeys && request.kind() == Protocol.LOAD_KEYS) {
+            return;
+          }
         }
       } catch (final IOException e) {
         // peer gone, or closed by close()
@@ -129,15 +168,20 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
     private Frame answer(final Frame request) throws IOException {
       return switch (request.kind()) {
-        case Protocol.STATUS ->
-            ok(
-                request,
-                Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake"));
+        case Protocol.STATUS -> ok(request, status());
         case Protocol.GET_EVIDENCE -> evidence(request);
         case Protocol.UNWRAP_DEK -> unwrapDek(request);
         case Protocol.LOAD_KEYS -> loadKeys(request);
         default -> error(request, Protocol.UNSUPPORTED, "not supported by the fake");
       };
+    }
+
+    private byte[] status() {
+      final byte[] body =
+          Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake");
+      // the protocol version is the first byte of a STATUS answer
+      body[0] = (byte) protocolVersion;
+      return body;
     }
 
     private Frame evidence(final Frame request) throws IOException {
@@ -185,6 +229,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     private Frame loadKeys(final Frame request) throws IOException {
       if (dek == null) {
         return error(request, Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
+      }
+      if (loadRequests.incrementAndGet() > loadRequestLimit) {
+        return error(request, Protocol.KEY_LIMIT_REACHED, "refused by the fake");
       }
       long loaded = 0;
       long duplicates = 0;

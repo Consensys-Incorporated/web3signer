@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -54,6 +55,11 @@ import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   private static final Map<String, String> ENCRYPTION_CONTEXT =
       Map.of("purpose", "web3signer-enclave-bls-keys");
+
+  /** A KMS key or alias ARN, as --aws-kms-key-id may give it. */
+  private static final Pattern KMS_KEY_OR_ALIAS_ARN =
+      Pattern.compile(
+          "arn:[a-z0-9-]+:kms:(?<region>[a-z0-9-]+):\\d{12}:(?:key|alias)/[A-Za-z0-9/_-]+");
 
   private final KmsClient kms;
   private final StsClient sts;
@@ -95,6 +101,23 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
               dek.provider().id(), KeyBundle.Provider.AWS_KMS.id()));
     }
     return create(keyArn(dek.keyId()).group("region"), null);
+  }
+
+  /**
+   * The region of a KMS key or alias ARN, or empty for a bare key id or alias name.
+   *
+   * @throws IllegalArgumentException when {@code keyId} starts with {@code arn:} but is not a KMS
+   *     key or alias ARN
+   */
+  public static Optional<String> arnRegion(final String keyId) {
+    if (!keyId.startsWith("arn:")) {
+      return Optional.empty();
+    }
+    final Matcher arn = KMS_KEY_OR_ALIAS_ARN.matcher(keyId);
+    if (!arn.matches()) {
+      throw new IllegalArgumentException("Not a KMS key ARN: " + keyId);
+    }
+    return Optional.of(arn.group("region"));
   }
 
   /** The root principal of the account that owns a KMS key ARN. */

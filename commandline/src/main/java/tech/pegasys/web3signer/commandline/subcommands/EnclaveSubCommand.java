@@ -18,10 +18,15 @@ import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileSystemException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.Callable;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.HelpCommand;
 import picocli.CommandLine.Model.CommandSpec;
@@ -41,21 +46,30 @@ import picocli.CommandLine.Spec;
     versionProvider = VersionProvider.class,
     mixinStandardHelpOptions = true)
 public class EnclaveSubCommand implements Runnable {
+  private static final Logger LOG = LogManager.getLogger();
   public static final String COMMAND_NAME = "enclave";
 
   @Spec private CommandSpec spec;
 
   @Override
   public void run() {
-    spec.commandLine().usage(spec.commandLine().getOut());
+    throw new ParameterException(spec.commandLine(), "Missing required subcommand");
   }
 
   /** Shared plumbing of the enclave tools: exit codes, errors, option checks. */
+  @Command(
+      subcommands = {HelpCommand.class},
+      versionProvider = VersionProvider.class,
+      mixinStandardHelpOptions = true)
   abstract static class Tool implements Callable<Integer> {
     @Spec CommandSpec spec;
 
     PrintWriter out() {
       return spec.commandLine().getOut();
+    }
+
+    PrintWriter err() {
+      return spec.commandLine().getErr();
     }
 
     abstract int execute() throws Exception;
@@ -68,20 +82,44 @@ public class EnclaveSubCommand implements Runnable {
         throw e;
       } catch (final InterruptedException e) {
         Thread.currentThread().interrupt();
-        spec.commandLine().getErr().println("Interrupted");
+        err().println("Interrupted");
         return 1;
       } catch (final Exception e) {
-        spec.commandLine()
-            .getErr()
-            .println("Error: " + (e.getMessage() != null ? e.getMessage() : e.toString()));
+        err().println("Error: " + describe(e));
+        if (LOG.isDebugEnabled()) {
+          e.printStackTrace(err());
+        }
         return 1;
       }
     }
 
-    EnclaveAddress address(final String value, final String option) {
-      if (value == null) {
-        throw new ParameterException(spec.commandLine(), option + " is required");
+    /** The message of {@code e} and of each cause that adds something. */
+    private String describe(final Throwable e) {
+      final StringBuilder text = new StringBuilder(reason(e));
+      for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+        final String reason = reason(cause);
+        if (!text.toString().contains(reason)) {
+          text.append(": ").append(reason);
+        }
       }
+      return text.toString();
+    }
+
+    /** A file system exception's message is often just the path, so say what went wrong. */
+    private String reason(final Throwable e) {
+      if (e instanceof NoSuchFileException f) {
+        return "no such file " + f.getFile();
+      }
+      if (e instanceof AccessDeniedException f) {
+        return "permission denied for " + f.getFile();
+      }
+      if (e instanceof FileSystemException f && f.getReason() == null) {
+        return f.getClass().getSimpleName() + " " + f.getMessage();
+      }
+      return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
+
+    EnclaveAddress address(final String value) {
       try {
         return EnclaveAddress.parseConnect(value);
       } catch (final IllegalArgumentException e) {
@@ -104,9 +142,9 @@ public class EnclaveSubCommand implements Runnable {
       return Duration.ofSeconds(value);
     }
 
-    DevKeyReleaseBroker devBroker(final Path masterKeyFile) throws IOException {
-      return DevKeyReleaseBroker.fromFile(
-          require(masterKeyFile, "--dev-master-key-file", "for the dev platform"));
+    DevKeyReleaseBroker devBroker(final Path masterKeyFile, final String reason)
+        throws IOException {
+      return DevKeyReleaseBroker.fromFile(require(masterKeyFile, "--dev-master-key-file", reason));
     }
   }
 }

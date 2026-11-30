@@ -12,10 +12,11 @@
  */
 package tech.pegasys.web3signer.enclave.host;
 
-/** A host tool (seal, provision, status) cannot complete. The message is for the user. */
-public class EnclaveHostException extends RuntimeException {
-  private static final long serialVersionUID = 1L;
-
+/**
+ * Sealing or provisioning cannot go on because of its input or the enclave. The message is for the
+ * user. Errors from the key release broker are not wrapped.
+ */
+public final class EnclaveHostException extends RuntimeException {
   public EnclaveHostException(final String message) {
     super(message);
   }
