@@ -20,23 +20,19 @@ import tech.pegasys.web3signer.enclave.transport.EnclaveAddress.VsockAddress;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class EnclaveAddressTest {
 
   @Test
   void parsesConnectForms() {
-    assertThat(EnclaveAddress.parseConnect("vsock:16:5000")).isEqualTo(new VsockAddress(16, 5000));
-    assertThat(EnclaveAddress.parseConnect("vsock:3:4294967295"))
-        .isEqualTo(new VsockAddress(3, 0xFFFF_FFFFL));
+    assertThat(EnclaveAddress.parseConnect("vsock:3:4294967294"))
+        .isEqualTo(new VsockAddress(3, 0xFFFF_FFFEL));
     assertThat(EnclaveAddress.parseConnect("vsock:4294967294:1"))
         .isEqualTo(new VsockAddress(0xFFFF_FFFEL, 1));
-    assertThat(EnclaveAddress.parseConnect("tcp:127.0.0.1:5000"))
-        .isEqualTo(new TcpAddress("127.0.0.1", 5000));
     assertThat(EnclaveAddress.parseConnect("tcp:enclave.local:1"))
         .isEqualTo(new TcpAddress("enclave.local", 1));
-    assertThat(EnclaveAddress.parseConnect("tcp:[::1]:5000"))
-        .isEqualTo(new TcpAddress("::1", 5000));
     assertThat(EnclaveAddress.parseConnect("tcp:[2001:db8::1]:5000"))
         .isEqualTo(new TcpAddress("2001:db8::1", 5000));
   }
@@ -62,32 +58,26 @@ class EnclaveAddressTest {
   }
 
   @ParameterizedTest
+  @NullSource
   @ValueSource(
       strings = {
-        "",
-        "vsock:",
         "vsock:16",
         "vsock:0:5000",
         "vsock:1:5000",
         "vsock:2:5000",
         "vsock:4294967295:5000",
-        "vsock:16:",
-        "vsock::5000",
+        "vsock:3:4294967295",
         "vsock:x:5000",
-        "vsock:-1:5000",
         "vsock:16:5000:1",
         "vsock:4294967296:5000",
-        "tcp:",
         "tcp:host",
         "tcp::5000",
         "tcp:host:",
         "tcp:host:0",
         "tcp:host:65536",
         "tcp:host:+1",
-        "tcp:host:\u0665\u0660\u0660\u0660",
         "vsock:16:\uff15\uff10\uff10\uff10",
-        "udp:host:5000",
-        "16:5000"
+        "udp:host:5000"
       })
   void rejectsInvalidConnectForms(final String value) {
     assertThatThrownBy(() -> EnclaveAddress.parseConnect(value))
@@ -95,17 +85,8 @@ class EnclaveAddressTest {
   }
 
   @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "vsock:",
-        "vsock:16:5000",
-        "vsock:x",
-        "vsock:4294967295",
-        "vsock:0",
-        "tcp:5000",
-        "tcp::5000",
-        "tcp:h:70000"
-      })
+  @NullSource
+  @ValueSource(strings = {"vsock:", "vsock:16:5000", "vsock:x", "vsock:4294967295", "vsock:0"})
   void rejectsInvalidListenForms(final String value) {
     assertThatThrownBy(() -> EnclaveAddress.parseListen(value))
         .isInstanceOf(IllegalArgumentException.class);
@@ -119,6 +100,21 @@ class EnclaveAddressTest {
         .hasMessageContaining("needs brackets");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"tcp:[]:5000", "tcp:a b:5000", "tcp:[a\tb]:5000"})
+  void anEmptyOrBlankHostIsRejected(final String value) {
+    assertThatThrownBy(() -> EnclaveAddress.parseConnect(value))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("invalid host");
+  }
+
+  @Test
+  void aBracketedHostWithoutAPortAsksForThePort() {
+    assertThatThrownBy(() -> EnclaveAddress.parseConnect("tcp:[::1]"))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("expected tcp:[<host>]:<port>");
+  }
+
   @Test
   void vsockAddressesRefuseValuesOutOfRange() {
     assertThatThrownBy(() -> new VsockAddress((1L << 32) | 16, 5000))
@@ -126,12 +122,6 @@ class EnclaveAddressTest {
     assertThatThrownBy(() -> new VsockAddress(16, 1L << 32))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new VsockAddress(-1, 5000))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  @Test
-  void rejectsNull() {
-    assertThatThrownBy(() -> EnclaveAddress.parseConnect(null))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

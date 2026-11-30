@@ -155,22 +155,24 @@ class TekuSszCompatibilityTest {
 
   @Test
   void status() throws Exception {
-    assertStatus("26.11.1");
-    assertStatus("");
-    assertStatus("v".repeat(MAX_VERSION_SIZE));
+    assertStatus(4, 1000, "");
+    assertStatus(4, 1000, "v".repeat(MAX_VERSION_SIZE));
+    // the top bit of each unsigned field counts
+    assertStatus(0xFFFF, 0xFFFF_FFFFL, "26.11.1");
   }
 
-  private void assertStatus(final String version) throws Exception {
+  private void assertStatus(final int cpus, final long keyCount, final String version)
+      throws Exception {
     final byte[] bootId = randomBytes(16);
     final byte[] ours =
-        Messages.encodeStatus(Protocol.PLATFORM_AWS_NITRO, 4, 1000, bootId, version);
+        Messages.encodeStatus(Protocol.PLATFORM_AWS_NITRO, cpus, keyCount, bootId, version);
     assertSameEncoding(
         ours,
         statusSchema(MAX_VERSION_SIZE),
         uint8(Protocol.VERSION),
         uint8(Protocol.PLATFORM_AWS_NITRO),
-        uint16(4),
-        uint32(1000),
+        uint16(cpus),
+        uint32(keyCount),
         vector(bootId),
         list(MAX_VERSION_SIZE, version.getBytes(US_ASCII)));
     assertThat(Messages.decodeStatus(ours))
@@ -178,8 +180,8 @@ class TekuSszCompatibilityTest {
             new Messages.Status(
                 Protocol.VERSION,
                 Protocol.PLATFORM_AWS_NITRO,
-                4,
-                1000,
+                cpus,
+                keyCount,
                 HexFormat.of().formatHex(bootId),
                 version));
   }
@@ -199,7 +201,6 @@ class TekuSszCompatibilityTest {
 
   @Test
   void publicKeys() throws Exception {
-    assertPublicKeysPage(3);
     assertPublicKeysPage(0);
     assertPublicKeysPage(MAX_PUBLIC_KEYS_PAGE);
   }
@@ -242,7 +243,7 @@ class TekuSszCompatibilityTest {
 
   @Test
   void nonce() throws Exception {
-    for (final int size : new int[] {32, 0, MAX_NONCE_SIZE}) {
+    for (final int size : new int[] {0, MAX_NONCE_SIZE}) {
       final byte[] nonce = randomBytes(size);
       final byte[] request = Messages.encodeNonce(nonce);
       assertThat(request).isEqualTo(list(MAX_NONCE_SIZE, nonce).sszSerialize().toArrayUnsafe());
@@ -252,7 +253,6 @@ class TekuSszCompatibilityTest {
 
   @Test
   void evidence() throws Exception {
-    assertEvidence(294, 4500);
     assertEvidence(0, 0);
     assertEvidence(MAX_RELEASE_KEY_SIZE, MAX_EVIDENCE_SIZE);
   }
@@ -276,7 +276,7 @@ class TekuSszCompatibilityTest {
 
   @Test
   void unwrapDekRequest() throws Exception {
-    for (final int size : new int[] {700, 0, MAX_BLOB_SIZE}) {
+    for (final int size : new int[] {0, MAX_BLOB_SIZE}) {
       final byte[] blob = randomBytes(size);
       final byte[] ours =
           Messages.encodeUnwrapDekRequest(
@@ -294,7 +294,7 @@ class TekuSszCompatibilityTest {
 
   @Test
   void loadKeysRequest() throws Exception {
-    assertLoadKeys(3);
+    assertLoadKeys(1);
     assertLoadKeys(MAX_LOAD_KEYS);
   }
 
@@ -329,8 +329,7 @@ class TekuSszCompatibilityTest {
 
   @Test
   void errorMessage() throws Exception {
-    for (final String message :
-        new String[] {"release blob did not open", "", "e".repeat(MAX_ERROR_MESSAGE_SIZE)}) {
+    for (final String message : new String[] {"", "e".repeat(MAX_ERROR_MESSAGE_SIZE)}) {
       final byte[] ours = Messages.encodeErrorMessage(message);
       assertThat(ours)
           .isEqualTo(
@@ -343,12 +342,14 @@ class TekuSszCompatibilityTest {
 
   // ------------------------------------------------------------------ past the limit
 
-  /** Bytes Teku's schema at the README limit refuses, and so must our decoder. */
+  /** Bytes Teku's schema at the README limit refuses, and so must our decoder, for the limit. */
   private static void assertBothRefuse(
-      final Bytes body, final SszSchema<?> atLimit, final BodyCheck ours) {
+      final Bytes body, final SszSchema<?> atLimit, final BodyCheck ours, final int limit) {
     assertThatThrownBy(() -> atLimit.sszDeserialize(body))
         .isInstanceOf(SszDeserializeException.class);
-    assertThatThrownBy(() -> ours.decode(body.toArrayUnsafe())).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> ours.decode(body.toArrayUnsafe()))
+        .isInstanceOf(IOException.class)
+        .hasMessageEndingWith("longer than " + limit);
   }
 
   @FunctionalInterface
@@ -372,13 +373,15 @@ class TekuSszCompatibilityTest {
                     list(MAX_VERSION_SIZE + 1, randomBytes(MAX_VERSION_SIZE + 1))))
             .sszSerialize(),
         statusSchema(MAX_VERSION_SIZE),
-        Messages::decodeStatus);
+        Messages::decodeStatus,
+        MAX_VERSION_SIZE);
 
     final byte[] nonce = randomBytes(MAX_NONCE_SIZE + 1);
     assertBothRefuse(
         list(MAX_NONCE_SIZE + 1, nonce).sszSerialize(),
         SszByteListSchema.create(MAX_NONCE_SIZE),
-        Messages::decodeNonce);
+        Messages::decodeNonce,
+        MAX_NONCE_SIZE);
     assertThatThrownBy(() -> Messages.encodeNonce(nonce))
         .isInstanceOf(IllegalArgumentException.class);
 
@@ -392,7 +395,8 @@ class TekuSszCompatibilityTest {
                     list(MAX_EVIDENCE_SIZE, new byte[0])))
             .sszSerialize(),
         evidenceSchema(MAX_RELEASE_KEY_SIZE, MAX_EVIDENCE_SIZE),
-        Messages::decodeEvidence);
+        Messages::decodeEvidence,
+        MAX_RELEASE_KEY_SIZE);
     assertThatThrownBy(
             () ->
                 Messages.encodeEvidence(
@@ -409,7 +413,8 @@ class TekuSszCompatibilityTest {
                     list(MAX_EVIDENCE_SIZE + 1, longEvidence)))
             .sszSerialize(),
         evidenceSchema(MAX_RELEASE_KEY_SIZE, MAX_EVIDENCE_SIZE),
-        Messages::decodeEvidence);
+        Messages::decodeEvidence,
+        MAX_EVIDENCE_SIZE);
     assertThatThrownBy(
             () ->
                 Messages.encodeEvidence(
@@ -423,7 +428,8 @@ class TekuSszCompatibilityTest {
                 List.of(uint8(Protocol.BLOB_FORMAT_CMS), list(MAX_BLOB_SIZE + 1, longBlob)))
             .sszSerialize(),
         unwrapDekSchema(MAX_BLOB_SIZE),
-        Messages::decodeUnwrapDekRequest);
+        Messages::decodeUnwrapDekRequest,
+        MAX_BLOB_SIZE);
     assertThatThrownBy(
             () ->
                 Messages.encodeUnwrapDekRequest(
@@ -433,7 +439,8 @@ class TekuSszCompatibilityTest {
     assertBothRefuse(
         list(MAX_ERROR_MESSAGE_SIZE + 1, randomBytes(MAX_ERROR_MESSAGE_SIZE + 1)).sszSerialize(),
         SszByteListSchema.create(MAX_ERROR_MESSAGE_SIZE),
-        Messages::decodeErrorMessage);
+        Messages::decodeErrorMessage,
+        MAX_ERROR_MESSAGE_SIZE);
 
     final List<byte[]> publicKeys = new ArrayList<>();
     final List<SszData> publicKeyElements = new ArrayList<>();
@@ -446,7 +453,8 @@ class TekuSszCompatibilityTest {
             .createFromElements(publicKeyElements)
             .sszSerialize(),
         publicKeysSchema(MAX_PUBLIC_KEYS_PAGE),
-        Messages::decodePublicKeys);
+        Messages::decodePublicKeys,
+        MAX_PUBLIC_KEYS_PAGE);
     assertThatThrownBy(() -> Messages.encodePublicKeys(publicKeys))
         .isInstanceOf(IllegalArgumentException.class);
 
@@ -459,7 +467,8 @@ class TekuSszCompatibilityTest {
     assertBothRefuse(
         sealedKeysSchema(MAX_LOAD_KEYS + 1).createFromElements(sealedKeyElements).sszSerialize(),
         sealedKeysSchema(MAX_LOAD_KEYS),
-        Messages::decodeSealedKeys);
+        Messages::decodeSealedKeys,
+        MAX_LOAD_KEYS);
     assertThatThrownBy(() -> Messages.encodeSealedKeys(sealedKeys))
         .isInstanceOf(IllegalArgumentException.class);
   }

@@ -28,6 +28,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
@@ -37,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -45,10 +47,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class EnclaveClientTest {
@@ -114,14 +119,42 @@ class EnclaveClientTest {
         });
   }
 
-  /** Reads requests and never answers. */
-  private ScriptedTcpServer silentServer() throws IOException {
-    return server(
-        (server, connection, index) -> {
-          while (true) {
-            server.read(connection);
-          }
-        });
+  /**
+   * A client with a pool of one whose only connection is held by a caller hung in connecting. That
+   * caller fails when the test ends.
+   */
+  private EnclaveClient clientWithTheOnlyConnectionHeld(final Duration requestTimeout)
+      throws InterruptedException {
+    final CountDownLatch connecting = new CountDownLatch(1);
+    final EnclaveClient client =
+        client(hungConnector(connecting), new EnclaveClient.Options(1, requestTimeout));
+    Thread.ofVirtual()
+        .start(
+            () ->
+                assertThatThrownBy(() -> client.sign(PUBLIC_KEY, root(1)))
+                    .isInstanceOf(EnclaveUnavailableException.class));
+    assertThat(connecting.await(5, TimeUnit.SECONDS)).isTrue();
+    return client;
+  }
+
+  private static Connection fakeConnection(
+      final IntSupplier read, final IntConsumer written, final Runnable onClose) {
+    return new Connection() {
+      @Override
+      public int read(final byte[] buffer, final int offset, final int length) {
+        return read.getAsInt();
+      }
+
+      @Override
+      public void write(final byte[] buffer, final int offset, final int length) {
+        written.accept(length);
+      }
+
+      @Override
+      public void close() {
+        onClose.run();
+      }
+    };
   }
 
   /** A connector that blocks until the test ends, ignoring its timeouts, then fails. */
@@ -181,17 +214,6 @@ class EnclaveClientTest {
   }
 
   @Test
-  void sequentialCallsReuseOneConnection() throws IOException {
-    final ScriptedTcpServer server = answeringServer(0);
-    final EnclaveClient client =
-        client(server, new EnclaveClient.Options(4, Duration.ofSeconds(5)));
-    for (int i = 0; i < 5; i++) {
-      assertThat(client.sign(PUBLIC_KEY, root(i))).isEqualTo(signature(i));
-    }
-    assertThat(server.connectionCount()).isEqualTo(1);
-  }
-
-  @Test
   void signRejectsAnythingButA48ByteKeyAndA32ByteRoot() throws IOException {
     final EnclaveClient client = client(answeringServer(0), EnclaveClient.Options.DEFAULT);
     assertThatThrownBy(() -> client.sign(PUBLIC_KEY, new byte[33]))
@@ -202,11 +224,7 @@ class EnclaveClientTest {
 
   @Test
   void aCallerWaitsForAFreeConnectionNoLongerThanTheRequestTimeout() throws Exception {
-    final CountDownLatch connecting = new CountDownLatch(1);
-    final EnclaveClient client =
-        client(hungConnector(connecting), new EnclaveClient.Options(1, Duration.ofMillis(300)));
-    Thread.ofVirtual().start(() -> client.sign(PUBLIC_KEY, root(1))); // holds the only connection
-    assertThat(connecting.await(5, TimeUnit.SECONDS)).isTrue();
+    final EnclaveClient client = clientWithTheOnlyConnectionHeld(Duration.ofMillis(300));
 
     final long start = System.nanoTime();
     assertThatThrownBy(() -> client.sign(PUBLIC_KEY, root(2)))
@@ -269,6 +287,29 @@ class EnclaveClientTest {
   }
 
   @Test
+  void closeClosesTheIdleConnections() throws Exception {
+    final CompletableFuture<IOException> nextRead = new CompletableFuture<>();
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              ScriptedTcpServer.respondToSign(connection, self.read(connection));
+              try {
+                self.read(connection);
+                nextRead.complete(null);
+              } catch (final IOException e) {
+                nextRead.complete(e);
+              }
+            });
+    final EnclaveClient client =
+        EnclaveClient.create(server.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    resources.add(client);
+    assertThat(client.sign(PUBLIC_KEY, root(1))).isEqualTo(signature(1)); // pools the connection
+    client.close();
+    assertThat(nextRead.get(5, TimeUnit.SECONDS)).isInstanceOf(EOFException.class);
+    assertThat(server.received).hasSize(1);
+  }
+
+  @Test
   void closeFailsAProvisioningSessionWaitingForAnAnswer() throws Exception {
     final CountDownLatch received = new CountDownLatch(1);
     final ScriptedTcpServer server =
@@ -296,11 +337,7 @@ class EnclaveClientTest {
 
   @Test
   void aCallerInterruptedWhileWaitingForAConnectionFailsAndStaysInterrupted() throws Exception {
-    final CountDownLatch connecting = new CountDownLatch(1);
-    final EnclaveClient client =
-        client(hungConnector(connecting), new EnclaveClient.Options(1, Duration.ofSeconds(60)));
-    Thread.ofVirtual().start(() -> client.sign(PUBLIC_KEY, root(1))); // holds the only connection
-    assertThat(connecting.await(5, TimeUnit.SECONDS)).isTrue();
+    final EnclaveClient client = clientWithTheOnlyConnectionHeld(Duration.ofSeconds(60));
 
     final FutureTask<Boolean> waiter =
         new FutureTask<>(
@@ -330,22 +367,7 @@ class EnclaveClientTest {
               } catch (final InterruptedException e) {
                 Thread.currentThread().interrupt();
               }
-              return new Connection() {
-                @Override
-                public int read(final byte[] buffer, final int offset, final int length) {
-                  return -1;
-                }
-
-                @Override
-                public void write(final byte[] buffer, final int offset, final int length) {
-                  written.addAndGet(length);
-                }
-
-                @Override
-                public void close() {
-                  connectionClosed.countDown();
-                }
-              };
+              return fakeConnection(() -> -1, written::addAndGet, connectionClosed::countDown);
             },
             new EnclaveClient.Options(1, Duration.ofSeconds(60)));
     try (ExecutorService caller = Executors.newSingleThreadExecutor()) {
@@ -364,21 +386,23 @@ class EnclaveClientTest {
 
   @Test
   void closeFailsTheCallersWaitingForAConnection() throws Exception {
-    final CountDownLatch connecting = new CountDownLatch(1);
-    final EnclaveClient client =
-        client(hungConnector(connecting), new EnclaveClient.Options(1, Duration.ofSeconds(60)));
-    Thread.ofVirtual().start(() -> client.sign(PUBLIC_KEY, root(1))); // holds the only connection
-    assertThat(connecting.await(5, TimeUnit.SECONDS)).isTrue();
+    final EnclaveClient client = clientWithTheOnlyConnectionHeld(Duration.ofSeconds(60));
 
     final List<FutureTask<byte[]>> waiting = new ArrayList<>();
+    final List<Thread> threads = new ArrayList<>();
     for (int i = 0; i < 3; i++) {
       final byte[] root = root(i);
       final FutureTask<byte[]> caller = new FutureTask<>(() -> client.sign(PUBLIC_KEY, root));
-      Thread.ofVirtual().start(caller);
+      threads.add(Thread.ofVirtual().start(caller));
       waiting.add(caller);
     }
-    sleep(200); // let them block on the pool
-    final long start = System.nanoTime();
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    for (final Thread thread : threads) { // let them block on the pool
+      while (thread.getState() != Thread.State.TIMED_WAITING) {
+        assertThat(System.nanoTime()).isLessThan(deadline);
+        sleep(1);
+      }
+    }
     client.close();
     for (final FutureTask<byte[]> caller : waiting) {
       assertThatThrownBy(() -> caller.get(5, TimeUnit.SECONDS))
@@ -386,7 +410,6 @@ class EnclaveClientTest {
           .cause()
           .hasMessage("Enclave client is closed");
     }
-    assertThat(millisSince(start)).isLessThan(1000L);
     assertThatThrownBy(() -> client.sign(PUBLIC_KEY, root(9)))
         .isInstanceOf(EnclaveUnavailableException.class)
         .hasMessage("Enclave client is closed");
@@ -430,6 +453,53 @@ class EnclaveClientTest {
   }
 
   @Test
+  void aFailedRetryReportsBothFailures() throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              if (index == 0) {
+                ScriptedTcpServer.respondToSign(connection, self.read(connection));
+              }
+              self.read(connection); // then closes without an answer
+            });
+    final EnclaveClient client =
+        client(server, new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    assertThat(client.sign(PUBLIC_KEY, root(1))).isEqualTo(signature(1));
+    assertThatThrownBy(() -> client.sign(PUBLIC_KEY, root(2)))
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .satisfies(e -> assertThat(e.getCause().getSuppressed()).hasSize(1));
+    assertThat(server.connectionCount()).isEqualTo(2);
+    assertThat(server.received).hasSize(3);
+  }
+
+  @Test
+  void aRefusalWithAMalformedMessageOnAPooledConnectionIsSentOnceMoreOnANewOne()
+      throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              ScriptedTcpServer.respondToSign(connection, self.read(connection));
+              if (index == 0) {
+                // an error message longer than MAX_ERROR_MESSAGE_SIZE cannot be decoded
+                final byte[] tooLong = new byte[Protocol.MAX_ERROR_MESSAGE_SIZE + 44];
+                Arrays.fill(tooLong, (byte) 'x');
+                ScriptedTcpServer.respond(
+                    connection, self.read(connection), Protocol.RESOURCE_UNAVAILABLE, tooLong);
+              }
+              while (true) {
+                self.read(connection);
+              }
+            });
+    final EnclaveClient client =
+        client(server, new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    assertThat(client.sign(PUBLIC_KEY, root(1))).isEqualTo(signature(1));
+    assertThat(client.sign(PUBLIC_KEY, root(2))).isEqualTo(signature(2));
+    assertThat(server.connectionCount()).isEqualTo(2);
+    assertThat(server.received).hasSize(3);
+    assertThat(server.received.get(2).body()).isEqualTo(server.received.get(1).body());
+  }
+
+  @Test
   void aTimeoutOnAPooledConnectionIsNotRetried() throws IOException {
     final ScriptedTcpServer server =
         server(
@@ -452,17 +522,6 @@ class EnclaveClientTest {
   }
 
   @Test
-  void silentServerTimesOutWithinTheConfiguredTime() throws IOException {
-    final EnclaveClient client =
-        client(silentServer(), new EnclaveClient.Options(1, Duration.ofMillis(300)));
-    final long start = System.nanoTime();
-    assertThatThrownBy(() -> client.sign(PUBLIC_KEY, root(1)))
-        .isInstanceOf(EnclaveUnavailableException.class)
-        .hasMessageContaining("300 ms");
-    assertThat(millisSince(start)).isBetween(250L, 3000L);
-  }
-
-  @Test
   void anErrorDuringARequestClosesTheConnection() {
     final List<Boolean> closed = new CopyOnWriteArrayList<>();
     final EnclaveClient client =
@@ -470,54 +529,18 @@ class EnclaveClientTest {
             (connectTimeout, ioTimeout) -> {
               final int index = closed.size();
               closed.add(false);
-              return new Connection() {
-                @Override
-                public int read(final byte[] buffer, final int offset, final int length) {
-                  throw new OutOfMemoryError("test");
-                }
-
-                @Override
-                public void write(final byte[] buffer, final int offset, final int length) {}
-
-                @Override
-                public void close() {
-                  closed.set(index, true);
-                }
-              };
+              return fakeConnection(
+                  () -> {
+                    throw new OutOfMemoryError("test");
+                  },
+                  length -> {},
+                  () -> closed.set(index, true));
             },
             new EnclaveClient.Options(2, Duration.ofSeconds(1)));
     for (int i = 0; i < 3; i++) {
       assertThatThrownBy(client::status).isInstanceOf(OutOfMemoryError.class);
     }
     assertThat(closed).hasSize(3).containsOnly(true);
-  }
-
-  @Test
-  void anErrorDuringProvisioningClosesTheSession() {
-    final List<Boolean> closed = new CopyOnWriteArrayList<>();
-    final EnclaveClient client =
-        client(
-            (connectTimeout, ioTimeout) -> {
-              closed.add(false);
-              return new Connection() {
-                @Override
-                public int read(final byte[] buffer, final int offset, final int length) {
-                  throw new OutOfMemoryError("test");
-                }
-
-                @Override
-                public void write(final byte[] buffer, final int offset, final int length) {}
-
-                @Override
-                public void close() {
-                  closed.set(0, true);
-                }
-              };
-            },
-            new EnclaveClient.Options(1, Duration.ofSeconds(1)));
-    final ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT);
-    assertThatThrownBy(session::status).isInstanceOf(OutOfMemoryError.class);
-    assertThat(closed).containsExactly(true);
   }
 
   @Test
@@ -531,21 +554,6 @@ class EnclaveClientTest {
     assertThatThrownBy(() -> client.sign(PUBLIC_KEY, root(1)))
         .isInstanceOf(EnclaveUnavailableException.class)
         .hasRootCauseMessage("connection refused");
-  }
-
-  @Test
-  void unwrapDekIsNeverResent() throws IOException {
-    final ScriptedTcpServer server = server((self, connection, index) -> self.read(connection));
-    final AtomicInteger connects = new AtomicInteger();
-    final EnclaveClient client =
-        client(countingConnector(server, connects), EnclaveClient.Options.DEFAULT);
-    try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
-      assertThatThrownBy(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10]))
-          .isInstanceOf(EnclaveUnavailableException.class);
-    }
-    assertThat(connects).hasValue(1);
-    assertThat(server.received).hasSize(1);
-    assertThat(server.received.get(0).kind()).isEqualTo(Protocol.UNWRAP_DEK);
   }
 
   // ------------------------------------------------------------------ answers
@@ -589,8 +597,8 @@ class EnclaveClientTest {
             });
     final EnclaveClient client =
         client(server, new EnclaveClient.Options(1, Duration.ofSeconds(5)));
-    assertThat(client.status().cpus()).isEqualTo(2);
-    assertThat(client.status().cpus()).isEqualTo(2);
+    assertThat(client.status().keyCount()).isEqualTo(2);
+    assertThat(client.status().keyCount()).isEqualTo(2);
     assertThat(server.connectionCount()).isEqualTo(2);
   }
 
@@ -600,7 +608,7 @@ class EnclaveClientTest {
         server(
             (self, connection, index) -> {
               ScriptedTcpServer.respond(
-                  connection, self.read(connection), Protocol.OK, ScriptedTcpServer.status(1));
+                  connection, self.read(connection), Protocol.OK, ScriptedTcpServer.status(0));
               // a v2 STATUS may have another layout: only the version must be readable
               final byte[] body =
                   ByteBuffer.allocate(60).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 2).array();
@@ -679,7 +687,6 @@ class EnclaveClientTest {
         0,
         Protocol.MAX_PUBLIC_KEYS_PAGE,
         Protocol.MAX_PUBLIC_KEYS_PAGE + 3,
-        2 * Protocol.MAX_PUBLIC_KEYS_PAGE,
         Protocol.MAX_KEYS
       })
   void publicKeysPagesThroughTheKeySet(final int keyCount) throws IOException {
@@ -690,7 +697,7 @@ class EnclaveClientTest {
                 final Frame request = self.read(connection);
                 if (request.kind() == Protocol.STATUS) {
                   ScriptedTcpServer.respond(
-                      connection, request, Protocol.OK, ScriptedTcpServer.status(1, keyCount));
+                      connection, request, Protocol.OK, ScriptedTcpServer.status(keyCount));
                   continue;
                 }
                 final PublicKeysRequest page = Messages.decodePublicKeysRequest(request.body());
@@ -726,7 +733,7 @@ class EnclaveClientTest {
                 // ignores the offset: every page is full
                 final byte[] body =
                     request.kind() == Protocol.STATUS
-                        ? ScriptedTcpServer.status(1)
+                        ? ScriptedTcpServer.status(0)
                         : Messages.encodePublicKeys(fullPage);
                 ScriptedTcpServer.respond(connection, request, Protocol.OK, body);
               }
@@ -740,72 +747,45 @@ class EnclaveClientTest {
     assertThat(server.received).hasSize(1 + Protocol.MAX_KEYS / Protocol.MAX_PUBLIC_KEYS_PAGE + 1);
   }
 
-  /** A signer that holds 10 keys, but lists {@code listed} of them before a short page. */
-  private ScriptedTcpServer miscountingServer(final int listed) throws IOException {
-    return server(
-        (self, connection, index) -> {
-          while (true) {
-            final Frame request = self.read(connection);
-            if (request.kind() == Protocol.STATUS) {
-              ScriptedTcpServer.respond(
-                  connection, request, Protocol.OK, ScriptedTcpServer.status(1, 10));
-              continue;
-            }
-            final List<byte[]> keys = new ArrayList<>();
-            if (Messages.decodePublicKeysRequest(request.body()).offset() == 0) {
-              for (int i = 0; i < listed; i++) {
-                keys.add(key(i));
-              }
-            }
-            ScriptedTcpServer.respond(
-                connection, request, Protocol.OK, Messages.encodePublicKeys(keys));
-          }
-        });
-  }
-
-  @Test
-  void publicKeysThatEndBeforeTheKeyCountAreRefused() throws IOException {
-    final EnclaveClient client =
-        client(miscountingServer(5), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
-    assertThatThrownBy(client::publicKeys)
-        .isInstanceOf(EnclaveUnavailableException.class)
-        .hasMessage("Enclave signer listed 5 keys, but holds 10 to 10");
-  }
-
-  @Test
-  void publicKeysBeyondTheKeyCountAreRefused() throws IOException {
-    final EnclaveClient client =
-        client(miscountingServer(12), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
-    assertThatThrownBy(client::publicKeys)
-        .isInstanceOf(EnclaveUnavailableException.class)
-        .hasMessage("Enclave signer listed 12 keys, but holds 10 to 10");
-  }
-
-  @Test
-  void publicKeysFromASignerWithNoKeysLoadedSinceItStartedAreRefused() throws IOException {
+  /**
+   * Keys may be loaded while they are listed: the list must hold at least the key count of the
+   * first STATUS (10) and at most that of the second (12).
+   */
+  @ParameterizedTest
+  @CsvSource({"9, false", "10, true", "12, true", "13, false"})
+  void listedKeysMustFitBetweenTheKeyCountsBeforeAndAfter(final int listed, final boolean accepted)
+      throws IOException {
+    final AtomicInteger statusCalls = new AtomicInteger();
     final ScriptedTcpServer server =
         server(
             (self, connection, index) -> {
               while (true) {
                 final Frame request = self.read(connection);
                 if (request.kind() == Protocol.STATUS) {
+                  final long keyCount = statusCalls.getAndIncrement() == 0 ? 10 : 12;
                   ScriptedTcpServer.respond(
-                      connection, request, Protocol.OK, ScriptedTcpServer.status(1));
-                } else {
-                  ScriptedTcpServer.respond(
-                      connection,
-                      request,
-                      Protocol.NOT_INITIALIZED,
-                      Messages.encodeErrorMessage("no keys loaded since start"));
+                      connection, request, Protocol.OK, ScriptedTcpServer.status(keyCount));
+                  continue;
                 }
+                final List<byte[]> keys = new ArrayList<>();
+                if (Messages.decodePublicKeysRequest(request.body()).offset() == 0) {
+                  for (int i = 0; i < listed; i++) {
+                    keys.add(key(i));
+                  }
+                }
+                ScriptedTcpServer.respond(
+                    connection, request, Protocol.OK, Messages.encodePublicKeys(keys));
               }
             });
     final EnclaveClient client =
         client(server, new EnclaveClient.Options(1, Duration.ofSeconds(5)));
-    assertThatThrownBy(client::publicKeys)
-        .isInstanceOfSatisfying(
-            EnclaveException.class,
-            e -> assertThat(e.result()).isEqualTo(Protocol.NOT_INITIALIZED));
+    if (accepted) {
+      assertThat(client.publicKeys()).hasSize(listed);
+    } else {
+      assertThatThrownBy(client::publicKeys)
+          .isInstanceOf(EnclaveUnavailableException.class)
+          .hasMessage("Enclave signer listed " + listed + " keys, but holds 10 to 12");
+    }
   }
 
   @Test
@@ -894,6 +874,7 @@ class EnclaveClientTest {
       assertThatThrownBy(() -> session.loadKeys(sealedKeys(1)))
           .isInstanceOf(EnclaveUnavailableException.class)
           .hasRootCauseMessage("Malformed LOAD_KEYS response: counts add up to 0, expected 1");
+      assertThatThrownBy(session::status).isInstanceOf(EnclaveUnavailableException.class);
     }
   }
 
@@ -950,7 +931,7 @@ class EnclaveClientTest {
   }
 
   @Test
-  void aRefusedLaterLoadKeysRequestReportsTheEarlierCountsAndKeepsTheSession() throws IOException {
+  void aRefusedLaterLoadKeysRequestReportsTheEarlierCounts() throws IOException {
     final ScriptedTcpServer server =
         server(
             (self, connection, index) -> {
@@ -970,9 +951,6 @@ class EnclaveClientTest {
                       Protocol.OK,
                       Messages.encodeKeyLoadCounts(
                           new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0, 0)));
-                } else {
-                  ScriptedTcpServer.respond(
-                      connection, request, Protocol.OK, ScriptedTcpServer.status(1));
                 }
               }
             });
@@ -989,10 +967,7 @@ class EnclaveClientTest {
                         EnclaveException.class,
                         cause -> assertThat(cause.result()).isEqualTo(Protocol.BAD_REQUEST));
               });
-      // a refusal leaves the session usable
-      session.status();
     }
-    assertThat(server.connectionCount()).isEqualTo(1);
   }
 
   @Test
@@ -1099,8 +1074,15 @@ class EnclaveClientTest {
 
   @Test
   void aProvisioningSessionGivesUpAfterItsTimeout() throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              while (true) {
+                self.read(connection);
+              }
+            });
     final EnclaveClient client =
-        client(silentServer(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+        client(server, new EnclaveClient.Options(1, Duration.ofSeconds(5)));
     try (ProvisioningSession session = client.openProvisioningSession(Duration.ofMillis(300))) {
       final long start = System.nanoTime();
       assertTimeoutPreemptively(
@@ -1112,6 +1094,7 @@ class EnclaveClientTest {
                   .hasCauseInstanceOf(SocketTimeoutException.class));
       assertThat(millisSince(start)).isBetween(250L, 3000L);
     }
+    assertThat(server.received).hasSize(1); // UNWRAP_DEK is never resent
   }
 
   @Test

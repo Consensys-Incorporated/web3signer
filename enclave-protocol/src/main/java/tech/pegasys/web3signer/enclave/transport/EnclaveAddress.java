@@ -107,7 +107,8 @@ public sealed interface EnclaveAddress
 
   /**
    * Parses an address to connect to. A vsock CID must name a guest: 0 (hypervisor), 1 (local), 2
-   * (host) and {@link #VMADDR_CID_ANY} (listen only) are rejected.
+   * (host) and {@link #VMADDR_CID_ANY} (listen only) are rejected, and so is the port {@link
+   * #VMADDR_PORT_ANY}, on which nothing can listen.
    */
   static EnclaveAddress parseConnect(final String value) {
     if (value != null && value.startsWith("vsock:")) {
@@ -119,12 +120,16 @@ public sealed interface EnclaveAddress
       if (cid <= 2 || cid == VMADDR_CID_ANY) {
         throw invalid(value, "CID " + cid + " does not name an enclave");
       }
-      return vsock(cid, u32(value, parts[1]));
+      final long port = u32(value, parts[1]);
+      if (port == VMADDR_PORT_ANY) {
+        throw invalid(value, "port " + port + " means any port");
+      }
+      return vsock(cid, port);
     }
     return parseTcp(value, false);
   }
 
-  /** Parses an address to listen on. {@link #VMADDR_PORT_ANY} is rejected. */
+  /** Parses an address to listen on. vsock ports 0 and {@link #VMADDR_PORT_ANY} are rejected. */
   static EnclaveAddress parseListen(final String value) {
     if (value != null && value.startsWith("vsock:")) {
       final String port = value.substring("vsock:".length());
@@ -136,7 +141,6 @@ public sealed interface EnclaveAddress
       if (number == VMADDR_PORT_ANY) {
         throw invalid(value, "port " + number + " means any port");
       }
-      // unlike TCP, port 0 is an ordinary (privileged) vsock port
       if (number == 0) {
         throw invalid(value, "port 0 does not mean any port on vsock");
       }
@@ -150,24 +154,34 @@ public sealed interface EnclaveAddress
       throw invalid(value, "expected a vsock: or tcp: address");
     }
     final String rest = value.substring("tcp:".length());
-    final int colon = rest.lastIndexOf(':');
-    if (colon <= 0) {
-      throw invalid(value, "expected tcp:<host>:<port>");
-    }
-    String host = rest.substring(0, colon);
-    if (host.startsWith("[") && host.endsWith("]")) {
-      host = host.substring(1, host.length() - 1);
-    } else if (host.contains(":")) {
-      throw invalid(value, "an IPv6 host needs brackets, e.g. tcp:[::1]:<port>");
+    final String host;
+    final String port;
+    if (rest.startsWith("[")) {
+      final int close = rest.indexOf("]:");
+      if (close < 0) {
+        throw invalid(value, "expected tcp:[<host>]:<port>");
+      }
+      host = rest.substring(1, close);
+      port = rest.substring(close + 2);
+    } else {
+      final int colon = rest.lastIndexOf(':');
+      if (colon <= 0) {
+        throw invalid(value, "expected tcp:<host>:<port>");
+      }
+      host = rest.substring(0, colon);
+      if (host.contains(":")) {
+        throw invalid(value, "an IPv6 host needs brackets, e.g. tcp:[::1]:<port>");
+      }
+      port = rest.substring(colon + 1);
     }
     if (host.isEmpty() || host.chars().anyMatch(Character::isWhitespace)) {
       throw invalid(value, "invalid host");
     }
-    final long port = u32(value, rest.substring(colon + 1));
-    if (port > 65_535 || (!listen && port == 0)) {
+    final long number = u32(value, port);
+    if (number > 65_535 || (!listen && number == 0)) {
       throw invalid(value, "invalid TCP port");
     }
-    return tcp(host, (int) port);
+    return tcp(host, (int) number);
   }
 
   private static long u32(final String value, final String digits) {

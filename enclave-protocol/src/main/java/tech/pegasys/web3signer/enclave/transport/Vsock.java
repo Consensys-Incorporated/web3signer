@@ -127,7 +127,11 @@ final class Vsock {
       }
       final MemorySegment address = sockaddrVm(call, cid, port);
       invoke(
-          "connect(vsock:" + Integer.toUnsignedString(cid) + ")",
+          "connect(vsock:"
+              + Integer.toUnsignedString(cid)
+              + ":"
+              + Integer.toUnsignedString(port)
+              + ")",
           call.allocate(CAPTURE_LAYOUT),
           capture -> (int) Handles.CONNECT.invokeExact(capture, fd, address, SOCKADDR_VM_SIZE));
       setTimeouts(fd, ioTimeoutMillis);
@@ -149,17 +153,12 @@ final class Vsock {
           capture,
           c -> (int) Handles.BIND.invokeExact(c, fd, address, SOCKADDR_VM_SIZE));
       invoke("listen", capture, c -> (int) Handles.LISTEN.invokeExact(c, fd, BACKLOG));
-      setTimeouts(fd, ACCEPT_WAKE_MILLIS);
+      setOption(fd, SOL_SOCKET, SO_RCVTIMEO, ACCEPT_WAKE_MILLIS);
       return new VsockListener(fd, port);
     } catch (final IOException | RuntimeException e) {
       closeQuietly(fd);
       throw e;
     }
-  }
-
-  /** A connection on an already connected stream socket. For tests on a local socket pair. */
-  static Connection wrap(final int fd) {
-    return new VsockConnection(fd);
   }
 
   // ------------------------------------------------------------------ native calls
@@ -383,7 +382,7 @@ final class Vsock {
                           (int)
                               Handles.ACCEPT4.invokeExact(
                                   c, fd, MemorySegment.NULL, MemorySegment.NULL, SOCK_CLOEXEC));
-          return accepted(connection);
+          return new VsockConnection(connection);
         } catch (final ErrnoException e) {
           if (descriptor.isClosed()) {
             throw new SocketException("Listener closed");
@@ -402,17 +401,6 @@ final class Vsock {
       return descriptor.inCall();
     }
 
-    /** Clears the listener's wake-up timeout in case the accepted socket inherited it. */
-    private static Connection accepted(final int fd) throws IOException {
-      try {
-        setTimeouts(fd, 0);
-      } catch (final IOException | RuntimeException e) {
-        closeQuietly(fd);
-        throw e;
-      }
-      return new VsockConnection(fd);
-    }
-
     @Override
     public EnclaveAddress address() {
       return address;
@@ -428,8 +416,8 @@ final class Vsock {
 
   /**
    * libc socket calls, created on first use so that a TCP-only process never links them. Every
-   * handle captures {@code errno}. None uses {@code Linker.Option.critical}: a critical call would
-   * block garbage collection while a thread waits in {@code read}.
+   * handle but close and shutdown captures {@code errno}. None uses {@code Linker.Option.critical}:
+   * a critical call would block garbage collection while a thread waits in {@code read}.
    */
   private static final class Handles {
     static final MethodHandle SOCKET =
@@ -446,20 +434,26 @@ final class Vsock {
         libc("read", FunctionDescriptor.of(JAVA_LONG, JAVA_INT, ADDRESS, JAVA_LONG));
     static final MethodHandle WRITE =
         libc("write", FunctionDescriptor.of(JAVA_LONG, JAVA_INT, ADDRESS, JAVA_LONG));
-    static final MethodHandle CLOSE = libc("close", FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+    static final MethodHandle CLOSE =
+        libc("close", FunctionDescriptor.of(JAVA_INT, JAVA_INT), false);
     static final MethodHandle SHUTDOWN =
-        libc("shutdown", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        libc("shutdown", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT), false);
     static final MethodHandle SETSOCKOPT =
         libc(
             "setsockopt",
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
 
     private static MethodHandle libc(final String name, final FunctionDescriptor descriptor) {
+      return libc(name, descriptor, true);
+    }
+
+    private static MethodHandle libc(
+        final String name, final FunctionDescriptor descriptor, final boolean captureErrno) {
       final Linker linker = Linker.nativeLinker();
-      return linker.downcallHandle(
-          linker.defaultLookup().find(name).orElseThrow(),
-          descriptor,
-          Linker.Option.captureCallState("errno"));
+      final MemorySegment function = linker.defaultLookup().find(name).orElseThrow();
+      return captureErrno
+          ? linker.downcallHandle(function, descriptor, Linker.Option.captureCallState("errno"))
+          : linker.downcallHandle(function, descriptor);
     }
 
     private Handles() {}
@@ -475,8 +469,7 @@ final class Vsock {
   }
 
   private static int socket() throws IOException {
-    // fails with a clear message off 64-bit Linux on x86 or ARM, before any libc handle is created;
-    // the socket option numbers and timeval layout below are only right there
+    // the option numbers and 64-bit timeval below hold only on 64-bit Linux
     final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
     final String arch = System.getProperty("os.arch", "");
     if (!os.startsWith("linux") || !(arch.equals("amd64") || arch.equals("aarch64"))) {
@@ -520,27 +513,21 @@ final class Vsock {
     }
   }
 
-  /**
-   * Best effort. Returns the result of shutdown(2), or -1. Not repeated after {@code EINTR}: the
-   * socket is going away either way.
-   */
-  private static int shutdownQuietly(final int fd) {
-    try (Arena arena = Arena.ofConfined()) {
-      return (int) Handles.SHUTDOWN.invokeExact(arena.allocate(CAPTURE_LAYOUT), fd, SHUT_RDWR);
-    } catch (final Throwable t) {
-      return -1;
+  /** Best effort, not repeated after {@code EINTR}: the socket is going away either way. */
+  private static void shutdownQuietly(final int fd) {
+    try {
+      final int _ = (int) Handles.SHUTDOWN.invokeExact(fd, SHUT_RDWR);
+    } catch (final Throwable _) {
+      // best effort
     }
   }
 
-  /**
-   * Best effort. Returns the result of close(2), or -1. Never repeated: on Linux the descriptor is
-   * released even when close fails with {@code EINTR}.
-   */
-  private static int closeQuietly(final int fd) {
-    try (Arena arena = Arena.ofConfined()) {
-      return (int) Handles.CLOSE.invokeExact(arena.allocate(CAPTURE_LAYOUT), fd);
-    } catch (final Throwable t) {
-      return -1;
+  /** Best effort, never repeated: Linux frees the descriptor even when close fails with EINTR. */
+  private static void closeQuietly(final int fd) {
+    try {
+      final int _ = (int) Handles.CLOSE.invokeExact(fd);
+    } catch (final Throwable _) {
+      // best effort
     }
   }
 }
