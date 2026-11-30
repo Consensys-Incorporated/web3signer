@@ -53,6 +53,10 @@ public final class SignerServer implements AutoCloseable {
     return listener.address();
   }
 
+  public SignerContext context() {
+    return context;
+  }
+
   /** Blocks until the server is closed. */
   public void awaitTermination() throws InterruptedException {
     acceptThread.join();
@@ -115,8 +119,7 @@ public final class SignerServer implements AutoCloseable {
       new ConnectionHandler(connection, context, arena).run();
     } catch (final IOException e) {
       if (!closed) {
-        // a peer can cause this at will; the messages of these exceptions are fixed text and
-        // numbers
+        // peer-triggerable; these messages are fixed text and numbers
         Log.warn("connection ended: " + e.getMessage());
       }
     } catch (final RuntimeException | Error e) {

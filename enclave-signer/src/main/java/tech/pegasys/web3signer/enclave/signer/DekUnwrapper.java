@@ -16,8 +16,7 @@ import java.security.PrivateKey;
 
 /**
  * Opens the release blob of one format, as sent by {@code UNWRAP_DEK}, with the enclave's one-time
- * release key. The format is the {@code Protocol.BLOB_FORMAT_*} of the request; {@link
- * SignerContext#unwrappers()} maps each supported one to its unwrapper.
+ * release key.
  */
 public interface DekUnwrapper {
 
@@ -29,7 +28,7 @@ public interface DekUnwrapper {
    */
   byte[] unwrap(PrivateKey rsaKey, byte[] blob) throws UnwrapException;
 
-  /** Any failure while unwrapping. Deliberately carries no detail and no cause. */
+  /** Carries no detail and no cause. */
   final class UnwrapException extends Exception {
     private static final long serialVersionUID = 1L;
 

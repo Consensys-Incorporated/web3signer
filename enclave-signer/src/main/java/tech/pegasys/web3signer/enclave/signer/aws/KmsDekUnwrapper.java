@@ -30,17 +30,14 @@ import javax.crypto.spec.SecretKeySpec;
 /**
  * Opens the KMS {@code CiphertextForRecipient} (blob format 1) with the enclave's one-time RSA key.
  *
- * <p>The message says which AES-CBC it was encrypted with, and the RSA-wrapped content key must be
- * of that size. The content is 48 bytes: a 32-byte data key and a block of PKCS#7 padding, which is
- * the size of a data key that fits the AES-256 of the sealed keys (a longer or shorter key would
- * only show later, as every entry failing its tag). Only the first two blocks are decrypted, with
- * {@code AES/CBC/NoPadding}, which is all that CBC needs of the ciphertext to give them. The
- * padding block is never decrypted, so nothing about it can be learned from the outcome. Every
- * failure surfaces as the same {@link UnwrapException} without detail.
+ * <p>The content is AES-256-CBC, the only cipher KMS uses, so the RSA-wrapped content key must be
+ * 32 bytes. The content is 48 bytes: the 32-byte data key and a block of PKCS#7 padding. Only the
+ * first two blocks are decrypted, with {@code AES/CBC/NoPadding}, so the padding is never checked
+ * and cannot act as an oracle. Every failure is the same {@link UnwrapException} without detail.
  */
 public final class KmsDekUnwrapper implements DekUnwrapper {
   private static final int CONTENT_SIZE = 48;
-  private static final int ZERO_KEY_SIZE = 32;
+  private static final int CONTENT_KEY_SIZE = 32;
   private static final OAEPParameterSpec OAEP =
       new OAEPParameterSpec(
           "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
@@ -48,10 +45,11 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
   /**
    * Returns the 32-byte data key.
    *
-   * <p>The content key is zeroed and not copied into a {@code SecretKeySpec}, and the AES cipher is
-   * re-initialised with a zero key, which makes the JDK overwrite the copy of the content key and
-   * the key schedule it keeps. The RSA private-key operation works on {@code BigInteger}s that
-   * cannot be zeroed.
+   * <p>Defence in depth: the content key is zeroed and not copied into a {@code SecretKeySpec}, and
+   * the AES cipher is re-initialised with a zero key, which makes the JDK overwrite its copy of the
+   * content key and the key schedule. The RSA release key cannot be zeroed (its {@code BigInteger}s
+   * are immutable) and the host keeps the blob, so this narrows, not closes, what leftover memory
+   * could reveal.
    */
   @Override
   public byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
@@ -65,7 +63,7 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
       final Cipher oaep = Cipher.getInstance("RSA/ECB/OAEPPadding");
       oaep.init(Cipher.DECRYPT_MODE, rsaKey, OAEP);
       contentKey = oaep.doFinal(envelope.encryptedKey());
-      if (contentKey.length != envelope.contentKeySize()) {
+      if (contentKey.length != CONTENT_KEY_SIZE) {
         throw new UnwrapException();
       }
       aes = Cipher.getInstance("AES/CBC/NoPadding");
@@ -88,7 +86,7 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
     try {
       aes.init(
           Cipher.DECRYPT_MODE,
-          new SecretKeySpec(new byte[ZERO_KEY_SIZE], "AES"),
+          new SecretKeySpec(new byte[CONTENT_KEY_SIZE], "AES"),
           new IvParameterSpec(new byte[16]));
     } catch (final GeneralSecurityException | RuntimeException e) {
       Log.warn("could not clear the cipher state");

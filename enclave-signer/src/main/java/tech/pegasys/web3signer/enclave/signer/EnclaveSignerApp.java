@@ -19,6 +19,7 @@ import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
@@ -28,15 +29,11 @@ import java.util.TreeSet;
 /**
  * Entry point of the enclave signer. The command line is baked into the enclave image; nothing on
  * the wire can change the platform.
- *
- * <pre>
- * --platform=&lt;aws-nitro|dev&gt; --listen=&lt;address&gt; --blst-library=&lt;path&gt;
- * </pre>
  */
 public final class EnclaveSignerApp {
   private EnclaveSignerApp() {}
 
-  /** Parsed command line: exactly the three options, each given once. */
+  /** Parsed command line. */
   record Arguments(int platform, EnclaveAddress listen, Path blstLibrary) {
     private static final Set<String> OPTIONS = Set.of("platform", "listen", "blst-library");
 
@@ -79,6 +76,25 @@ public final class EnclaveSignerApp {
     return version == null ? "unknown" : version;
   }
 
+  /** Starts a signer with no keys on {@code listen}, for {@code main} and tests alike. */
+  static SignerServer start(
+      final Blst blst,
+      final EvidenceProvider evidenceProvider,
+      final int platform,
+      final EnclaveAddress listen)
+      throws IOException {
+    final SignerContext context =
+        SignerContext.create(
+            blst,
+            evidenceProvider,
+            Map.of(Protocol.BLOB_FORMAT_CMS, new KmsDekUnwrapper()),
+            platform,
+            implementationVersion());
+    final SignerServer server = new SignerServer(listen.listen(), context);
+    server.start();
+    return server;
+  }
+
   public static void main(final String[] args) throws Exception {
     final Arguments arguments;
     try {
@@ -88,18 +104,15 @@ public final class EnclaveSignerApp {
       System.exit(2);
       return;
     }
-    final SignerContext context =
-        SignerContext.create(
+    final SignerServer server =
+        start(
             new Blst(arguments.blstLibrary()),
             evidenceProviderFor(arguments.platform()),
-            Map.of(Protocol.BLOB_FORMAT_CMS, new KmsDekUnwrapper()),
             arguments.platform(),
-            implementationVersion());
-    final SignerServer server = new SignerServer(arguments.listen().listen(), context);
-    server.start();
+            arguments.listen());
     Log.info(
         "enclave signer "
-            + implementationVersion()
+            + server.context().version()
             + ", platform "
             + Protocol.platformName(arguments.platform())
             + ", "

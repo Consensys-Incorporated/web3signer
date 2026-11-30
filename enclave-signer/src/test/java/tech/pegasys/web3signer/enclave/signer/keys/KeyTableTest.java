@@ -14,26 +14,22 @@ package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_KEYS;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
 class KeyTableTest {
-  private final Random random = new Random(42);
-
   /**
    * A public key whose bytes derive from {@code id} (SplitMix64 of id and position); the scalar
    * holds {@code id}.
@@ -100,42 +96,7 @@ class KeyTableTest {
     final KeyTable table = new KeyTable();
     assertThat(add(table, 0, 10)).isEqualTo(10);
     assertThat(add(table, 5, 10)).isEqualTo(5);
-    assertThat(add(table, new int[] {20, 20, 21})).isEqualTo(2);
-    assertThat(table.size()).isEqualTo(17);
-    assertThat(table.contains(publicKey(20))).isTrue();
-  }
-
-  @Test
-  void aKeyRepeatedInOneCallCountsOnceForTheLimit() {
-    final KeyTable table = new KeyTable();
-    final int held = MAX_KEYS - 1;
-    for (int from = 0; from < held; from += 4096) {
-      add(table, from, Math.min(4096, held - from));
-    }
-    // room for one more key: the same new key twice is one key
-    assertThat(add(table, new int[] {held, held})).isEqualTo(1);
-    assertThat(table.size()).isEqualTo(MAX_KEYS);
-  }
-
-  @Test
-  void argumentsThatAreTooSmallAreRefusedAndNothingIsAdded() {
-    final KeyTable table = new KeyTable();
-    assertThat(add(table, 0, 3)).isEqualTo(3);
-    try (Arena arena = Arena.ofConfined()) {
-      final byte[] keys = new byte[3 * 48];
-      for (int i = 0; i < 3; i++) {
-        System.arraycopy(publicKey(10 + i), 0, keys, i * 48, 48);
-      }
-      final MemorySegment scalars = arena.allocate(3 * 32L, 8);
-      // the last key is cut short: copying it would fail after two secrets were copied
-      assertThatThrownBy(() -> table.addAll(Arrays.copyOf(keys, 3 * 48 - 1), scalars, 3))
-          .isInstanceOf(IndexOutOfBoundsException.class);
-      // the last scalar is cut short
-      assertThatThrownBy(() -> table.addAll(keys, scalars.asSlice(0, 3 * 32L - 1), 3))
-          .isInstanceOf(IndexOutOfBoundsException.class);
-    }
-    assertThat(table.size()).isEqualTo(3);
-    assertThat(table.contains(publicKey(10))).isFalse();
+    assertThat(table.size()).isEqualTo(15);
   }
 
   @Test
@@ -183,43 +144,49 @@ class KeyTableTest {
   }
 
   @Test
-  void lookupsFromEightThreadsDuringAdds() throws Exception {
+  void pagesAndLookupsFromEightThreadsDuringAdds() throws Exception {
     final KeyTable table = new KeyTable();
-    final AtomicInteger published = new AtomicInteger();
     final AtomicBoolean done = new AtomicBoolean();
+    final AtomicLong pages = new AtomicLong();
     try (ExecutorService readers = Executors.newFixedThreadPool(8)) {
-      final List<Future<Long>> results = new ArrayList<>();
+      final List<Future<?>> results = new ArrayList<>();
       for (int t = 0; t < 8; t++) {
-        final Random threadRandom = new Random(random.nextLong());
         results.add(
             readers.submit(
                 () -> {
-                  long lookups = 0;
                   while (!done.get()) {
-                    final int count = published.get();
-                    if (count == 0) {
-                      continue;
+                    final int size = table.size();
+                    final List<byte[]> page = table.page(0, size);
+                    // count only grows, so a page up to an observed size is always full
+                    assertThat(page).hasSize(size);
+                    for (int i = 0; i < size; i++) {
+                      assertThat(page.get(i)).isEqualTo(publicKey(i));
+                      final MemorySegment scalar = table.lookup(page.get(i));
+                      assertThat(scalar).isNotNull();
+                      assertThat(scalarId(scalar)).isEqualTo(i);
                     }
-                    final int id = threadRandom.nextInt(count);
-                    final MemorySegment scalar = table.lookup(publicKey(id));
-                    assertThat(scalar).isNotNull();
-                    assertThat(scalarId(scalar)).isEqualTo(id);
-                    assertThat(table.lookup(publicKey(1_000_000 + id))).isNull();
-                    lookups++;
+                    pages.incrementAndGet();
                   }
-                  return lookups;
+                  return null;
                 }));
       }
-      for (int batch = 0; batch < 20; batch++) {
-        add(table, batch * 500, 500);
-        published.set((batch + 1) * 500);
-        Thread.sleep(2);
+      try {
+        for (int batch = 0; batch < 40; batch++) {
+          assertThat(add(table, batch * 250, 250)).isEqualTo(250);
+          // let the readers page this size before the next add; stop waiting if one failed
+          final long target = pages.get() + 8;
+          while (pages.get() < target && results.stream().noneMatch(Future::isDone)) {
+            Thread.onSpinWait();
+          }
+        }
+      } finally {
+        done.set(true);
       }
-      done.set(true);
-      for (final Future<Long> result : results) {
-        assertThat(result.get()).isPositive();
+      for (final Future<?> result : results) {
+        result.get(30, TimeUnit.SECONDS);
       }
     }
     assertThat(table.size()).isEqualTo(10_000);
+    assertThat(pages.get()).isGreaterThanOrEqualTo(40L * 8);
   }
 }

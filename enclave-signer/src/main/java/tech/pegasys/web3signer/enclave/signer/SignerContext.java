@@ -24,8 +24,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * What every connection of one signer shares: the keys and the means to use them, and what STATUS
  * reports.
  *
- * @param keys the keys held, shared by all connections
- * @param blst BLS signing
  * @param evidenceProvider issues the evidence of GET_EVIDENCE
  * @param unwrappers opens the release blob of UNWRAP_DEK, by {@code Protocol.BLOB_FORMAT_*}; a
  *     format that is not a key here is unsupported

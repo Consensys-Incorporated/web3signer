@@ -12,6 +12,8 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
+import tech.pegasys.web3signer.enclave.signer.keys.Blst;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -23,6 +25,7 @@ import java.util.Locale;
 /** The blst native library from the jblst jar on the test classpath, copied to a temp file. */
 public final class BlstTestLibrary {
   private static Path path;
+  private static Blst blst;
 
   private BlstTestLibrary() {}
 
@@ -44,17 +47,32 @@ public final class BlstTestLibrary {
     return path;
   }
 
+  /** One {@link Blst} for all tests: each new one binds the native functions again. */
+  public static synchronized Blst blst() {
+    if (blst == null) {
+      blst = new Blst(path());
+    }
+    return blst;
+  }
+
   private static boolean isMac() {
     return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("mac");
   }
 
   private static String platformDirectory() {
+    final String os = System.getProperty("os.name", "");
     final String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-    final boolean arm = arch.equals("aarch64") || arch.equals("arm64");
-    if (isMac()) {
-      return arm ? "Mac/aarch64" : "Mac/x86_64";
+    final String system = isMac() ? "Mac" : os.equalsIgnoreCase("linux") ? "Linux" : null;
+    final String machine =
+        switch (arch) {
+          case "aarch64", "arm64" -> "aarch64";
+          case "amd64", "x86_64" -> isMac() ? "x86_64" : "amd64";
+          default -> null;
+        };
+    if (system == null || machine == null) {
+      throw new IllegalStateException("Unsupported platform for blst: " + os + "/" + arch);
     }
-    return arm ? "Linux/aarch64" : "Linux/amd64";
+    return system + "/" + machine;
   }
 
   private static String libraryName() {

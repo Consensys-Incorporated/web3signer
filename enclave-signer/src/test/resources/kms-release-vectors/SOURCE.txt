@@ -13,4 +13,5 @@ production.*   enclave in production mode: the image's PCR0 in the attestation d
                padding block (16 bytes of 0x10)
 
 The data key is the same in both sets. It came from one GenerateDataKey call made for this test and was
-never used to seal anything. The RSA keys existed only inside that probe enclave.
+never used to seal anything. The RSA keys were generated inside that probe enclave for this one call
+and are used nowhere else.

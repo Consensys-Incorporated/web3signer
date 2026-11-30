@@ -95,6 +95,12 @@ tasks.register('enclaveImage', Sync) {
     eachFile { it.path = "native/${it.name}" }
   }
   includeEmptyDirs = false
+  def nativeLibrary = layout.buildDirectory.file('enclave-image/native/libblst.so')
+  doLast {
+    if (!nativeLibrary.get().asFile.isFile()) {
+      throw new GradleException("libblst.so for ${enclaveNativeDirectory.get()} not found in the jblst jar")
+    }
+  }
 }
 
 // Trusted code inventory: the enclave's runtime classpath is enclave-protocol and nothing else.

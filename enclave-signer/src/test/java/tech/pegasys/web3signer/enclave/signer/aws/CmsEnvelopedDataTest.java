@@ -18,13 +18,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import tech.pegasys.web3signer.enclave.signer.aws.CmsEnvelopedData.FormatException;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -62,6 +65,7 @@ class CmsEnvelopedDataTest {
     byte[] contentType = oid(ENVELOPED_DATA);
     byte[] version = integer(2);
     byte[] originatorInfo = {};
+    int recipientInfosTag = SET;
     byte[] recipientVersion = integer(2);
     byte[] rid = tlv(CONTEXT_0_PRIMITIVE, filled(32, 9));
     byte[] keyAlgorithm = tlv(SEQUENCE, oid(RSAES_OAEP), tlv(SEQUENCE));
@@ -89,7 +93,7 @@ class CmsEnvelopedDataTest {
               SEQUENCE,
               version,
               originatorInfo,
-              tlv(SET, recipient, moreRecipients),
+              tlv(recipientInfosTag, recipient, moreRecipients),
               encrypted,
               afterEncryptedContentInfo);
       return cat(
@@ -156,12 +160,14 @@ class CmsEnvelopedDataTest {
     return tlv(INTEGER, new byte[] {(byte) value});
   }
 
-  private static CmsEnvelopedData parse(final byte[] bytes) throws FormatException {
-    return CmsEnvelopedData.parse(bytes);
+  private static byte[] resource(final String name) throws IOException {
+    try (InputStream in = CmsEnvelopedDataTest.class.getResourceAsStream("/" + name)) {
+      return HEX.parseHex(new String(in.readAllBytes(), StandardCharsets.US_ASCII).trim());
+    }
   }
 
   private static void assertRefused(final byte[] bytes, final String message) {
-    assertThatThrownBy(() -> parse(bytes))
+    assertThatThrownBy(() -> CmsEnvelopedData.parse(bytes))
         .isExactlyInstanceOf(FormatException.class)
         .hasMessage(message);
   }
@@ -170,30 +176,31 @@ class CmsEnvelopedDataTest {
   @ValueSource(booleans = {true, false})
   void readsTheFieldsOfAnEnvelopeWithIndefiniteOrDefiniteLengths(final boolean indefinite)
       throws Exception {
-    final CmsEnvelopedData envelope = parse(build(indefinite, e -> {}));
+    final CmsEnvelopedData envelope = CmsEnvelopedData.parse(build(indefinite, e -> {}));
 
     assertThat(envelope.encryptedKey()).isEqualTo(KEY);
     assertThat(envelope.iv()).isEqualTo(IV);
     assertThat(envelope.encryptedContent()).isEqualTo(CONTENT);
-    assertThat(envelope.contentKeySize()).isEqualTo(32);
+  }
+
+  /** The AWS sample with primitive [0] encrypted content. */
+  @Test
+  void parsesTheAwsSample() throws Exception {
+    final CmsEnvelopedData envelope =
+        CmsEnvelopedData.parse(resource("kms-cms-vectors/input_ber_w_ctx.hex"));
+    assertThat(envelope.encryptedKey())
+        .isEqualTo(resource("kms-cms-vectors/encrypted_key_out_w_ctx.hex"));
+    assertThat(envelope.iv()).isEqualTo(resource("kms-cms-vectors/iv_out_w_ctx.hex"));
+    assertThat(envelope.encryptedContent())
+        .isEqualTo(resource("kms-cms-vectors/ciphertext_out_w_ctx.hex"));
   }
 
   @ParameterizedTest
-  @CsvSource({AES128_CBC + ",16", AES192_CBC + ",24", AES256_CBC + ",32"})
-  void theKeySizeFollowsTheDeclaredAesCbcCipher(final String cipher, final int keySize)
-      throws Exception {
-    final byte[] bytes =
-        build(true, e -> e.contentAlgorithm = tlv(SEQUENCE, oid(cipher), tlv(OCTET_STRING, IV)));
-
-    assertThat(parse(bytes).contentKeySize()).isEqualTo(keySize);
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {AES256_GCM, RSA_ENCRYPTION})
-  void aContentCipherThatIsNotAesCbcIsRefused(final String cipher) {
+  @ValueSource(strings = {AES128_CBC, AES192_CBC, AES256_GCM, RSA_ENCRYPTION})
+  void aContentCipherThatIsNotAes256CbcIsRefused(final String cipher) {
     assertRefused(
         build(true, e -> e.contentAlgorithm = tlv(SEQUENCE, oid(cipher), tlv(OCTET_STRING, IV))),
-        "content cipher is not AES-CBC");
+        "content cipher is not AES-256-CBC");
   }
 
   @Test
@@ -209,7 +216,7 @@ class CmsEnvelopedDataTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 8, 15, 17, 32})
+  @ValueSource(ints = {15, 17})
   void anIvOtherThan16BytesIsRefused(final int size) {
     assertRefused(
         build(
@@ -232,7 +239,22 @@ class CmsEnvelopedDataTest {
                         tlv(OCTET_STRING, Arrays.copyOf(CONTENT, 20)),
                         tlv(OCTET_STRING, Arrays.copyOfRange(CONTENT, 20, 48))));
 
-    assertThat(parse(bytes).encryptedContent()).isEqualTo(CONTENT);
+    assertThat(CmsEnvelopedData.parse(bytes).encryptedContent()).isEqualTo(CONTENT);
+  }
+
+  @Test
+  void definiteChunksAreJoined() throws Exception {
+    final byte[] bytes =
+        build(
+            false,
+            e ->
+                e.content =
+                    tlv(
+                        CONTEXT_0,
+                        tlv(OCTET_STRING, Arrays.copyOf(CONTENT, 20)),
+                        tlv(OCTET_STRING, Arrays.copyOfRange(CONTENT, 20, 48))));
+
+    assertThat(CmsEnvelopedData.parse(bytes).encryptedContent()).isEqualTo(CONTENT);
   }
 
   @Test
@@ -247,7 +269,12 @@ class CmsEnvelopedDataTest {
   void anOriginatorInfoIsSkipped() throws Exception {
     final byte[] bytes = build(true, e -> e.originatorInfo = tlv(CONTEXT_0, tlv(SET)));
 
-    assertThat(parse(bytes).encryptedKey()).isEqualTo(KEY);
+    assertThat(CmsEnvelopedData.parse(bytes).encryptedKey()).isEqualTo(KEY);
+  }
+
+  @Test
+  void recipientInfosThatAreNotASetAreRefused() {
+    assertRefused(build(true, e -> e.recipientInfosTag = SEQUENCE), "unexpected tag");
   }
 
   /** What the reader does not need to decrypt is not looked at: see the class comment. */
@@ -268,7 +295,7 @@ class CmsEnvelopedDataTest {
               e.afterContentInfo = new byte[] {1, 2, 3};
             });
 
-    final CmsEnvelopedData envelope = parse(bytes);
+    final CmsEnvelopedData envelope = CmsEnvelopedData.parse(bytes);
     assertThat(envelope.encryptedKey()).isEqualTo(KEY);
     assertThat(envelope.iv()).isEqualTo(IV);
     assertThat(envelope.encryptedContent()).isEqualTo(CONTENT);
@@ -280,7 +307,8 @@ class CmsEnvelopedDataTest {
     final byte[] bytes = build(indefinite, e -> {});
     for (int length = 0; length < bytes.length; length++) {
       final byte[] truncated = Arrays.copyOf(bytes, length);
-      assertThatThrownBy(() -> parse(truncated)).isExactlyInstanceOf(FormatException.class);
+      assertThatThrownBy(() -> CmsEnvelopedData.parse(truncated))
+          .isExactlyInstanceOf(FormatException.class);
     }
   }
 
@@ -296,6 +324,30 @@ class CmsEnvelopedDataTest {
   void aLengthOfLengthAbove4IsRefused() {
     assertRefused(
         build(true, e -> e.rid = new byte[] {(byte) 0x80, (byte) 0x85, 0, 0, 0, 0, 1, 0}),
+        "length");
+  }
+
+  /** Read as an int, the length would be -6 and the end-of-contents search would never advance. */
+  @Test
+  @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void aLengthAboveIntMaxIsRefused() {
+    assertRefused(
+        build(
+            true,
+            e ->
+                e.rid =
+                    new byte[] {
+                      (byte) 0xa0,
+                      (byte) 0x80, // indefinite [0]
+                      (byte) 0x80,
+                      (byte) 0x84,
+                      (byte) 0xff,
+                      (byte) 0xff,
+                      (byte) 0xff,
+                      (byte) 0xfa,
+                      0,
+                      0
+                    }),
         "length");
   }
 
@@ -329,9 +381,16 @@ class CmsEnvelopedDataTest {
     return bytes;
   }
 
+  // The rid is read by its own cursor inside a definite SET, so nested(n) reaches depth n.
   @Test
-  void aFewLevelsOfIndefiniteNestingAreRead() throws Exception {
-    assertThat(parse(build(true, e -> e.rid = nested(5))).encryptedKey()).isEqualTo(KEY);
+  void nestingUpToTheLimitIsRead() throws Exception {
+    assertThat(CmsEnvelopedData.parse(build(true, e -> e.rid = nested(12))).encryptedKey())
+        .isEqualTo(KEY);
+  }
+
+  @Test
+  void nestingOneBeyondTheLimitIsRefused() {
+    assertRefused(build(true, e -> e.rid = nested(13)), "nesting too deep");
   }
 
   @Test

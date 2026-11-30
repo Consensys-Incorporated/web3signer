@@ -21,10 +21,7 @@ import java.nio.charset.StandardCharsets;
  * The few CBOR shapes the Nitro Security Module interface needs: map headers, text strings, byte
  * strings and null. Encodes the attestation request and decodes its response.
  *
- * <p>Every item starts with a byte that holds its major type in the top three bits and the
- * additional information below them (RFC 8949 section 3). For the types here the additional
- * information is the length itself when it is below {@link #ONE_BYTE}, and otherwise says that the
- * length follows in 1, 2 or 4 bytes, big endian.
+ * <p>Lengths use the inline, 1-, 2- or 4-byte forms of RFC 8949 section 3.
  */
 final class NsmCbor {
   private static final int MAJOR_MASK = 0xe0;

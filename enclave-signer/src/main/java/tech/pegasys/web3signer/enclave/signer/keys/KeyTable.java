@@ -20,10 +20,8 @@ import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -65,10 +63,10 @@ public final class KeyTable {
   }
 
   /**
-   * Copies {@code count} public keys from {@code publicKeys} (48 bytes each) and their scalars from
-   * {@code scalars} (32 bytes each) into the table. Keys already present, and keys repeated inside
-   * {@code publicKeys}, are skipped and do not count towards {@code MAX_KEYS}; if the others would
-   * take the table past it, nothing is added.
+   * Copies {@code count} public keys from {@code publicKeys} (48 bytes each, all distinct) and
+   * their scalars from {@code scalars} (32 bytes each) into the table. Keys already present are
+   * skipped and do not count towards {@code MAX_KEYS}; if the others would take the table past it,
+   * nothing is added.
    *
    * @return the number of keys added, or {@link #LIMIT_REACHED}
    */
@@ -80,10 +78,8 @@ public final class KeyTable {
 
     final int[] fresh = new int[count];
     int added = 0;
-    final Set<ByteBuffer> seen = new HashSet<>();
     for (int i = 0; i < count; i++) {
-      final ByteBuffer key = ByteBuffer.wrap(publicKeys, i * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE);
-      if (!secrets.containsKey(key) && seen.add(key)) {
+      if (!secrets.containsKey(ByteBuffer.wrap(publicKeys, i * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE))) {
         fresh[added++] = i;
       }
     }
@@ -108,13 +104,15 @@ public final class KeyTable {
         secrets.put(ByteBuffer.wrap(newKeys[published]), newSecrets[published]);
       }
     } catch (final Throwable t) {
-      // none of it was published: take back what was put and zero the secrets copied so far
-      for (int j = 0; j < published; j++) {
-        secrets.remove(ByteBuffer.wrap(newKeys[j]));
-      }
-      for (final MemorySegment secret : newSecrets) {
-        if (secret != null) {
-          secret.fill((byte) 0);
+      // undo the batch, including an entry whose put threw after making it visible; a secret that
+      // was visible may be in use by a SIGN, so only the others are zeroed
+      for (int j = 0; j < added; j++) {
+        final boolean wasVisible =
+            j <= published
+                && newKeys[j] != null
+                && secrets.remove(ByteBuffer.wrap(newKeys[j]), newSecrets[j]);
+        if (!wasVisible && newSecrets[j] != null) {
+          newSecrets[j].fill((byte) 0);
         }
       }
       throw t;

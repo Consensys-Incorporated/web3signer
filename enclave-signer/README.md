@@ -18,8 +18,21 @@ The enclave image, built by `docker/Dockerfile.enclave`, holds:
 `./gradlew :enclave-signer:enclaveImage` assembles the jars and the library in
 `enclave-signer/build/enclave-image`, which the Dockerfile copies into the image.
 
-The signer loads `libblst.so` from `--blst-library=<path>`. The library needs `libstdc++.so.6`,
-`libgcc_s.so.1` and `libc.so.6`, which is why the image is based on `distroless/cc`.
+The library needs `libstdc++.so.6`, `libgcc_s.so.1` and `libc.so.6`, which is why the image is
+based on `distroless/cc`.
+
+## Command line
+
+`EnclaveSignerApp` takes exactly three options, each once:
+
+```
+--platform=<aws-nitro|dev> --listen=<address> --blst-library=<path>
+```
+
+Anything else exits with code 2. `--listen` takes the address forms in
+[Transports and addresses](../enclave-protocol/README.md#transports-and-addresses). `--blst-library`
+is the path of `libblst.so`. The `dev` evidence proves nothing (it is the release key itself), so the
+`dev` platform is for development and tests only.
 
 ## BLS through FFM, not jblst
 
@@ -35,12 +48,8 @@ Using jblst's classes in the enclave would bring:
 - **Another dependency on the trusted classpath.** jblst's POM declares a runtime dependency on
   Guava, which this repository resolves to its current Guava version. jblst's classes do not use
   it, but it would have to be excluded on every upgrade to keep `verifyEnclaveClasspath` passing.
-- **jblst's library loader.** On first use, `supranational.blst.blstJNI` copies the native library
-  for the current platform out of the jar into a new temporary directory and loads it from there.
-  `docker/Dockerfile.distroless` works around this for Web3Signer: it extracts `libblst.so` at
-  image build time, removes it from the jar, sets `java.library.path` and
-  `-Dsupranational.blst.jniResource=/__stripped__`. With FFM the enclave never loads `blstJNI`, so
-  it needs none of that.
+- **jblst's library loader.** It copies the native library to a temp directory on first use (see
+  `docker/Dockerfile.distroless` for the workaround); with FFM the enclave never loads `blstJNI`.
 - **Natives for every platform.** The jblst jar carries libraries for five platforms. The enclave
   image takes the one `libblst.so` it runs.
 

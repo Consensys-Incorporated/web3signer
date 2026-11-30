@@ -90,7 +90,7 @@ public final class Blst {
             options);
   }
 
-  /** Native scratch memory of one thread. Allocation-free signing. */
+  /** Native scratch memory of one thread. */
   public static final class Scratch {
     final MemorySegment message;
     final MemorySegment hash;

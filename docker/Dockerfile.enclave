@@ -20,6 +20,7 @@ COPY --from=build /enclave /opt/enclave
 # The JVM flags and the class path must stay identical to the enclave stage below, so that this
 # image runs the signer the way the enclave does. Only --platform and --listen differ.
 FROM runtime AS dev
+USER 65532:65532
 CMD ["/opt/enclave/runtime/bin/java", \
   "-XX:+UseSerialGC", "-Xms64m", "-Xmx128m", \
   "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "-XX:+ExitOnOutOfMemoryError", \
@@ -34,13 +35,9 @@ CMD ["/opt/enclave/runtime/bin/java", \
 # both. The parent cannot pass arguments to an enclave, so the platform is fixed by this image.
 # The JVM flags and the class path must stay identical to the dev stage above. Only --platform and
 # --listen differ.
-# Heap size: -Xmx128m is fixed on purpose, so that the heap does not depend on the memory the parent
-# gives the enclave. It is sized for Protocol.MAX_KEYS (131,072 keys): the key table then holds
-# about 26 MB of live heap (measured, with the flags below), and about 2.4 MB for 10,000 keys. The
-# secrets, 32 bytes per key (about 4 MiB), are native memory from the FFM arena; it counts against
-# the direct-memory limit, which defaults to the heap size, so it fits with room to spare. Memory for
-# requests in flight comes on top. -XX:+ExitOnOutOfMemoryError ends the enclave on a heap overflow,
-# and so loses the loaded keys.
+# -Xmx128m is fixed so the heap does not depend on enclave memory. Sized for Protocol.MAX_KEYS:
+# ~26 MB live heap; the 4 MiB of secrets are FFM native memory, which counts against the
+# direct-memory limit (default -Xmx). ExitOnOutOfMemoryError ends the enclave, losing its keys.
 FROM runtime AS enclave
 CMD ["/opt/enclave/runtime/bin/java", \
   "-XX:+UseSerialGC", "-Xms64m", "-Xmx128m", \

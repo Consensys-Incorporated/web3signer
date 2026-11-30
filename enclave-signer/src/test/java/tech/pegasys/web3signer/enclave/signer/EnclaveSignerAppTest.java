@@ -17,6 +17,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.EnclaveSignerApp.Arguments;
+import tech.pegasys.web3signer.enclave.signer.aws.NsmEvidenceProvider;
+import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.nio.file.Path;
@@ -38,18 +40,11 @@ class EnclaveSignerAppTest {
   }
 
   @Test
-  void aMissingOptionIsRefused() {
+  void aMissingOrUnknownOptionIsRefused() {
     assertThatThrownBy(() -> Arguments.parse(new String[] {PLATFORM, LISTEN}))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("Usage")
         .hasMessageContaining("[listen, platform]");
-    assertThatThrownBy(() -> Arguments.parse(new String[] {}))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Usage");
-  }
-
-  @Test
-  void anUnknownOptionIsRefused() {
     assertThatThrownBy(
             () -> Arguments.parse(new String[] {PLATFORM, LISTEN, BLST, "--max-connections=8"}))
         .isInstanceOf(IllegalArgumentException.class)
@@ -67,22 +62,37 @@ class EnclaveSignerAppTest {
 
   @Test
   void anArgumentThatIsNotAnOptionWithAValueIsRefused() {
-    assertThatThrownBy(() -> Arguments.parse(new String[] {PLATFORM, LISTEN, BLST, "dev"}))
+    assertThatThrownBy(() -> Arguments.parse(new String[] {PLATFORM, LISTEN, BLST, "platform=dev"}))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Unexpected argument: dev");
+        .hasMessage("Unexpected argument: platform=dev");
     assertThatThrownBy(() -> Arguments.parse(new String[] {PLATFORM, LISTEN, BLST, "--verbose"}))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Unexpected argument: --verbose");
   }
 
   @Test
-  void aBadPlatformOrAddressIsRefused() {
+  void anUnknownPlatformIsRefused() {
     assertThatThrownBy(() -> Arguments.parse(new String[] {"--platform=gcp", LISTEN, BLST}))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(
-            () -> Arguments.parse(new String[] {PLATFORM, "--listen=tcp:127.0.0.1:x", BLST}))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> Arguments.parse(new String[] {PLATFORM, "--listen=vsock:0", BLST}))
-        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void eachPlatformGetsItsEvidenceProvider() {
+    final EvidenceProvider dev = EnclaveSignerApp.evidenceProviderFor(Protocol.PLATFORM_DEV);
+    assertThat(dev).isInstanceOf(DevEvidenceProvider.class);
+    assertThat(dev.type()).isEqualTo(Protocol.EVIDENCE_DEV);
+
+    // the constructor only links open/ioctl/close: /dev/nsm is opened per evidence request
+    final EvidenceProvider nitro =
+        EnclaveSignerApp.evidenceProviderFor(Protocol.PLATFORM_AWS_NITRO);
+    assertThat(nitro).isInstanceOf(NsmEvidenceProvider.class);
+    assertThat(nitro.type()).isEqualTo(Protocol.EVIDENCE_AWS_NITRO);
+  }
+
+  @Test
+  void anUnknownPlatformHasNoEvidenceProvider() {
+    assertThatThrownBy(() -> EnclaveSignerApp.evidenceProviderFor(7))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Unsupported platform: platform-7");
   }
 }

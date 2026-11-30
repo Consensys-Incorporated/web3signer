@@ -13,36 +13,31 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.signer.aws.KmsDekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
-import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.Map;
 
 /** An enclave signer with the dev platform on {@code tcp:127.0.0.1:<free port>}, in this JVM. */
 public final class InProcessEnclaveSigner implements AutoCloseable {
-  /** The blob formats a signer under test opens: what the enclave image supports. */
-  public static final Map<Integer, DekUnwrapper> UNWRAPPERS =
-      Map.of(Protocol.BLOB_FORMAT_CMS, new KmsDekUnwrapper());
-
-  private static final Blst BLST = new Blst(BlstTestLibrary.path());
-
-  private final SignerContext context;
   private final SignerServer server;
 
   public InProcessEnclaveSigner() {
-    context =
-        SignerContext.create(
-            BLST, new DevEvidenceProvider(), UNWRAPPERS, Protocol.PLATFORM_DEV, "test");
+    this(new DevEvidenceProvider());
+  }
+
+  public InProcessEnclaveSigner(final EvidenceProvider evidenceProvider) {
     try {
-      server = new SignerServer(EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(), context);
+      server =
+          EnclaveSignerApp.start(
+              BlstTestLibrary.blst(),
+              evidenceProvider,
+              Protocol.PLATFORM_DEV,
+              EnclaveAddress.parseListen("tcp:127.0.0.1:0"));
     } catch (final IOException e) {
       throw new UncheckedIOException(e);
     }
-    server.start();
   }
 
   public EnclaveAddress address() {
@@ -50,7 +45,7 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
   }
 
   public SignerContext context() {
-    return context;
+    return server.context();
   }
 
   @Override

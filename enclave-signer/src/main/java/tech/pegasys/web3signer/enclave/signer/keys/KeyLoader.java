@@ -47,9 +47,8 @@ import javax.crypto.spec.SecretKeySpec;
  * entry would leave a copy of the key and of its schedule on the heap for each entry. GCM refuses
  * to reuse a nonce only when encrypting. Not thread-safe: one loader per {@code LOAD_KEYS}.
  *
- * <p>The loader holds no copy of the data key: {@link BorrowedAesKey} points at the caller's array,
- * which must stay unchanged until {@link #load} returns. The cipher keeps its own copy of the key
- * and the expanded key schedule; they are replaced at the end of {@link #load}.
+ * <p>Borrows the caller's data key array, which must stay unchanged until {@link #load} returns;
+ * {@code wipe} clears the cipher's copy.
  */
 public final class KeyLoader {
   /** The new keys would take the table past {@code MAX_KEYS}; nothing was added. */

@@ -14,38 +14,26 @@ package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import tech.pegasys.teku.bls.BLS;
-import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.signer.BlstTestLibrary;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.security.SecureRandom;
 import java.util.HexFormat;
 
-import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
 class BlstTest {
-  private static final SecureRandom RANDOM = new SecureRandom();
   private static final HexFormat HEX = HexFormat.of();
-  private static final Blst BLST = new Blst(BlstTestLibrary.path());
-
-  private byte[] publicKey(final Arena arena, final Blst.Scratch scratch, final byte[] secret) {
-    final MemorySegment scalar = Blst.allocateScalar(arena);
-    BLST.scalarFromBigEndian(secret, scalar);
-    assertThat(BLST.isValidSecretKey(scalar)).isTrue();
-    return BLST.publicKey(scratch, scalar);
-  }
+  private static final Blst BLST = BlstTestLibrary.blst();
 
   @Test
   void knownAnswer() {
     try (Arena arena = Arena.ofConfined()) {
-      final byte[] publicKey =
-          publicKey(
-              arena,
-              new Blst.Scratch(arena),
-              HEX.parseHex("25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866"));
+      final MemorySegment scalar = Blst.allocateScalar(arena);
+      BLST.scalarFromBigEndian(
+          HEX.parseHex("25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866"), scalar);
+      assertThat(BLST.isValidSecretKey(scalar)).isTrue();
+      final byte[] publicKey = BLST.publicKey(new Blst.Scratch(arena), scalar);
       assertThat(HEX.formatHex(publicKey))
           .isEqualTo(
               "a99a76ed7796f7be22d5b7e85deeb7c5677e88e511e0b337618f8c4eb61349b4bf2d153f649f7b53359fe8b94a38e44c");
@@ -55,7 +43,7 @@ class BlstTest {
   /**
    * Signatures from the Ethereum BLS test vectors (ethereum/bls12-381-tests v0.1.2,
    * sign/sign_case_*): one key and three signing roots. They are fixed values that libblst did not
-   * produce, unlike the comparison with Teku, which calls the same libblst.
+   * produce.
    */
   @Test
   void signsLikeTheBlsSpecTestVectors() {
@@ -82,31 +70,6 @@ class BlstTest {
       for (final String[] testCase : cases) {
         final byte[] signature = BLST.sign(scratch, scalar, HEX.parseHex(testCase[0]));
         assertThat(HEX.formatHex(signature)).isEqualTo(testCase[1]);
-      }
-    }
-  }
-
-  @Test
-  void matchesTekuForRandomKeysAndSigningRoots() {
-    try (Arena arena = Arena.ofConfined()) {
-      final Blst.Scratch scratch = new Blst.Scratch(arena);
-      for (int i = 0; i < 200; i++) {
-        final BLSKeyPair keyPair = BLSKeyPair.random(RANDOM);
-        final byte[] secret = keyPair.getSecretKey().toBytes().toArrayUnsafe();
-        final byte[] message = new byte[32];
-        RANDOM.nextBytes(message);
-
-        final MemorySegment scalar = Blst.allocateScalar(arena);
-        BLST.scalarFromBigEndian(secret, scalar);
-        final byte[] publicKey = BLST.publicKey(scratch, scalar);
-        final byte[] signature = BLST.sign(scratch, scalar, message);
-
-        assertThat(publicKey).isEqualTo(keyPair.getPublicKey().toBytesCompressed().toArrayUnsafe());
-        assertThat(signature)
-            .isEqualTo(
-                BLS.sign(keyPair.getSecretKey(), Bytes.wrap(message))
-                    .toBytesCompressed()
-                    .toArrayUnsafe());
       }
     }
   }

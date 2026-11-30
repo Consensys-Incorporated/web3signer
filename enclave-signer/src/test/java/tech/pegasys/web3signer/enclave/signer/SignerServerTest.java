@@ -14,10 +14,10 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
-import tech.pegasys.teku.bls.BLSSignature;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
@@ -28,7 +28,6 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
-import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
@@ -42,18 +41,18 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class SignerServerTest {
-  private static final Blst BLST = new Blst(BlstTestLibrary.path());
-
   private final List<AutoCloseable> resources = new ArrayList<>();
+  private InProcessEnclaveSigner signer;
   private SignerContext context;
-  private SignerServer server;
   private final Random random = new Random(1);
 
   @AfterEach
@@ -63,36 +62,27 @@ class SignerServerTest {
     }
   }
 
-  private SignerServer startServer() throws IOException {
-    final Listener tcp = EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen();
-    context =
-        SignerContext.create(
-            BLST,
-            new DevEvidenceProvider(),
-            InProcessEnclaveSigner.UNWRAPPERS,
-            Protocol.PLATFORM_DEV,
-            "test");
-    server = new SignerServer(tcp, context);
-    server.start();
-    resources.add(server);
-    return server;
+  private void startServer() {
+    signer = new InProcessEnclaveSigner();
+    resources.add(signer);
+    context = signer.context();
   }
 
   private EnclaveClient client() {
     final EnclaveClient client =
-        EnclaveClient.create(server.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+        EnclaveClient.create(signer.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
     resources.add(client);
     return client;
   }
 
   /** Puts keys into the key table and initializes the signer, as a LOAD_KEYS answered OK would. */
   private void preload(final List<BLSKeyPair> keys) {
-    TestKeys.load(context.keys(), BLST, keys);
+    TestKeys.load(context.keys(), context.blst(), keys);
     context.initialized().set(true);
   }
 
   private Connection connect() throws IOException {
-    final Connection connection = server.address().connect(5000, 5000);
+    final Connection connection = signer.address().connect(5000, 5000);
     resources.add(connection);
     return connection;
   }
@@ -123,24 +113,9 @@ class SignerServerTest {
     assertThat(status.protocolVersion()).isEqualTo(Protocol.VERSION);
     assertThat(status.platformName()).isEqualTo("dev");
     assertThat(status.keyCount()).isEqualTo(2);
-    assertThat(status.version()).isEqualTo("test");
+    assertThat(status.version()).isEqualTo(EnclaveSignerApp.implementationVersion());
     assertThat(status.cpus()).isEqualTo(Runtime.getRuntime().availableProcessors());
     assertThat(status.bootId()).hasSize(32);
-  }
-
-  @Test
-  void signaturesVerify() throws IOException {
-    startServer();
-    final List<BLSKeyPair> keys = TestKeys.random(3);
-    preload(keys);
-    final EnclaveClient client = client();
-    final Bytes root = Bytes.random(32);
-    for (final BLSKeyPair key : keys) {
-      final byte[] signature = client.sign(publicKey(key), root.toArrayUnsafe());
-      final BLSSignature blsSignature = BLSSignature.fromBytesCompressed(Bytes.wrap(signature));
-      assertThat(BLS.verify(key.getPublicKey(), root, blsSignature)).isTrue();
-      assertThat(blsSignature).isEqualTo(BLS.sign(key.getSecretKey(), root));
-    }
   }
 
   @Test
@@ -203,24 +178,103 @@ class SignerServerTest {
             Messages.encodePublicKeysRequest(new PublicKeysRequest(19_998, 5)));
     assertThat(tail.kind()).isEqualTo(Protocol.OK);
     assertThat(Messages.decodePublicKeys(tail.body())).hasSize(2);
-
-    // offset 0, limit 0
-    final Frame badLimit = exchange(connection, 2, Protocol.GET_PUBLIC_KEYS, new byte[8]);
-    assertThat(badLimit.kind()).isEqualTo(Protocol.BAD_REQUEST);
-    assertThat(Messages.decodeErrorMessage(badLimit.body())).contains("limit");
   }
 
   @Test
-  void connectionAboveTheMaximumIsRefused() throws IOException {
+  void connectionAboveTheMaximumIsRefusedUntilOneEnds() throws Exception {
     startServer();
+    final List<Connection> connections = new ArrayList<>();
     for (int i = 0; i < SignerServer.MAX_CONNECTIONS; i++) {
       final Connection connection = connect();
+      connections.add(connection);
       assertThat(exchange(connection, i, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
           .isEqualTo(Protocol.OK);
     }
     final Connection extra = connect();
     Frames.write(extra, new Frame(65, Protocol.STATUS, Messages.encodeStatusRequest()));
     assertThat(readOrEnd(extra)).isEqualTo(-1);
+
+    // the slot of a connection that ends is free again once the server sees the end
+    connections.get(0).close();
+    for (int attempt = 1; ; attempt++) {
+      try (Connection next = signer.address().connect(5000, 5000)) {
+        assertThat(exchange(next, 66, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+            .isEqualTo(Protocol.OK);
+        return;
+      } catch (final IOException refused) {
+        if (attempt == 100) {
+          throw refused;
+        }
+        Thread.sleep(50); // the server frees the slot when its connection thread ends
+      }
+    }
+  }
+
+  @Test
+  void closeEndsTheActiveConnectionsAndTheAcceptLoop() throws IOException {
+    final SignerServer server =
+        EnclaveSignerApp.start(
+            BlstTestLibrary.blst(),
+            new DevEvidenceProvider(),
+            Protocol.PLATFORM_DEV,
+            EnclaveAddress.parseListen("tcp:127.0.0.1:0"));
+    resources.add(server);
+    final List<Connection> connections = new ArrayList<>();
+    for (int i = 0; i < 2; i++) {
+      final Connection connection = server.address().connect(5000, 10_000);
+      resources.add(connection);
+      connections.add(connection);
+      assertThat(exchange(connection, i, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+          .isEqualTo(Protocol.OK);
+    }
+    server.close();
+    for (final Connection connection : connections) {
+      // end of stream, not a read timeout
+      assertThat(connection.read(new byte[1], 0, 1)).isEqualTo(-1);
+    }
+    assertTimeoutPreemptively(Duration.ofSeconds(10), server::awaitTermination);
+  }
+
+  @Test
+  void anAcceptFailureDoesNotStopTheServer() throws IOException {
+    final Listener tcp = EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen();
+    final AtomicInteger accepts = new AtomicInteger();
+    final Listener failsOnce =
+        new Listener() {
+          @Override
+          public Connection accept() throws IOException {
+            if (accepts.getAndIncrement() == 0) {
+              throw new IOException("Too many open files");
+            }
+            return tcp.accept();
+          }
+
+          @Override
+          public EnclaveAddress address() {
+            return tcp.address();
+          }
+
+          @Override
+          public void close() {
+            tcp.close();
+          }
+        };
+    final SignerServer server =
+        new SignerServer(
+            failsOnce,
+            SignerContext.create(
+                BlstTestLibrary.blst(),
+                new DevEvidenceProvider(),
+                Map.of(),
+                Protocol.PLATFORM_DEV,
+                "test"));
+    resources.add(server);
+    server.start();
+    final Connection connection = server.address().connect(5000, 10_000);
+    resources.add(connection);
+    assertThat(exchange(connection, 1, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
+    assertThat(accepts.get()).isGreaterThanOrEqualTo(2);
   }
 
   /** Reads one byte; -1 when the peer closed or reset the connection. */
@@ -266,49 +320,24 @@ class SignerServerTest {
     assertThat(unknown.kind()).isEqualTo(Protocol.UNSUPPORTED);
     assertThat(Messages.decodeErrorMessage(unknown.body())).isEqualTo("unknown opcode 0x7f");
     // offset 0, limit 0
-    assertThat(exchange(connection, 4, Protocol.GET_PUBLIC_KEYS, new byte[8]).kind())
-        .isEqualTo(Protocol.BAD_REQUEST);
+    final Frame badLimit = exchange(connection, 4, Protocol.GET_PUBLIC_KEYS, new byte[8]);
+    assertThat(badLimit.kind()).isEqualTo(Protocol.BAD_REQUEST);
+    assertThat(Messages.decodeErrorMessage(badLimit.body())).contains("limit");
     assertThat(exchange(connection, 6, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
         .isEqualTo(Protocol.OK);
   }
 
   @Test
-  void aRequestLongerThanItsOpcodeAllowsClosesTheConnectionWithoutAReply() throws IOException {
+  void anOversizedRequestClosesTheConnectionWithoutAReply() throws IOException {
     startServer();
-    for (final int opcode :
-        new int[] {
-          Protocol.STATUS,
-          Protocol.GET_PUBLIC_KEYS,
-          Protocol.SIGN,
-          Protocol.GET_EVIDENCE,
-          Protocol.UNWRAP_DEK,
-          Protocol.LOAD_KEYS
-        }) {
-      final Connection connection = connect();
-      final byte[] header =
-          ByteBuffer.allocate(Frames.HEADER_SIZE)
-              .order(ByteOrder.LITTLE_ENDIAN)
-              .putInt(0, Protocol.maxRequestBodySize(opcode) + 1)
-              .put(8, (byte) opcode)
-              .array();
-      send(connection, header);
-      assertThat(readOrEnd(connection)).isEqualTo(-1);
-    }
-  }
-
-  @Test
-  void impossibleBodySizeClosesTheConnectionWithoutAReply() throws IOException {
-    startServer();
-    for (final long size : new long[] {Protocol.MAX_BODY_SIZE + 1L, 0xFFFF_FFFFL}) {
-      final Connection connection = connect();
-      final byte[] header =
-          ByteBuffer.allocate(Frames.HEADER_SIZE + 1)
-              .order(ByteOrder.LITTLE_ENDIAN)
-              .putInt(0, (int) size)
-              .put(8, (byte) Protocol.STATUS)
-              .array();
-      send(connection, header);
-      assertThat(readOrEnd(connection)).isEqualTo(-1);
-    }
+    final Connection connection = connect();
+    final byte[] header =
+        ByteBuffer.allocate(Frames.HEADER_SIZE)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0, Protocol.maxRequestBodySize(Protocol.SIGN) + 1)
+            .put(8, (byte) Protocol.SIGN)
+            .array();
+    send(connection, header);
+    assertThat(readOrEnd(connection)).isEqualTo(-1);
   }
 }

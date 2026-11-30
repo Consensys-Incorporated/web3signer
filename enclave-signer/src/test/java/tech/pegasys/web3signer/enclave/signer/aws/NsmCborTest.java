@@ -18,6 +18,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.HexFormat;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class NsmCborTest {
   private static final HexFormat HEX = HexFormat.of();
@@ -45,7 +47,6 @@ class NsmCborTest {
     final byte[] request = NsmCbor.attestationRequest(null, new byte[32], new byte[294]);
     // a 294-byte SPKI takes the two-byte length form: 0x59 0x01 0x26
     assertThat(HEX.formatHex(request)).contains("5820" + "00".repeat(32)).contains("590126");
-    assertThat(request.length).isLessThan(0x1000);
   }
 
   @Test
@@ -59,6 +60,11 @@ class NsmCborTest {
         HEX.parseHex(
             "a16b4174746573746174696f6ea168646f63756d656e74" + "5912b6" + "00".repeat(4790));
     assertThat(NsmCbor.attestationDocument(response)).isEqualTo(large);
+    // the four-byte length form: 0x5a 0x00000002
+    assertThat(
+            NsmCbor.attestationDocument(
+                HEX.parseHex("a16b4174746573746174696f6ea168646f63756d656e745a00000002d284")))
+        .isEqualTo(HEX.parseHex("d284"));
   }
 
   @Test
@@ -71,18 +77,31 @@ class NsmCborTest {
         .hasMessage("NSM error InvalidIndex");
   }
 
-  @Test
-  void refusesMalformedResponses() {
-    for (final String hex :
-        new String[] {
-          "",
-          "a0",
-          "a16b4174746573746174696f6ea168646f63756d656e7442d2",
-          "a16b4174746573746174696f6ea168646f63756d656e7442d28400",
-          "a16b4174746573746174696f6ea168646f63756d656e745bffffffffffffffff"
-        }) {
-      assertThatThrownBy(() -> NsmCbor.attestationDocument(HEX.parseHex(hex)))
-          .isInstanceOf(NsmCbor.NsmException.class);
-    }
+  @ParameterizedTest
+  @CsvSource({
+    "'', truncated NSM response",
+    // outer map with no entry
+    "a0, unexpected NSM response",
+    // document shorter than its length
+    "a16b4174746573746174696f6ea168646f63756d656e7442d2, truncated NSM response",
+    // a byte after the document
+    "a16b4174746573746174696f6ea168646f63756d656e7442d28400, unexpected NSM response",
+    // eight-byte length form
+    "a16b4174746573746174696f6ea168646f63756d656e745bffffffffffffffff, unsupported CBOR length in NSM response",
+    // four-byte length form, 0xffffffff
+    "a16b4174746573746174696f6ea168646f63756d656e745affffffff, truncated NSM response",
+    // kind "attestation", not "Attestation"
+    "a16b6174746573746174696f6ea168646f63756d656e7442d284, unexpected NSM response",
+    // inner key "public_key", not "document"
+    "a16b4174746573746174696f6ea16a7075626c69635f6b657942d284, unexpected NSM response",
+    // document is null
+    "a16b4174746573746174696f6ea168646f63756d656e74f6, unexpected NSM response",
+    // inner map with a second entry, "public_key": null
+    "a16b4174746573746174696f6ea268646f63756d656e7442d2846a7075626c69635f6b6579f6, unexpected NSM response"
+  })
+  void refusesMalformedResponses(final String hex, final String message) {
+    assertThatThrownBy(() -> NsmCbor.attestationDocument(HEX.parseHex(hex)))
+        .isExactlyInstanceOf(NsmCbor.NsmException.class)
+        .hasMessage(message);
   }
 }

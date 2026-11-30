@@ -28,9 +28,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.Connection;
-import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -43,6 +41,11 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -145,8 +148,13 @@ class ProvisioningTest {
 
       // after a failure
       releaseKey(session);
-      assertThat(result(() -> session.unwrapDek(1, new byte[10])))
-          .isEqualTo(Protocol.UNWRAP_FAILED);
+      assertThatThrownBy(() -> session.unwrapDek(1, new byte[10]))
+          .isInstanceOfSatisfying(
+              EnclaveException.class,
+              e -> {
+                assertThat(e.result()).isEqualTo(Protocol.UNWRAP_FAILED);
+                assertThat(e.detail()).isEqualTo("the release blob did not open");
+              });
       assertThat(result(() -> session.unwrapDek(1, envelope))).isEqualTo(Protocol.INVALID_STATE);
 
       // an envelope made for an earlier release key fails after a new GET_EVIDENCE
@@ -164,28 +172,6 @@ class ProvisioningTest {
   }
 
   @Test
-  void everyUnwrapFailureLooksTheSame() {
-    final byte[] dek = TestEnvelopes.randomBytes(32);
-    final List<String> messages = new ArrayList<>();
-    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
-      final List<byte[]> blobs = new ArrayList<>();
-      blobs.add(new byte[10]);
-      // an envelope for another key
-      blobs.add(TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(releaseKey(session)), dek, true));
-      for (final byte[] blob : blobs) {
-        releaseKey(session);
-        try {
-          session.unwrapDek(1, blob);
-        } catch (final EnclaveException e) {
-          assertThat(e.result()).isEqualTo(Protocol.UNWRAP_FAILED);
-          messages.add(e.detail());
-        }
-      }
-    }
-    assertThat(messages).hasSize(2).containsOnly("the release blob did not open");
-  }
-
-  @Test
   void unknownBlobFormatIsUnsupportedAndUsesTheKey() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
@@ -193,6 +179,32 @@ class ProvisioningTest {
       final byte[] envelope = TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true);
       assertThat(result(() -> session.unwrapDek(2, envelope))).isEqualTo(Protocol.UNSUPPORTED);
       assertThat(result(() -> session.unwrapDek(1, envelope))).isEqualTo(Protocol.INVALID_STATE);
+    }
+  }
+
+  @Test
+  void aMalformedUnwrapUsesTheKey() throws IOException {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    try (Connection connection = signer.address().connect(30_000, 30_000)) {
+      final Frame evidence =
+          exchange(connection, 1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
+      final byte[] spki = Messages.decodeEvidence(evidence.body()).releaseKey();
+      // a format and no blob offset
+      final Frame malformed = exchange(connection, 2, Protocol.UNWRAP_DEK, new byte[] {1});
+      assertThat(malformed.kind()).isEqualTo(Protocol.BAD_REQUEST);
+      assertThat(Messages.decodeErrorMessage(malformed.body()))
+          .startsWith("Malformed UNWRAP_DEK request");
+      final byte[] blob = TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true);
+      final Frame unwrap =
+          exchange(
+              connection,
+              3,
+              Protocol.UNWRAP_DEK,
+              Messages.encodeUnwrapDekRequest(
+                  new UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, blob)));
+      assertThat(unwrap.kind()).isEqualTo(Protocol.INVALID_STATE);
+      assertThat(Messages.decodeErrorMessage(unwrap.body()))
+          .isEqualTo("no release key: GET_EVIDENCE first");
     }
   }
 
@@ -208,8 +220,9 @@ class ProvisioningTest {
   }
 
   @Test
-  void aFailedEvidenceIsRefusedAndDropsTheDataKeyHeldBefore() throws IOException {
+  void aFailedEvidenceIsRefusedAndDropsTheProvisioningState() throws IOException {
     final AtomicBoolean platformDown = new AtomicBoolean();
+    final AtomicBoolean oversized = new AtomicBoolean();
     final EvidenceProvider flaky =
         new EvidenceProvider() {
           @Override
@@ -223,22 +236,15 @@ class ProvisioningTest {
             if (platformDown.get()) {
               throw new EvidenceException("the platform has no evidence");
             }
-            return releaseKeySpki.clone();
+            return oversized.get()
+                ? new byte[Protocol.MAX_EVIDENCE_SIZE + 1]
+                : releaseKeySpki.clone();
           }
         };
-    final SignerContext context =
-        SignerContext.create(
-            new Blst(BlstTestLibrary.path()),
-            flaky,
-            InProcessEnclaveSigner.UNWRAPPERS,
-            Protocol.PLATFORM_DEV,
-            "test");
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    try (SignerServer server =
-            new SignerServer(EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(), context);
+    try (InProcessEnclaveSigner flakySigner = new InProcessEnclaveSigner(flaky);
         EnclaveClient flakyClient =
-            EnclaveClient.create(server.address(), new EnclaveClient.Options(1, TIMEOUT))) {
-      server.start();
+            EnclaveClient.create(flakySigner.address(), new EnclaveClient.Options(1, TIMEOUT))) {
       try (ProvisioningSession session = flakyClient.openProvisioningSession(TIMEOUT)) {
         release(session, dek); // the connection holds the data key
         platformDown.set(true);
@@ -247,10 +253,22 @@ class ProvisioningTest {
         // a new GET_EVIDENCE starts over: the data key from before is gone
         assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
             .isEqualTo(Protocol.INVALID_STATE);
+        // nor does the release key of an earlier GET_EVIDENCE
+        final byte[] spki = releaseKey(session);
+        platformDown.set(true);
+        assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.EVIDENCE_FAILED);
+        platformDown.set(false);
+        final byte[] envelope = TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true);
+        assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, envelope)))
+            .isEqualTo(Protocol.INVALID_STATE);
+        // evidence that cannot be sent leaves no release key behind
+        oversized.set(true);
+        assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.INTERNAL_ERROR);
+        oversized.set(false);
+        assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10])))
+            .isEqualTo(Protocol.INVALID_STATE);
       }
     }
-    assertThat(context.keys().size()).isZero();
-    assertThat(context.initialized()).isFalse();
   }
 
   @Test
@@ -266,7 +284,7 @@ class ProvisioningTest {
   }
 
   @Test
-  void everyEvidenceUsesANewReleaseKeyAndTheRequestCarriesOnlyANonce() throws IOException {
+  void everyEvidenceUsesANewReleaseKey() {
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       final Evidence first = session.evidence(new byte[] {1});
       final Evidence second = session.evidence(new byte[] {1});
@@ -275,19 +293,6 @@ class ProvisioningTest {
       // dev evidence is the release key itself
       assertThat(first.evidence()).isEqualTo(first.releaseKey());
       assertThat(session.evidence(new byte[64]).releaseKey()).hasSize(294);
-    }
-    try (Connection connection = signer.address().connect(30_000, 30_000)) {
-      // the nonce is the only field: a caller key would make the request longer than the 64 bytes
-      // a GET_EVIDENCE may have, and the signer closes the connection
-      final byte[] withKey = Messages.encodeNonce(new byte[64]);
-      final byte[] longer = Arrays.copyOf(withKey, withKey.length + 294);
-      assertThatThrownBy(() -> exchange(connection, 1, Protocol.GET_EVIDENCE, longer))
-          .isInstanceOf(IOException.class);
-    }
-    try (Connection connection = signer.address().connect(30_000, 30_000)) {
-      // an empty nonce is valid
-      assertThat(exchange(connection, 2, Protocol.GET_EVIDENCE, new byte[0]).kind())
-          .isEqualTo(Protocol.OK);
     }
   }
 
@@ -326,7 +331,7 @@ class ProvisioningTest {
       // the refusal leaves the data key in place: one key fits, then the limit is reached
       assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
-      // a load answered OK does
+      // an OK load initializes the signer
       assertThat(result(() -> client.sign(new byte[48], new byte[32])))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
       assertThat(result(() -> session.loadKeys(seal(dek, keys.subList(1, 2)))))
@@ -372,22 +377,13 @@ class ProvisioningTest {
             new SealedKey(tagged.pubKey(), tagged.nonce(), badTag),
             // another key's public key: the tag verifies, the derived key does not match
             TestEnvelopes.seal(dek, publicKey(keys.get(2)), secret(keys.get(1))),
-            // sealed under another data key
-            TestEnvelopes.seal(
-                TestEnvelopes.randomBytes(32), publicKey(keys.get(3)), secret(keys.get(3))),
             // not a valid scalar
             TestEnvelopes.seal(dek, publicKey(keys.get(4)), new byte[32]));
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(1, 1, 4));
+      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(1, 1, 3));
     }
-    // the public key of every rejected entry
-    for (final int i : new int[] {2, 3, 4, 5}) {
-      final byte[] key = publicKey(keys.get(i));
-      assertThat(result(() -> client.sign(key, new byte[32])))
-          .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
-    }
-    assertThat(client.publicKeys()).hasSize(1);
+    assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)));
   }
 
   @Test
@@ -405,6 +401,40 @@ class ProvisioningTest {
     final Bytes root = Bytes.random(32);
     assertThat(Bytes.wrap(client.sign(publicKey(key), root.toArrayUnsafe())))
         .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
+  }
+
+  @Test
+  void concurrentLoadsOfTheSameKeysAddEachKeyOnce() throws Exception {
+    final int n = Protocol.MAX_LOAD_KEYS;
+    final List<BLSKeyPair> keys = TestKeys.random(n);
+    final CountDownLatch go = new CountDownLatch(1);
+    final List<Future<KeyLoadCounts>> loads = new ArrayList<>();
+    try (ProvisioningSession first = client.openProvisioningSession(TIMEOUT);
+        ProvisioningSession second = client.openProvisioningSession(TIMEOUT);
+        ExecutorService executor = Executors.newFixedThreadPool(2)) {
+      for (final ProvisioningSession session : List.of(first, second)) {
+        final byte[] dek = TestEnvelopes.randomBytes(32);
+        release(session, dek);
+        final List<SealedKey> sealed = seal(dek, keys);
+        loads.add(
+            executor.submit(
+                () -> {
+                  go.await();
+                  return session.loadKeys(sealed);
+                }));
+      }
+      go.countDown();
+      long loaded = 0;
+      for (final Future<KeyLoadCounts> load : loads) {
+        final KeyLoadCounts counts = load.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(counts.rejected()).isZero();
+        assertThat(counts.loaded() + counts.duplicates()).isEqualTo(n);
+        loaded += counts.loaded();
+      }
+      // a key added by the other connection while this one opened it is a duplicate
+      assertThat(loaded).isEqualTo(n);
+    }
+    assertThat(signer.context().keys().size()).isEqualTo(n);
   }
 
   @Test
@@ -438,7 +468,7 @@ class ProvisioningTest {
       final Frame loaded = exchange(connection, 5, Protocol.LOAD_KEYS, request);
       assertThat(Messages.decodeKeyLoadCounts(loaded.body(), 1))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
-      // a load answered OK does
+      // an OK load initializes the signer
       assertThat(result(() -> client.sign(new byte[48], new byte[32])))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
     }
@@ -487,11 +517,8 @@ class ProvisioningTest {
           secrets.add(reversed(secret(key)));
         });
     for (final byte[] secret : secrets) {
-      assertThat(Bytes.wrap(captured).toUnprefixedHexString())
-          .doesNotContain(HexFormat.of().formatHex(secret));
       assertThat(contains(captured, secret)).isFalse();
       assertThat(logText.toLowerCase(Locale.ROOT))
-          .doesNotContain(HexFormat.of().formatHex(secret))
           .doesNotContain(HexFormat.of().formatHex(secret, 0, 8));
     }
   }

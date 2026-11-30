@@ -65,8 +65,7 @@ public final class NsmEvidenceProvider implements EvidenceProvider {
       NSM_MESSAGE.byteOffset(groupElement("response"), groupElement("length"));
 
   private static final StructLayout CAPTURE = Linker.Option.captureStateLayout();
-  private static final VarHandle ERRNO =
-      CAPTURE.varHandle(MemoryLayout.PathElement.groupElement("errno"));
+  private static final VarHandle ERRNO = CAPTURE.varHandle(groupElement("errno"));
 
   private final String device;
   private final MethodHandle openHandle;
@@ -82,8 +81,7 @@ public final class NsmEvidenceProvider implements EvidenceProvider {
     this.device = device;
     final Linker linker = Linker.nativeLinker();
     final Linker.Option errno = Linker.Option.captureCallState("errno");
-    // open and ioctl are variadic C functions: the mode of open is not passed, but the call is
-    // still marked variadic, as the platform's calling convention for them requires
+    // open and ioctl are variadic in C; open's optional mode is not passed
     openHandle =
         linker.downcallHandle(
             linker.defaultLookup().find("open").orElseThrow(),

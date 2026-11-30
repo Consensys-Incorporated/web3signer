@@ -38,23 +38,20 @@ import java.util.HexFormat;
  *   encryptedKey           OCTET STRING }
  * EncryptedContentInfo ::= SEQUENCE {
  *   contentType                OBJECT IDENTIFIER,
- *   contentEncryptionAlgorithm SEQUENCE { algorithm OBJECT IDENTIFIER (aes-128, -192 or -256-cbc),
+ *   contentEncryptionAlgorithm SEQUENCE { algorithm OBJECT IDENTIFIER (aes-256-cbc),
  *                                         iv OCTET STRING (SIZE (16)) },
  *   encryptedContent           [0] IMPLICIT OCTET STRING }        -- or, in BER, OCTET STRING chunks
  * </pre>
  *
- * <p>Nothing here authenticates the message: anyone with the public half of the release key can
- * build one, and one that does not decrypt under the private half is refused anyway. So the reader
- * refuses what it cannot read safely or cannot decrypt, and looks at nothing else: not the
- * versions, the {@code rid}, the RSA-OAEP parameters (the unwrapper decrypts with SHA-256, which is
- * the only algorithm KMS offers), the inner content type, more recipients, or anything after the
- * fields it reads, including bytes after the ContentInfo.
+ * <p>Nothing in the message is authenticated (anyone with the RSA public key can build one), so the
+ * reader refuses only what it cannot read safely or decrypt, and ignores versions, {@code rid},
+ * OAEP parameters, inner content type, further recipients and trailing bytes.
  *
  * <p>Reader rules, for safety on input from the host: definite and indefinite lengths at every
  * level, indefinite only on constructed tags; no tag number above 30, no length-of-length above 4,
- * no element running past its parent. Only skipping an element of indefinite length recurses, and
- * it stops at a nesting of {@value #MAX_DEPTH} (the RSA-OAEP parameters reach 10 when every element
- * has an indefinite length).
+ * no element running past its parent. Only finding the end of an indefinite-length element
+ * recurses, and it stops at a nesting of {@value #MAX_DEPTH} (the RSA-OAEP parameters reach 10 when
+ * every element has an indefinite length).
  */
 final class CmsEnvelopedData {
   private static final int MAX_DEPTH = 12;
@@ -69,22 +66,15 @@ final class CmsEnvelopedData {
 
   private static final byte[] OID_ENVELOPED_DATA = hex("2a864886f70d010703");
   private static final byte[] OID_RSAES_OAEP = hex("2a864886f70d010107");
-  private static final byte[] OID_AES128_CBC = hex("608648016503040102");
-  private static final byte[] OID_AES192_CBC = hex("608648016503040116");
   private static final byte[] OID_AES256_CBC = hex("60864801650304012a");
 
   private final byte[] encryptedKey;
-  private final int contentKeySize;
   private final byte[] iv;
   private final byte[] encryptedContent;
 
   private CmsEnvelopedData(
-      final byte[] encryptedKey,
-      final int contentKeySize,
-      final byte[] iv,
-      final byte[] encryptedContent) {
+      final byte[] encryptedKey, final byte[] iv, final byte[] encryptedContent) {
     this.encryptedKey = encryptedKey;
-    this.contentKeySize = contentKeySize;
     this.iv = iv;
     this.encryptedContent = encryptedContent;
   }
@@ -92,11 +82,6 @@ final class CmsEnvelopedData {
   /** The content key, encrypted with the recipient's RSA key. */
   byte[] encryptedKey() {
     return encryptedKey;
-  }
-
-  /** The size in bytes of the AES key that the message says it was encrypted with. */
-  int contentKeySize() {
-    return contentKeySize;
   }
 
   byte[] iv() {
@@ -186,7 +171,9 @@ final class CmsEnvelopedData {
     final Cursor encryptedContentInfo = envelopedData.next(SEQUENCE).children();
     encryptedContentInfo.next(OID); // contentType
     final Cursor contentAlgorithm = encryptedContentInfo.next(SEQUENCE).children();
-    final int contentKeySize = contentKeySize(contentAlgorithm.next(OID));
+    require(
+        contentAlgorithm.next(OID).contentEquals(OID_AES256_CBC),
+        "content cipher is not AES-256-CBC");
     final Element iv = contentAlgorithm.next(OCTET_STRING);
     require(iv.length() == AES_IV_SIZE, "iv must be 16 bytes");
 
@@ -205,22 +192,8 @@ final class CmsEnvelopedData {
     }
     return new CmsEnvelopedData(
         Arrays.copyOfRange(bytes, encryptedKey.start(), encryptedKey.end()),
-        contentKeySize,
         Arrays.copyOfRange(bytes, iv.start(), iv.end()),
         ciphertext.toByteArray());
-  }
-
-  private static int contentKeySize(final Element algorithm) throws FormatException {
-    if (algorithm.contentEquals(OID_AES128_CBC)) {
-      return 16;
-    }
-    if (algorithm.contentEquals(OID_AES192_CBC)) {
-      return 24;
-    }
-    if (algorithm.contentEquals(OID_AES256_CBC)) {
-      return 32;
-    }
-    throw new FormatException("content cipher is not AES-CBC");
   }
 
   /** The element at {@code at}, whose bytes must lie inside {@code bytes[at, limit)}. */

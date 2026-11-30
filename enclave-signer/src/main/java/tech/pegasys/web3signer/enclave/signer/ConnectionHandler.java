@@ -47,16 +47,12 @@ import java.util.List;
 /**
  * Serves one connection on its own thread: reads a request, answers it, and reads the next.
  *
- * <p>Each handler returns the reply and {@link #run} writes it, so a request is answered once its
- * work is done. A body that does not decode is an {@link IOException} from the codec, which {@link
- * #handle} turns into BAD_REQUEST.
- *
  * <p>Provisioning state belongs to the connection: {@code Idle}, {@code KeyPending} (a release key
  * from {@code GET_EVIDENCE} waits for its single unwrap) and {@code DekHeld} (the data key opens
  * {@code LOAD_KEYS} entries). It is discarded when the connection ends.
  *
- * <p>Error messages go to the host. They are fixed text or come from the codec, never from anything
- * that depends on secret data, and every unwrap failure gets the same one.
+ * <p>Error messages go to the host: they never depend on secret data, and every unwrap failure gets
+ * the same one.
  */
 final class ConnectionHandler {
   private static final Reply UNKNOWN_KEY =
@@ -69,7 +65,6 @@ final class ConnectionHandler {
   /** Shared by all connections: SecureRandom is thread-safe. */
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  /** The result and body of a response. */
   @SuppressWarnings("ArrayRecordComponent")
   private record Reply(int result, byte[] body) {
     static Reply ok(final byte[] body) {
@@ -84,7 +79,6 @@ final class ConnectionHandler {
   private final Connection connection;
   private final SignerContext context;
   private final Blst.Scratch scratch;
-  private final KeyPairGenerator releaseKeyGenerator;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -96,13 +90,19 @@ final class ConnectionHandler {
     this.connection = connection;
     this.context = context;
     this.scratch = new Blst.Scratch(arena);
+  }
+
+  /** A new RSA-2048 release key; only provisioning connections need one. */
+  private static KeyPair newReleaseKey() {
+    final KeyPairGenerator generator;
     try {
-      releaseKeyGenerator = KeyPairGenerator.getInstance("RSA");
+      generator = KeyPairGenerator.getInstance("RSA");
     } catch (final NoSuchAlgorithmException e) {
       throw new IllegalStateException("RSA is not available", e);
     }
     // never SecureRandom.getInstanceStrong(): /dev/random can block inside the enclave
-    releaseKeyGenerator.initialize(2048, RANDOM);
+    generator.initialize(2048, RANDOM);
+    return generator.generateKeyPair();
   }
 
   /**
@@ -140,7 +140,7 @@ final class ConnectionHandler {
     } catch (final IOException malformed) {
       return Reply.refused(BAD_REQUEST, malformed.getMessage());
     } catch (final RuntimeException e) {
-      Log.error("request failed", e);
+      Log.error(Protocol.opcodeName(opcode) + " failed", e);
       return Reply.refused(INTERNAL_ERROR, "internal error");
     }
   }
@@ -193,7 +193,7 @@ final class ConnectionHandler {
   private Reply evidence(final byte[] body) throws IOException {
     final byte[] nonce = Messages.decodeNonce(body);
     discardProvisioningState();
-    final KeyPair keyPair = releaseKeyGenerator.generateKeyPair();
+    final KeyPair keyPair = newReleaseKey();
     final EvidenceProvider provider = context.evidenceProvider();
     final byte[] releaseKey = keyPair.getPublic().getEncoded();
     final byte[] evidence;
@@ -203,9 +203,11 @@ final class ConnectionHandler {
       Log.warn("evidence failed: " + e.getMessage());
       return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
     }
+    final byte[] reply =
+        Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence));
     pendingKey = keyPair.getPrivate();
     Log.info("evidence issued (" + evidence.length + " bytes)");
-    return Reply.ok(Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence)));
+    return Reply.ok(reply);
   }
 
   private Reply unwrapDek(final byte[] body) throws IOException {
