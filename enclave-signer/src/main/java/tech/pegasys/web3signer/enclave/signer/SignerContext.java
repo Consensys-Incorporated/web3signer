@@ -46,6 +46,9 @@ public record SignerContext(
     byte[] bootId,
     AtomicBoolean initialized) {
 
+  /** Shared by every context: SecureRandom is thread-safe. */
+  private static final SecureRandom RANDOM = new SecureRandom();
+
   /** A context with no keys and a new boot id. */
   public static SignerContext create(
       final Blst blst,
@@ -54,7 +57,7 @@ public record SignerContext(
       final int platform,
       final String version) {
     final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
-    new SecureRandom().nextBytes(bootId);
+    RANDOM.nextBytes(bootId);
     return new SignerContext(
         new KeyTable(),
         blst,
