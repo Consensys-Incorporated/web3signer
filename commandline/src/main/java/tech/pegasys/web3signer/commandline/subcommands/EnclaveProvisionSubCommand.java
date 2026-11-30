@@ -18,23 +18,23 @@ import tech.pegasys.web3signer.enclave.host.KeyBundleFile;
 import tech.pegasys.web3signer.enclave.host.KeyProvisioner;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
+import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 
 import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
 import picocli.CommandLine.Option;
 
 @Command(
     name = "provision",
     description =
         "Load a key bundle into a running enclave signer: get the enclave's evidence, release"
-            + " the data key to it, load the keys. Additive.",
-    subcommands = {HelpCommand.class},
-    mixinStandardHelpOptions = true)
+            + " the data key to it, load the keys. Additive.")
 public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
+  // bounds each connect attempt, so that --wait-seconds holds when packets are dropped
+  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
 
   @Option(
       names = "--address",
@@ -52,7 +52,9 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
 
   @Option(
       names = "--dev-master-key-file",
-      description = "File with the master key the bundle was sealed with (dev platform).",
+      description =
+          "File with the master key, for a bundle sealed with --platform=dev. The dev platform"
+              + " has no KMS, so this command releases the data key itself.",
       paramLabel = "<FILE>")
   private Path devMasterKeyFile;
 
@@ -76,8 +78,8 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--response-timeout-seconds",
       description =
-          "How long each provisioning response may take, for example while a key release waits"
-              + " for approval (default: ${DEFAULT-VALUE}).",
+          "How long each enclave signer reply may take, for example while it loads a large"
+              + " bundle (default: ${DEFAULT-VALUE}).",
       paramLabel = "<SECONDS>")
   private int responseTimeoutSeconds = 30;
 
@@ -90,6 +92,7 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
 
   @Override
   int execute() throws Exception {
+    final EnclaveAddress enclaveAddress = address(address);
     final Duration wait = seconds(waitSeconds, "--wait-seconds", 0);
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
@@ -103,21 +106,22 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
             dumpReleaseBlob);
     try (KeyReleaseBroker broker = broker(keyBundle, awsKms);
         EnclaveClient client =
-            EnclaveClient.create(
-                address(address, "--address"),
-                new EnclaveClient.Options(1, EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT))) {
+            EnclaveClient.create(enclaveAddress, new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
       final KeyProvisioner.Result result =
           new KeyProvisioner(broker, client, options).provision(keyBundle);
+      final String held =
+          result.enclaveKeyCount().isPresent()
+              ? "the enclave holds " + result.enclaveKeyCount().getAsLong() + " keys"
+              : "the enclave did not report its key count";
       out()
           .printf(
-              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; the enclave holds %d"
-                  + " keys%n",
+              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; %s%n",
               bundle,
               result.counts().loaded(),
               result.counts().duplicates(),
               result.counts().rejected(),
-              result.bundleKeys(),
-              result.enclaveKeyCount());
+              keyBundle.keys().size(),
+              held);
       return 0;
     }
   }
@@ -127,6 +131,6 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
       throws IOException {
     return awsKms
         ? AwsKmsKeyReleaseBroker.forRelease(keyBundle.dek())
-        : devBroker(devMasterKeyFile);
+        : devBroker(devMasterKeyFile, "for a bundle sealed with --platform=dev");
   }
 }

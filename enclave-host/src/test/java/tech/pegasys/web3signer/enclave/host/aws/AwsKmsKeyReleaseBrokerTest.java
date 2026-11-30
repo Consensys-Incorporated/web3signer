@@ -723,6 +723,17 @@ class AwsKmsKeyReleaseBrokerTest {
   }
 
   @Test
+  void arnRegionIsEmptyForABareKeyIdOrAlias() {
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion(KEY_ARN)).contains("us-east-1");
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion("arn:aws:kms:eu-west-1:111122223333:alias/test"))
+        .contains("eu-west-1");
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion("alias/test")).isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion("1234abcd-12ab-34cd-56ef-1234567890ab")).isEmpty();
+    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.arnRegion("arn:aws:s3:us-east-1:111:bucket/x"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void accountRootComesFromTheKeyArn() {
     assertThat(AwsKmsKeyReleaseBroker.accountRootOf(KEY_ARN))
         .isEqualTo("arn:aws:iam::111122223333:root");

@@ -17,19 +17,18 @@ import tech.pegasys.web3signer.enclave.host.KeySealer;
 import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Optional;
 
 import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.ParameterException;
 
 @Command(
     name = "seal",
     description =
-        "Encrypt BLS keys into a key bundle for the enclave signer. Runs on the operator's machine.",
-    subcommands = {HelpCommand.class},
-    mixinStandardHelpOptions = true)
+        "Encrypt BLS keys into a key bundle for the enclave signer. Runs on the operator's machine.")
 public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
 
   @Option(
@@ -41,19 +40,21 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
 
   @Option(
       names = "--aws-region",
-      description = "AWS region of the KMS key (aws-nitro).",
+      description =
+          "AWS region of the KMS key, for --platform=aws-nitro. Not needed when --aws-kms-key-id"
+              + " is an ARN.",
       paramLabel = "<REGION>")
   private String awsRegion;
 
   @Option(
       names = "--aws-kms-key-id",
-      description = "KMS key id, ARN or alias that wraps the data key (aws-nitro).",
+      description = "KMS key id, ARN or alias that wraps the data key, for --platform=aws-nitro.",
       paramLabel = "<KEY_ID>")
   private String awsKmsKeyId;
 
   @Option(
       names = "--dev-master-key-file",
-      description = "File with a 64 hex character master key (dev platform, insecure).",
+      description = "File with a 64 hex character master key, for --platform=dev (insecure).",
       paramLabel = "<FILE>")
   private Path devMasterKeyFile;
 
@@ -96,12 +97,8 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
     } catch (final IllegalArgumentException e) {
       throw new ParameterException(spec.commandLine(), "--platform: " + e.getMessage());
     }
-    try (KeyReleaseBroker broker =
-        target == Protocol.PLATFORM_AWS_NITRO
-            ? AwsKmsKeyReleaseBroker.create(
-                require(awsRegion, "--aws-region", "for aws-nitro"),
-                require(awsKmsKeyId, "--aws-kms-key-id", "for aws-nitro"))
-            : devBroker(devMasterKeyFile)) {
+    checkKeySources();
+    try (KeyReleaseBroker broker = broker(target)) {
       final KeySealer.Result result =
           new KeySealer(broker)
               .sealToFile(
@@ -111,5 +108,57 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
       out().printf("Sealed %d keys under %s into %s%n", result.keyCount(), result.keyId(), output);
       return 0;
     }
+  }
+
+  private KeyReleaseBroker broker(final int target) throws IOException {
+    return switch (target) {
+      case Protocol.PLATFORM_AWS_NITRO ->
+          awsBroker(require(awsKmsKeyId, "--aws-kms-key-id", "for --platform=aws-nitro"));
+      case Protocol.PLATFORM_DEV -> devBroker(devMasterKeyFile, "for --platform=dev");
+      default -> throw new IllegalStateException("No broker for platform " + target);
+    };
+  }
+
+  private void checkKeySources() {
+    final boolean passwordGiven = keystoresPasswordFile != null || keystoresPasswordsPath != null;
+    if (keystoresPath == null && rawKeysFile == null) {
+      throw new ParameterException(
+          spec.commandLine(), "One of --keystores-path or --raw-keys-file is required");
+    }
+    if (keystoresPath == null && passwordGiven) {
+      throw new ParameterException(
+          spec.commandLine(),
+          "--keystores-password-file and --keystores-passwords-path need --keystores-path");
+    }
+    if (keystoresPath != null
+        && (keystoresPasswordFile == null) == (keystoresPasswordsPath == null)) {
+      throw new ParameterException(
+          spec.commandLine(),
+          "--keystores-path needs exactly one of --keystores-password-file or"
+              + " --keystores-passwords-path");
+    }
+  }
+
+  /** A key ARN names its region, so --aws-region is only needed for a bare key id or alias. */
+  private KeyReleaseBroker awsBroker(final String keyId) {
+    final Optional<String> arnRegion;
+    try {
+      arnRegion = AwsKmsKeyReleaseBroker.arnRegion(keyId);
+    } catch (final IllegalArgumentException e) {
+      throw new ParameterException(spec.commandLine(), "--aws-kms-key-id: " + e.getMessage());
+    }
+    if (arnRegion.isPresent() && awsRegion != null && !awsRegion.equals(arnRegion.get())) {
+      throw new ParameterException(
+          spec.commandLine(),
+          "--aws-region "
+              + awsRegion
+              + " does not match the region "
+              + arnRegion.get()
+              + " of --aws-kms-key-id");
+    }
+    final String region =
+        arnRegion.orElseGet(
+            () -> require(awsRegion, "--aws-region", "unless --aws-kms-key-id is an ARN"));
+    return AwsKmsKeyReleaseBroker.create(region, keyId);
   }
 }

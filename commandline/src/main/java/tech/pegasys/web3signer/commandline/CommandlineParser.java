@@ -15,6 +15,7 @@ package tech.pegasys.web3signer.commandline;
 import static tech.pegasys.web3signer.commandline.DefaultCommandValues.CONFIG_FILE_OPTION_NAME;
 
 import tech.pegasys.web3signer.commandline.logging.LoggingConfigurator;
+import tech.pegasys.web3signer.commandline.subcommands.EnclaveSubCommand;
 import tech.pegasys.web3signer.commandline.subcommands.ModeSubCommand;
 import tech.pegasys.web3signer.commandline.valueprovider.CascadingDefaultProvider;
 import tech.pegasys.web3signer.commandline.valueprovider.EnvironmentVariableDefaultProvider;
@@ -102,8 +103,9 @@ public class CommandlineParser {
           baseCommand.getLogLevel(), baseCommand.getLoggingFormat(), outputWriter);
     }
 
-    // Don't log startup message for any help/version requests
-    if (!isHelpOrVersionRequested(parseResult)) {
+    // Don't log startup message for any help/version requests, or for the enclave tools, whose
+    // output goes to the same writer
+    if (!isHelpOrVersionRequested(parseResult) && !isEnclaveToolRequested(parseResult)) {
       // App initialization information
       LOG.info("Starting Web3Signer version {}", ApplicationInfo.version());
       LOG.debug("Command line arguments: {}", String.join(" ", parseResult.originalArgs()));
@@ -120,6 +122,17 @@ public class CommandlineParser {
       if (current.isUsageHelpRequested()
           || current.isVersionHelpRequested()
           || current.commandSpec().helpCommand()) {
+        return true;
+      }
+      current = current.hasSubcommand() ? current.subcommand() : null;
+    }
+    return false;
+  }
+
+  private boolean isEnclaveToolRequested(final ParseResult parseResult) {
+    ParseResult current = parseResult;
+    while (current != null) {
+      if (current.commandSpec().userObject() instanceof EnclaveSubCommand) {
         return true;
       }
       current = current.hasSubcommand() ? current.subcommand() : null;

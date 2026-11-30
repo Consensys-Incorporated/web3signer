@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -73,6 +74,9 @@ public final class KeySealer {
       final List<BLSKeyPair> keys = new ArrayList<>();
       if (keystoresPath != null) {
         keys.addAll(decryptKeystores());
+      } else if (keystoresPasswordFile != null || keystoresPasswordsPath != null) {
+        throw new EnclaveHostException(
+            "Keystore passwords were given without a keystores directory");
       }
       if (rawKeysFile != null) {
         keys.addAll(readRawKeys());
@@ -103,28 +107,36 @@ public final class KeySealer {
       } catch (final IOException e) {
         throw new EnclaveHostException("Cannot read keystores directory " + keystoresPath, e);
       }
-      final List<BLSKeyPair> keys = new ArrayList<>();
-      for (final Path file : files) {
-        if (!looksLikeKeystore(file)) {
-          LOG.warn("Skipping {}: not an EIP-2335 keystore (no crypto section)", file);
-          continue;
-        }
-        final String password = passwordFor.apply(file);
-        final BLSKeyPair key;
-        try {
-          key = KeyStore.decrypt(password, KeyStoreLoader.loadFromFile(file.toUri()));
-        } catch (final KeyStoreValidationException e) {
-          throw new EnclaveHostException("Keystore " + file + " could not be decrypted", e);
-        } catch (final RuntimeException e) {
-          // Teku's message for an out of range secret carries the secret, so drop the cause
-          throw new EnclaveHostException("Keystore " + file + " does not hold a valid BLS secret");
-        }
-        if (key.getSecretKey().toBytes().isZero()) {
-          throw new EnclaveHostException("Keystore " + file + " holds the zero secret");
-        }
-        keys.add(key);
+      // one at a time: each scrypt decrypt can take hundreds of MB of heap
+      return files.stream()
+          .map(file -> decryptKeystore(file, passwordFor))
+          .flatMap(Optional::stream)
+          .toList();
+    }
+
+    /** The key in {@code file}, or empty when it is JSON but not a keystore. */
+    private Optional<BLSKeyPair> decryptKeystore(
+        final Path file, final Function<Path, String> passwordFor) {
+      final String json = readKeystoreFile(file);
+      if (!looksLikeKeystore(file, json)) {
+        LOG.warn("Skipping {}: not an EIP-2335 keystore (no crypto section)", file);
+        return Optional.empty();
       }
-      return keys;
+      final String password = passwordFor.apply(file);
+      final BLSKeyPair key;
+      try {
+        key = KeyStore.decrypt(password, KeyStoreLoader.loadFromString(json));
+      } catch (final KeyStoreValidationException e) {
+        throw new EnclaveHostException(
+            "Keystore " + file + " could not be decrypted: " + e.getMessage(), e);
+      } catch (final RuntimeException e) {
+        // Teku's message for an out of range secret carries the secret, so drop the cause
+        throw new EnclaveHostException("Keystore " + file + " does not hold a valid BLS secret");
+      }
+      if (key.getSecretKey().toBytes().isZero()) {
+        throw new EnclaveHostException("Keystore " + file + " holds the zero secret");
+      }
+      return Optional.of(key);
     }
 
     /** The single password, read once, or a lookup of {@code <keystore name>.txt}. */
@@ -158,12 +170,20 @@ public final class KeySealer {
      * keystore is. Other JSON, such as a {@code deposit_data-*.json}, is skipped. Malformed JSON
      * fails, so that a damaged keystore is never dropped silently.
      */
-    private boolean looksLikeKeystore(final Path file) {
+    private boolean looksLikeKeystore(final Path file, final String json) {
       try {
-        final JsonNode root = JSON.readTree(file.toFile());
+        final JsonNode root = JSON.readTree(json);
         return root != null && root.isObject() && root.has("crypto");
       } catch (final IOException e) {
         throw new EnclaveHostException("Cannot parse " + file + " as JSON", e);
+      }
+    }
+
+    private String readKeystoreFile(final Path file) {
+      try {
+        return Files.readString(file);
+      } catch (final IOException e) {
+        throw new EnclaveHostException("Cannot read keystore " + file, e);
       }
     }
 
@@ -220,7 +240,11 @@ public final class KeySealer {
    * Reads the keys, seals them and writes the bundle to {@code output}, replacing any file there.
    */
   public Result sealToFile(final Sources sources, final Path output) {
-    final KeyBundle bundle = seal(sources.readKeyPairs());
+    final KeyBundle bundle;
+    // the data key first, so that a wrong or inaccessible KMS key fails before the slow decrypts
+    try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
+      bundle = seal(dataKey, sources.readKeyPairs());
+    }
     try {
       KeyBundleFile.write(bundle, output);
     } catch (final IOException e) {
@@ -229,12 +253,19 @@ public final class KeySealer {
     return new Result(bundle.keys().size(), bundle.dek().keyId());
   }
 
-  /** Seals {@code keys} under a new data key, whose plaintext is zeroed before returning. */
+  /**
+   * Seals {@code keys} under a new data key, whose plaintext is zeroed before returning. For tests,
+   * which build bundles in memory.
+   */
   KeyBundle seal(final List<BLSKeyPair> keys) {
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
-      return new KeyBundle(
-          dataKey.dek(), keys.stream().map(key -> seal(dataKey.plaintext(), key)).toList());
+      return seal(dataKey, keys);
     }
+  }
+
+  private KeyBundle seal(final KeyReleaseBroker.DataKey dataKey, final List<BLSKeyPair> keys) {
+    return new KeyBundle(
+        dataKey.dek(), keys.stream().map(key -> seal(dataKey.plaintext(), key)).toList());
   }
 
   private SealedKey seal(final byte[] dataKey, final BLSKeyPair key) {

@@ -21,11 +21,13 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.OptionalLong;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -57,10 +59,9 @@ public final class KeyProvisioner {
    * Outcome of provisioning.
    *
    * @param counts the counts added up over all {@code LOAD_KEYS} requests
-   * @param bundleKeys number of keys in the bundle
-   * @param enclaveKeyCount keys held by the enclave afterwards
+   * @param enclaveKeyCount keys held by the enclave afterwards; empty when it did not say
    */
-  public record Result(KeyLoadCounts counts, int bundleKeys, long enclaveKeyCount) {}
+  public record Result(KeyLoadCounts counts, OptionalLong enclaveKeyCount) {}
 
   /** A provisioning session and the status the enclave answered when it was opened. */
   private record Connected(ProvisioningSession session, Status status) implements AutoCloseable {
@@ -86,33 +87,46 @@ public final class KeyProvisioner {
    *
    * @throws IllegalArgumentException when the bundle, the enclave's platform or its evidence is not
    *     for this broker
-   * @throws EnclaveHostException when the enclave cannot be reached, refuses a step, or does not
-   *     load every key
+   * @throws IllegalStateException when the broker fails the key policy check or refuses the release
+   * @throws EnclaveHostException when the enclave cannot be reached, refuses a step, speaks another
+   *     protocol version, or does not load every key
    */
   public Result provision(final KeyBundle bundle) {
     if (bundle.keys().isEmpty()) {
       throw new EnclaveHostException("The key bundle contains no keys; nothing to provision");
     }
     broker.checkProvider(bundle.dek());
+    // needs only the bundle, so a key policy problem is not hidden behind waiting for the enclave
+    if (options.verifyKeyPolicy()) {
+      broker.assertEvidenceRequired(bundle.dek());
+    }
     try (Connected connected = connect()) {
       final ProvisioningSession session = connected.session();
       broker.checkPlatform(connected.status().platform());
-      if (options.verifyKeyPolicy()) {
-        broker.assertEvidenceRequired(bundle.dek());
-      }
       final Evidence evidence = session.evidence(NO_NONCE);
       final byte[] blob = broker.release(bundle.dek(), evidence);
       dumpReleaseBlob(blob);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
       checkCounts(counts, bundle.keys().size());
-      return new Result(counts, bundle.keys().size(), session.status().keyCount());
+      return new Result(counts, keyCount(session));
     } catch (final PartialLoadException e) {
       throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
     } catch (final EnclaveException e) {
       throw new EnclaveHostException(e.getMessage(), e);
     } catch (final EnclaveUnavailableException e) {
       throw new EnclaveHostException("Enclave connection failed: " + e.getMessage(), e);
+    } catch (final UnsupportedProtocolVersionException e) {
+      throw new EnclaveHostException(e.getMessage(), e);
+    }
+  }
+
+  /** Every key is in by now, so a failure here only costs the count. */
+  private OptionalLong keyCount(final ProvisioningSession session) {
+    try {
+      return OptionalLong.of(session.status().keyCount());
+    } catch (final EnclaveException | EnclaveUnavailableException e) {
+      return OptionalLong.empty();
     }
   }
 
@@ -123,7 +137,8 @@ public final class KeyProvisioner {
               + summary(counts, expected)
               + ")");
     }
-    if (counts.rejected() > 0 || counts.loaded() + counts.duplicates() != expected) {
+    // the client checks that each answer's counts add up, so only rejections leave keys out
+    if (counts.rejected() > 0) {
       throw new EnclaveHostException("Provisioning incomplete: " + summary(counts, expected));
     }
   }

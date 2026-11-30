@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.bls.keystore.model.CipherParam;
 import tech.pegasys.web3signer.bls.keystore.model.CipherSpec;
 import tech.pegasys.web3signer.bls.keystore.model.Pbkdf2Param;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
+import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +36,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -173,6 +175,18 @@ class KeySealerTest {
   }
 
   @Test
+  void failsOnPasswordsWithoutAKeystoresDirectory() throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "secret");
+    assertThatThrownBy(() -> new KeySealer.Sources(null, passwordFile, null, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore passwords were given without a keystores directory");
+    assertThatThrownBy(() -> new KeySealer.Sources(null, null, dir, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore passwords were given without a keystores directory");
+  }
+
+  @Test
   void failsOnAWrongPassword() throws IOException {
     final Path keystores = Files.createDirectory(dir.resolve("keystores"));
     writeKeystore(keystores, "key", FakeEnclaveSigner.randomKeys(1).get(0), "right");
@@ -180,7 +194,11 @@ class KeySealerTest {
     assertThatThrownBy(
             () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
         .isInstanceOf(EnclaveHostException.class)
-        .hasMessage("Keystore " + keystores.resolve("key.json") + " could not be decrypted");
+        .hasMessage(
+            "Keystore "
+                + keystores.resolve("key.json")
+                + " could not be decrypted: Failed to decrypt KeyStore, checksum validation"
+                + " failed.");
   }
 
   @Test
@@ -198,6 +216,66 @@ class KeySealerTest {
   }
 
   @Test
+  void decryptsManyKeystoresInFileNameOrder() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(16);
+    for (int i = 0; i < keys.size(); i++) {
+      writeKeystore(keystores, String.format("keystore-%02d", i), keys.get(i), "pw");
+    }
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThat(new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .containsExactlyElementsOf(keys);
+  }
+
+  @Test
+  void failsOnTheSameKeyInTwoKeystores() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
+    writeKeystore(keystores, "a", key, "pw");
+    writeKeystore(keystores, "b", key, "pw");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Duplicate public key " + key.getPublicKey().toBytesCompressed());
+  }
+
+  @Test
+  void getsTheDataKeyBeforeReadingAnyKeys() {
+    final DevKeyReleaseBroker closed = new DevKeyReleaseBroker(masterKey);
+    closed.close();
+    final KeySealer.Sources missing =
+        new KeySealer.Sources(dir.resolve("no-such-directory"), dir.resolve("pw"), null, null);
+    assertThatThrownBy(() -> new KeySealer(closed).sealToFile(missing, dir.resolve("out.json")))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("The dev key release broker is closed");
+  }
+
+  @Test
+  void wipesTheDataKeyAfterSealing() throws IOException {
+    final Path raw = writeRawKeys(FakeEnclaveSigner.randomKeys(2));
+    try (RecordingBroker broker = new RecordingBroker(new DevKeyReleaseBroker(masterKey))) {
+      new KeySealer(broker)
+          .sealToFile(new KeySealer.Sources(null, null, null, raw), dir.resolve("out.json"));
+      assertThat(broker.dataKey.plaintext()).containsOnly(0);
+    }
+  }
+
+  @Test
+  void wipesTheDataKeyWhenReadingTheKeysFails() throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "not a key\n");
+    try (RecordingBroker broker = new RecordingBroker(new DevKeyReleaseBroker(masterKey))) {
+      assertThatThrownBy(
+              () ->
+                  new KeySealer(broker)
+                      .sealToFile(
+                          new KeySealer.Sources(null, null, null, raw), dir.resolve("out.json")))
+          .isInstanceOf(EnclaveHostException.class);
+      assertThat(broker.dataKey.plaintext()).containsOnly(0);
+    }
+  }
+
+  @Test
   void failsOnMalformedJson() throws IOException {
     final Path keystores = Files.createDirectory(dir.resolve("keystores"));
     Files.writeString(keystores.resolve("key.json"), "{\"crypto\": ");
@@ -206,6 +284,20 @@ class KeySealerTest {
             () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Cannot parse " + keystores.resolve("key.json") + " as JSON");
+  }
+
+  @Test
+  void readsRawKeysWithOrWithoutAPrefix() throws IOException {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
+    final String hex0 = keys.get(0).getSecretKey().toBytes().toUnprefixedHexString();
+    final String hex1 = keys.get(1).getSecretKey().toBytes().toUnprefixedHexString();
+    final String hex2 = keys.get(2).getSecretKey().toBytes().toUnprefixedHexString();
+    final Path raw =
+        Files.writeString(
+            dir.resolve("raw.txt"),
+            hex0 + "\n0X" + hex1.toUpperCase(Locale.ROOT) + "\n  0x" + hex2 + "  \n");
+    assertThat(new KeySealer.Sources(null, null, null, raw).readKeyPairs())
+        .containsExactlyElementsOf(keys);
   }
 
   @Test
@@ -232,6 +324,7 @@ class KeySealerTest {
   @ValueSource(
       strings = {
         "0x1234zz",
+        "0xzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
         "0x01",
         "0x111111111111111111111111111111111111111111111111111111111111",
         "0x",
@@ -317,5 +410,51 @@ class KeySealerTest {
             + hex.formatHex(message)
             + "\"}},\"path\":\"\",\"uuid\":\"9f75a3fa-1e5a-49f9-be3d-f5a19779c6fa\","
             + "\"version\":4}");
+  }
+
+  /** Keeps the data key it hands out, to check that the sealer wipes it. */
+  private static final class RecordingBroker implements KeyReleaseBroker {
+    private final KeyReleaseBroker delegate;
+    private DataKey dataKey;
+
+    RecordingBroker(final KeyReleaseBroker delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public String provider() {
+      return delegate.provider();
+    }
+
+    @Override
+    public int expectedPlatform() {
+      return delegate.expectedPlatform();
+    }
+
+    @Override
+    public int expectedEvidenceType() {
+      return delegate.expectedEvidenceType();
+    }
+
+    @Override
+    public DataKey newDataKey() {
+      dataKey = delegate.newDataKey();
+      return dataKey;
+    }
+
+    @Override
+    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
+      return delegate.release(dek, evidence);
+    }
+
+    @Override
+    public void assertEvidenceRequired(final KeyBundle.Dek dek) {
+      delegate.assertEvidenceRequired(dek);
+    }
+
+    @Override
+    public void close() {
+      delegate.close();
+    }
   }
 }

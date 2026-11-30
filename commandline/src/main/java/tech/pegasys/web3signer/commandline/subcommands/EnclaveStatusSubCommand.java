@@ -20,16 +20,13 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import picocli.CommandLine.Command;
-import picocli.CommandLine.HelpCommand;
 import picocli.CommandLine.Option;
 
 @Command(
     name = "status",
     description =
         "Show the enclave signer's status. Exits non-zero unless it answers and holds at least"
-            + " --min-keys keys.",
-    subcommands = {HelpCommand.class},
-    mixinStandardHelpOptions = true)
+            + " --min-keys keys.")
 public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   private static final long RETRY_MILLIS = 1000;
 
@@ -59,7 +56,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
     final long deadline = System.nanoTime() + seconds(waitSeconds, "--wait-seconds", 0).toNanos();
     try (EnclaveClient client =
         EnclaveClient.create(
-            address(address, "--address"), new EnclaveClient.Options(1, Duration.ofSeconds(2)))) {
+            address(address), new EnclaveClient.Options(1, Duration.ofSeconds(2)))) {
       String problem;
       while (true) {
         try {
@@ -75,7 +72,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
         }
         final long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
-          spec.commandLine().getErr().println("Error: " + problem);
+          err().println("Error: " + problem);
           return 1;
         }
         TimeUnit.NANOSECONDS.sleep(
