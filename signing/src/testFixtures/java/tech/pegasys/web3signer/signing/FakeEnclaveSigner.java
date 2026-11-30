@@ -111,6 +111,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /** Holds every later {@code SIGN} without answering until {@link #releaseSigning}. */
   public void holdSigning() {
+    heldSigns.drainPermits();
     signingRelease = new CountDownLatch(1);
   }
 

@@ -12,6 +12,8 @@
  */
 package tech.pegasys.web3signer.signing.bulkloading;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
@@ -67,11 +69,10 @@ public class BlsEnclaveBulkLoader implements Closeable {
    */
   public BlsEnclaveBulkLoader(final EnclaveSignerParameters parameters) {
     address = EnclaveAddress.parseConnect(parameters.getAddress());
-    if (parameters.getMaxConnections() < 2) {
-      throw new IllegalArgumentException(
-          "Enclave signer max connections must be at least 2, one for the status check: "
-              + parameters.getMaxConnections());
-    }
+    checkArgument(
+        parameters.getMaxConnections() >= 2,
+        "Enclave signer max connections must be at least 2, one for the status check: %s",
+        parameters.getMaxConnections());
     client =
         EnclaveClient.create(
             address,
