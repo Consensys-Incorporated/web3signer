@@ -1,0 +1,321 @@
+/*
+ * Copyright 2026 Consensys Incorporated.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package tech.pegasys.web3signer.enclave.host;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static tech.pegasys.web3signer.bls.keystore.model.Pbkdf2PseudoRandomFunction.HMAC_SHA256;
+
+import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.bls.keystore.KeyStore;
+import tech.pegasys.web3signer.bls.keystore.KeyStoreLoader;
+import tech.pegasys.web3signer.bls.keystore.model.CipherFunction;
+import tech.pegasys.web3signer.bls.keystore.model.CipherParam;
+import tech.pegasys.web3signer.bls.keystore.model.CipherSpec;
+import tech.pegasys.web3signer.bls.keystore.model.Pbkdf2Param;
+import tech.pegasys.web3signer.enclave.client.EnclaveClient;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+import org.apache.tuweni.bytes.Bytes;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class KeySealerTest {
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  @TempDir Path dir;
+
+  private final byte[] masterKey = randomMasterKey();
+
+  private static byte[] randomMasterKey() {
+    final byte[] key = new byte[32];
+    RANDOM.nextBytes(key);
+    return key;
+  }
+
+  private static void writeKeystore(
+      final Path directory, final String name, final BLSKeyPair key, final String password)
+      throws IOException {
+    final Pbkdf2Param kdf = new Pbkdf2Param(32, 2, HMAC_SHA256, Bytes.random(32));
+    final CipherSpec cipher =
+        new CipherSpec(CipherFunction.AES_128_CTR, new CipherParam(Bytes.random(16)));
+    Files.writeString(
+        directory.resolve(name + ".json"),
+        KeyStoreLoader.toJson(KeyStore.encrypt(key, password, "", kdf, cipher)));
+  }
+
+  @Test
+  void sealedBundleFileProvisionsEveryKey() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
+    for (int i = 0; i < keys.size(); i++) {
+      writeKeystore(keystores, "key" + i, keys.get(i), "secret password");
+    }
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "secret password");
+    final Path bundleFile = dir.resolve("keys.bundle.json");
+
+    final KeySealer.Result sealed;
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
+      sealed =
+          new KeySealer(broker)
+              .sealToFile(new KeySealer.Sources(keystores, passwordFile, null, null), bundleFile);
+    }
+    assertThat(sealed).isEqualTo(new KeySealer.Result(3, "dev"));
+
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        EnclaveClient client =
+            EnclaveClient.create(enclave.address(), EnclaveClient.Options.DEFAULT);
+        DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
+      new KeyProvisioner(
+              broker,
+              client,
+              new KeyProvisioner.Options(
+                  Duration.ZERO, EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null))
+          .provision(KeyBundleFile.read(bundleFile));
+      assertThat(keys).allMatch(enclave::holds);
+    }
+  }
+
+  @Test
+  void sealToFileReplacesAnExistingBundle() throws IOException {
+    final Path raw = writeRawKeys(FakeEnclaveSigner.randomKeys(2));
+    final Path bundleFile = Files.writeString(dir.resolve("keys.bundle.json"), "old");
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
+      new KeySealer(broker).sealToFile(new KeySealer.Sources(null, null, null, raw), bundleFile);
+    }
+    assertThat(KeyBundleFile.read(bundleFile).keys()).hasSize(2);
+  }
+
+  @Test
+  void sealedKeysAreBoundToTheirPublicKeys() {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
+      final KeyBundle bundle = new KeySealer(broker).seal(keys);
+      assertThat(bundle.dek().provider()).isEqualTo(KeyBundle.Dek.PROVIDER_DEV);
+      assertThat(bundle.keys())
+          .extracting(key -> Bytes.wrap(key.pubKey()))
+          .containsExactly(
+              keys.get(0).getPublicKey().toBytesCompressed(),
+              keys.get(1).getPublicKey().toBytesCompressed());
+      // a fresh nonce per key
+      assertThat(bundle.keys().get(0).nonce()).isNotEqualTo(bundle.keys().get(1).nonce());
+    }
+  }
+
+  @Test
+  void readsKeystoresWithAPasswordDirectoryAndRawKeys() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final Path passwords = Files.createDirectory(dir.resolve("passwords"));
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(4);
+    for (int i = 0; i < 2; i++) {
+      writeKeystore(keystores, "key" + i, keys.get(i), "password " + i);
+      Files.writeString(passwords.resolve("key" + i + ".txt"), "password " + i);
+    }
+    final Path raw =
+        Files.writeString(
+            dir.resolve("raw.txt"),
+            keys.get(2).getSecretKey().toBytes().toHexString()
+                + "\n\n  "
+                + keys.get(3).getSecretKey().toBytes().toUnprefixedHexString()
+                + "  \n");
+    assertThat(new KeySealer.Sources(keystores, null, passwords, raw).readKeyPairs())
+        .containsExactlyElementsOf(keys);
+  }
+
+  @Test
+  void failsWhenAKeystorePasswordFileIsMissing() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final Path passwords = Files.createDirectory(dir.resolve("passwords"));
+    writeKeystore(keystores, "key", FakeEnclaveSigner.randomKeys(1).get(0), "pw");
+    assertThatThrownBy(() -> new KeySealer.Sources(keystores, null, passwords, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Cannot read password file " + passwords.resolve("key.txt"));
+  }
+
+  @Test
+  void keystoresNeedExactlyOnePasswordSource() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final Path file = Files.writeString(dir.resolve("password.txt"), "pw");
+    final Path passwords = Files.createDirectory(dir.resolve("passwords"));
+    for (final KeySealer.Sources sources :
+        List.of(
+            new KeySealer.Sources(keystores, null, null, null),
+            new KeySealer.Sources(keystores, file, passwords, null))) {
+      assertThatThrownBy(sources::readKeyPairs)
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessage("Keystores need exactly one of a password file or a passwords directory");
+    }
+  }
+
+  @Test
+  void failsOnAWrongPassword() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    writeKeystore(keystores, "key", FakeEnclaveSigner.randomKeys(1).get(0), "right");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "wrong");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore " + keystores.resolve("key.json") + " could not be decrypted");
+  }
+
+  @Test
+  void skipsJsonFilesThatAreNotKeystores() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
+    writeKeystore(keystores, "keystore-m_12381_3600_0_0_0", key, "secret password");
+    Files.writeString(
+        keystores.resolve("deposit_data-1700000000.json"), "[{\"pubkey\":\"ab\",\"amount\":1}]");
+    Files.writeString(keystores.resolve("notes.txt"), "not json");
+    // EIP-2335 strips control codes from passwords, so a trailing newline is harmless
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "secret password\n");
+    assertThat(new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .containsExactly(key);
+  }
+
+  @Test
+  void failsOnMalformedJson() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    Files.writeString(keystores.resolve("key.json"), "{\"crypto\": ");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "x");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Cannot parse " + keystores.resolve("key.json") + " as JSON");
+  }
+
+  @Test
+  void failsOnAKeySeenTwice() throws IOException {
+    final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
+    final Path raw = writeRawKeys(List.of(key, key));
+    assertThatThrownBy(() -> new KeySealer.Sources(null, null, null, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Duplicate public key " + key.getPublicKey().toBytesCompressed());
+  }
+
+  @Test
+  void failsWhenThereAreNoKeys() throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "\n\n");
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "x");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("No keys to seal");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "0x1234zz",
+        "0x01",
+        "0x111111111111111111111111111111111111111111111111111111111111",
+        "0x",
+        "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      })
+  void refusesAnInvalidRawSecretWithoutPrintingIt(final String line) throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "\n" + line + "\n");
+    assertThatThrownBy(() -> new KeySealer.Sources(null, null, null, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "Raw keys file line 2 is not a valid secret: expected 64 hex characters, not zero and"
+                + " below the curve order")
+        .hasNoCause();
+  }
+
+  @Test
+  void refusesAKeystoreHoldingTheZeroSecret() throws Exception {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    writeKeystoreWithSecret(keystores, "zero", new byte[32], "pw");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore " + keystores.resolve("zero.json") + " holds the zero secret");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {31, 32})
+  void refusesAKeystoreWithAnInvalidSecretWithoutPrintingIt(final int length) throws Exception {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final byte[] secret = new byte[length];
+    Arrays.fill(secret, (byte) 0xff);
+    writeKeystoreWithSecret(keystores, "bad", secret, "pw");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "Keystore " + keystores.resolve("bad.json") + " does not hold a valid BLS secret")
+        .hasNoCause();
+  }
+
+  private Path writeRawKeys(final List<BLSKeyPair> keys) throws IOException {
+    final StringBuilder lines = new StringBuilder();
+    keys.forEach(key -> lines.append(key.getSecretKey().toBytes().toHexString()).append('\n'));
+    return Files.writeString(dir.resolve("raw.txt"), lines);
+  }
+
+  /**
+   * Writes a keystore that decrypts to {@code secret} with a valid checksum, bypassing the checks
+   * {@code KeyStore.encrypt} makes, so that sealing sees a secret no BLS key pair could hold.
+   */
+  private static void writeKeystoreWithSecret(
+      final Path directory, final String name, final byte[] secret, final String password)
+      throws Exception {
+    final Bytes salt = Bytes.random(32);
+    final Bytes decryptionKey =
+        new Pbkdf2Param(32, 2, HMAC_SHA256, salt)
+            .generateDecryptionKey(Bytes.wrap(password.getBytes(StandardCharsets.UTF_8)));
+    final byte[] iv = Bytes.random(16).toArray();
+    final Cipher ctr = Cipher.getInstance("AES/CTR/NoPadding");
+    ctr.init(
+        Cipher.ENCRYPT_MODE,
+        new SecretKeySpec(decryptionKey.slice(0, 16).toArray(), "AES"),
+        new IvParameterSpec(iv));
+    final byte[] message = ctr.doFinal(secret);
+    final byte[] checksum =
+        MessageDigest.getInstance("SHA-256")
+            .digest(Bytes.concatenate(decryptionKey.slice(16, 16), Bytes.wrap(message)).toArray());
+    final HexFormat hex = HexFormat.of();
+    Files.writeString(
+        directory.resolve(name + ".json"),
+        "{\"crypto\":{\"kdf\":{\"function\":\"pbkdf2\",\"params\":{\"dklen\":32,\"c\":2,"
+            + "\"prf\":\"hmac-sha256\",\"salt\":\""
+            + hex.formatHex(salt.toArray())
+            + "\"},\"message\":\"\"},\"checksum\":{\"function\":\"sha256\",\"params\":{},"
+            + "\"message\":\""
+            + hex.formatHex(checksum)
+            + "\"},\"cipher\":{\"function\":\"aes-128-ctr\",\"params\":{\"iv\":\""
+            + hex.formatHex(iv)
+            + "\"},\"message\":\""
+            + hex.formatHex(message)
+            + "\"}},\"path\":\"\",\"uuid\":\"9f75a3fa-1e5a-49f9-be3d-f5a19779c6fa\","
+            + "\"version\":4}");
+  }
+}
