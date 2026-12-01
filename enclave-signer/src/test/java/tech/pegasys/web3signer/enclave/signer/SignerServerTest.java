@@ -33,16 +33,12 @@ import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -53,7 +49,6 @@ class SignerServerTest {
   private final List<AutoCloseable> resources = new ArrayList<>();
   private InProcessEnclaveSigner signer;
   private SignerContext context;
-  private final Random random = new Random(1);
 
   @AfterEach
   void tearDown() throws Exception {
@@ -156,17 +151,12 @@ class SignerServerTest {
   void publicKeyPagesAreCompleteAndOrdered() throws IOException {
     startServer();
     final int count = 20_000;
-    final byte[] keys = new byte[count * 48];
-    random.nextBytes(keys);
-    try (Arena arena = Arena.ofConfined()) {
-      final MemorySegment scalars = arena.allocate(count * 32L, 8);
-      assertThat(context.keys().addAll(keys, scalars, count)).isEqualTo(count);
-    }
+    final List<byte[]> keys = TestKeys.addRandom(context.keys(), count);
     context.initialized().set(true);
     final List<byte[]> listed = client().publicKeys();
     assertThat(listed).hasSize(count);
     for (int i = 0; i < count; i++) {
-      assertThat(listed.get(i)).isEqualTo(Arrays.copyOfRange(keys, i * 48, i * 48 + 48));
+      assertThat(listed.get(i)).isEqualTo(keys.get(i));
     }
 
     final Connection connection = connect();

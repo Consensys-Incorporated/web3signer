@@ -14,12 +14,17 @@ package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_KEYS;
+
+import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.OpenedKey;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -49,7 +54,8 @@ class KeyTableTest {
     return key;
   }
 
-  private static int add(final KeyTable table, final int from, final int count) {
+  private static int add(final KeyTable table, final int from, final int count)
+      throws KeyTable.LimitReachedException {
     return add(table, ids(from, count));
   }
 
@@ -61,15 +67,16 @@ class KeyTableTest {
     return ids;
   }
 
-  private static int add(final KeyTable table, final int[] ids) {
+  private static int add(final KeyTable table, final int[] ids)
+      throws KeyTable.LimitReachedException {
     try (Arena arena = Arena.ofConfined()) {
-      final byte[] keys = new byte[ids.length * 48];
-      final MemorySegment scalars = arena.allocate(ids.length * 32L, 8);
-      for (int i = 0; i < ids.length; i++) {
-        System.arraycopy(publicKey(ids[i]), 0, keys, i * 48, 48);
-        scalars.set(JAVA_INT, i * 32L, ids[i]);
+      final List<OpenedKey> opened = new ArrayList<>(ids.length);
+      for (final int id : ids) {
+        final MemorySegment scalar = arena.allocate(32, 8);
+        scalar.set(JAVA_INT, 0, id);
+        opened.add(new OpenedKey(publicKey(id), scalar));
       }
-      return table.addAll(keys, scalars, ids.length);
+      return table.addAll(opened);
     }
   }
 
@@ -78,7 +85,7 @@ class KeyTableTest {
   }
 
   @Test
-  void lookupHitAndMiss() {
+  void lookupHitAndMiss() throws Exception {
     final KeyTable table = new KeyTable();
     assertThat(table.lookup(publicKey(1))).isNull();
     assertThat(add(table, 0, 100)).isEqualTo(100);
@@ -92,7 +99,7 @@ class KeyTableTest {
   }
 
   @Test
-  void duplicatesAreSkipped() {
+  void duplicatesAreSkipped() throws Exception {
     final KeyTable table = new KeyTable();
     assertThat(add(table, 0, 10)).isEqualTo(10);
     assertThat(add(table, 5, 10)).isEqualTo(5);
@@ -100,7 +107,7 @@ class KeyTableTest {
   }
 
   @Test
-  void keysPastTheLimitAreRefusedAndNoneOfThemIsAdded() {
+  void keysPastTheLimitAreRefusedAndNoneOfThemIsAdded() throws Exception {
     final KeyTable table = new KeyTable();
     final int held = MAX_KEYS - 10;
     for (int from = 0; from < held; from += 4096) {
@@ -108,7 +115,8 @@ class KeyTableTest {
     }
     assertThat(table.size()).isEqualTo(held);
     // 11 new keys do not fit: not even the first ten are added
-    assertThat(add(table, held, 11)).isEqualTo(KeyTable.LIMIT_REACHED);
+    assertThatThrownBy(() -> add(table, held, 11))
+        .isInstanceOf(KeyTable.LimitReachedException.class);
     assertThat(table.size()).isEqualTo(held);
     assertThat(table.contains(publicKey(held))).isFalse();
     // keys that are already present do not count: 5 present and 10 new fit exactly
@@ -116,12 +124,82 @@ class KeyTableTest {
     assertThat(table.size()).isEqualTo(MAX_KEYS);
     // at the limit, present keys are still duplicates and a new one is refused
     assertThat(add(table, 0, 5)).isEqualTo(0);
-    assertThat(add(table, MAX_KEYS, 1)).isEqualTo(KeyTable.LIMIT_REACHED);
+    assertThatThrownBy(() -> add(table, MAX_KEYS, 1))
+        .isInstanceOf(KeyTable.LimitReachedException.class);
     assertThat(table.size()).isEqualTo(MAX_KEYS);
   }
 
   @Test
-  void pagesAcrossSeveralAddsInLoadOrder() {
+  void aKeyOfTheWrongSizeIsRefusedAndNothingOfTheBatchIsAdded() throws Exception {
+    final KeyTable table = new KeyTable();
+    try (Arena arena = Arena.ofConfined()) {
+      final MemorySegment scalar = arena.allocate(32, 8);
+      final OpenedKey good = new OpenedKey(publicKey(1), scalar);
+      assertThatThrownBy(() -> table.addAll(List.of(good, new OpenedKey(new byte[47], scalar))))
+          .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(
+              () -> table.addAll(List.of(good, new OpenedKey(publicKey(2), arena.allocate(31, 1)))))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThat(table.size()).isZero();
+    assertThat(table.contains(publicKey(1))).isFalse();
+  }
+
+  @Test
+  void aFailureWhileCopyingTakesTheBatchBack() throws Exception {
+    final KeyTable table = new KeyTable();
+    final Arena closed = Arena.ofConfined();
+    final MemorySegment gone = closed.allocate(32, 8);
+    closed.close();
+    try (Arena arena = Arena.ofConfined()) {
+      final OpenedKey first = new OpenedKey(publicKey(1), arena.allocate(32, 8));
+      // the copy of the second scalar fails after the first one was copied
+      assertThatThrownBy(() -> table.addAll(List.of(first, new OpenedKey(publicKey(2), gone))))
+          .isInstanceOf(IllegalStateException.class);
+    }
+    assertThat(table.size()).isZero();
+    assertThat(table.contains(publicKey(1))).isFalse();
+    assertThat(table.page(0, 10)).isEmpty();
+    // the table is intact
+    assertThat(add(table, 1, 2)).isEqualTo(2);
+    assertThat(scalarId(table.lookup(publicKey(2)))).isEqualTo(2);
+  }
+
+  /** The map fails on its second put, after it has stored that entry. */
+  @SuppressWarnings("serial")
+  private static final class FailingMap extends ConcurrentHashMap<ByteBuffer, MemorySegment> {
+    private int puts;
+
+    @Override
+    public MemorySegment put(final ByteBuffer key, final MemorySegment value) {
+      final MemorySegment previous = super.put(key, value);
+      if (++puts == 2) {
+        throw new IllegalStateException("failed after storing the entry");
+      }
+      return previous;
+    }
+  }
+
+  @Test
+  void aFailureWhilePublishingTakesTheBatchBackIncludingTheEntryThatThrew() throws Exception {
+    final FailingMap secrets = new FailingMap();
+    final KeyTable table = new KeyTable(secrets);
+
+    assertThatThrownBy(() -> add(table, 0, 3)).isInstanceOf(IllegalStateException.class);
+
+    assertThat(secrets).isEmpty();
+    assertThat(table.size()).isZero();
+    for (int id = 0; id < 3; id++) {
+      assertThat(table.lookup(publicKey(id))).isNull();
+    }
+    assertThat(table.page(0, 10)).isEmpty();
+    // the table is intact
+    assertThat(add(table, 0, 3)).isEqualTo(3);
+    assertThat(table.page(0, 10)).hasSize(3);
+  }
+
+  @Test
+  void pagesAcrossSeveralAddsInLoadOrder() throws Exception {
     final KeyTable table = new KeyTable();
     add(table, 0, 7);
     add(table, 7, 1);
@@ -141,6 +219,27 @@ class KeyTableTest {
     }
     assertThat(table.page(25, 3)).isEmpty();
     assertThat(table.page(0xFFFF_FFFFL, 3)).isEmpty();
+  }
+
+  @Test
+  void aPageIsCutAtTheEndAndEmptyWithoutRoom() throws Exception {
+    final KeyTable table = new KeyTable();
+    add(table, 0, 20);
+
+    assertThat(table.page(18, 100)).hasSize(2);
+    assertThat(table.page(20, 5)).isEmpty();
+    assertThat(table.page(3, 0)).isEmpty();
+    assertThat(table.page(3, -1)).isEmpty();
+  }
+
+  @Test
+  void aPageHoldsCopiesOfTheKeys() throws Exception {
+    final KeyTable table = new KeyTable();
+    add(table, 0, 1);
+
+    table.page(0, 1).get(0)[5] ^= 1;
+
+    assertThat(table.page(0, 1).get(0)).isEqualTo(publicKey(0));
   }
 
   @Test

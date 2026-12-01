@@ -33,7 +33,6 @@ import tech.pegasys.web3signer.enclave.transport.Connection;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
-import java.lang.foreign.Arena;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -309,15 +308,7 @@ class ProvisioningTest {
   void keysPastTheLimitAreRefusedAndTheSessionStaysUsable() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
     final int held = Protocol.MAX_KEYS - 1;
-    try (Arena arena = Arena.ofConfined()) {
-      assertThat(
-              signer
-                  .context()
-                  .keys()
-                  .addAll(
-                      TestEnvelopes.randomBytes(held * 48), arena.allocate(held * 32L, 8), held))
-          .isEqualTo(held);
-    }
+    TestKeys.addRandom(signer.context().keys(), held);
     final List<BLSKeyPair> keys = TestKeys.random(2);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);

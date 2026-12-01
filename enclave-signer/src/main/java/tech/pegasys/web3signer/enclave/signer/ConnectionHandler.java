@@ -30,6 +30,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
+import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.EOFException;
@@ -236,7 +237,7 @@ final class ConnectionHandler {
     final KeyLoadCounts counts;
     try {
       counts = new KeyLoader(context.blst(), scratch, context.keys(), dek).load(entries);
-    } catch (final KeyLoader.LimitReachedException e) {
+    } catch (final KeyTable.LimitReachedException e) {
       // nothing was added; the connection stays in DekHeld
       Log.warn("load keys refused: the signer would hold more than " + Protocol.MAX_KEYS);
       return Reply.refused(Protocol.KEY_LIMIT_REACHED, "the signer cannot hold that many keys");

@@ -13,7 +13,6 @@
 package tech.pegasys.web3signer.enclave.signer.keys;
 
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.DEK_SIZE;
-import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEXT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SECRET_KEY_SIZE;
 
@@ -21,11 +20,13 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.signer.BorrowedAesKey;
 import tech.pegasys.web3signer.enclave.signer.Log;
+import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.OpenedKey;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -50,13 +51,6 @@ import javax.crypto.spec.SecretKeySpec;
  * {@code wipe} clears the cipher's copy.
  */
 public final class KeyLoader {
-  /** The new keys would take the table past {@code MAX_KEYS}; nothing was added. */
-  public static final class LimitReachedException extends Exception {
-    private LimitReachedException() {
-      super("the key table would hold more than MAX_KEYS keys", null, false, false);
-    }
-  }
-
   private final Blst blst;
   private final Blst.Scratch scratch;
   private final KeyTable keys;
@@ -86,46 +80,49 @@ public final class KeyLoader {
    * not claim its key, so it cannot keep a valid entry for the same key out.
    *
    * @return how many keys were added, were duplicates, and were rejected
-   * @throws LimitReachedException if the table would hold more than {@code MAX_KEYS} keys
+   * @throws KeyTable.LimitReachedException if the table would hold more than {@code MAX_KEYS} keys
    */
-  public KeyLoadCounts load(final List<SealedKey> entries) throws LimitReachedException {
-    final Set<ByteBuffer> seen = new HashSet<>();
-    final byte[] accepted = new byte[entries.size() * PUBLIC_KEY_SIZE];
-    int acceptedCount = 0;
-    int duplicates = 0;
-    int rejected = 0;
+  public KeyLoadCounts load(final List<SealedKey> entries) throws KeyTable.LimitReachedException {
     try (Arena staging = Arena.ofConfined()) {
       final MemorySegment scalars = staging.allocate((long) entries.size() * Blst.SCALAR_SIZE, 8);
       try {
-        for (final SealedKey entry : entries) {
-          final byte[] publicKey = entry.pubKey();
-          final ByteBuffer publicKeyBuffer = ByteBuffer.wrap(publicKey);
-          if (keys.contains(publicKey) || seen.contains(publicKeyBuffer)) {
-            duplicates++;
-            continue;
-          }
-          final MemorySegment scalar =
-              scalars.asSlice((long) acceptedCount * Blst.SCALAR_SIZE, Blst.SCALAR_SIZE);
-          if (open(entry, scalar)) {
-            seen.add(publicKeyBuffer);
-            System.arraycopy(
-                publicKey, 0, accepted, acceptedCount * PUBLIC_KEY_SIZE, PUBLIC_KEY_SIZE);
-            acceptedCount++;
-          } else {
-            rejected++;
-          }
-        }
-        final int added = keys.addAll(accepted, scalars, acceptedCount);
-        if (added == KeyTable.LIMIT_REACHED) {
-          throw new LimitReachedException();
-        }
+        final Opened opened = openAll(entries, scalars);
+        final int added = keys.addAll(opened.keys());
         // another connection may have added some of these keys meanwhile
-        return new KeyLoadCounts(added, duplicates + (acceptedCount - added), rejected);
+        return new KeyLoadCounts(
+            added, opened.duplicates() + (opened.keys().size() - added), opened.rejected());
       } finally {
         scalars.fill((byte) 0);
         wipe();
       }
     }
+  }
+
+  /** What opening the entries gave: the keys, in views of the staging segment, and the counts. */
+  private record Opened(List<OpenedKey> keys, int duplicates, int rejected) {}
+
+  /**
+   * Opens every entry that is not a duplicate, each scalar into its own slot of {@code scalars}.
+   */
+  private Opened openAll(final List<SealedKey> entries, final MemorySegment scalars) {
+    final Set<ByteBuffer> seen = new HashSet<>();
+    final List<OpenedKey> opened = new ArrayList<>();
+    int duplicates = 0;
+    int rejected = 0;
+    for (final SealedKey entry : entries) {
+      final ByteBuffer publicKey = ByteBuffer.wrap(entry.pubKey());
+      final MemorySegment scalar =
+          scalars.asSlice((long) opened.size() * Blst.SCALAR_SIZE, Blst.SCALAR_SIZE);
+      if (keys.contains(entry.pubKey()) || seen.contains(publicKey)) {
+        duplicates++;
+      } else if (open(entry, scalar)) {
+        seen.add(publicKey);
+        opened.add(new OpenedKey(entry.pubKey(), scalar));
+      } else {
+        rejected++;
+      }
+    }
+    return new Opened(opened, duplicates, rejected);
   }
 
   /**
