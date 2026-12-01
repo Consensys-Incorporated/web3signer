@@ -414,7 +414,7 @@ class CmsEnvelopedDataTest {
                       0,
                       0
                     }),
-        "length");
+        "element runs past its parent");
   }
 
   @Test

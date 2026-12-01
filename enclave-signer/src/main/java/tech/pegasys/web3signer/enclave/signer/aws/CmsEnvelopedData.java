@@ -52,44 +52,36 @@ import java.util.HexFormat;
  * no element running past its parent. Only finding the end of an indefinite-length element
  * recurses, and it stops at a nesting of {@value #MAX_DEPTH} (the RSA-OAEP parameters reach 10 when
  * every element has an indefinite length).
+ *
+ * @param encryptedKey the content key, encrypted with the recipient's RSA key
+ * @param iv the IV of the content
+ * @param encryptedContent the content, encrypted with the content key
  */
-final class CmsEnvelopedData {
+@SuppressWarnings("ArrayRecordComponent")
+record CmsEnvelopedData(byte[] encryptedKey, byte[] iv, byte[] encryptedContent) {
   private static final int MAX_DEPTH = 12;
+  private static final int AES_IV_SIZE = 16;
+
+  // identifier octets
   private static final int SEQUENCE = 0x30;
   private static final int SET = 0x31;
   private static final int OCTET_STRING = 0x04;
   private static final int OID = 0x06;
   private static final int CONTEXT_0_CONSTRUCTED = 0xa0;
   private static final int CONTEXT_0_PRIMITIVE = 0x80;
-  private static final int AES_IV_SIZE = 16;
+  private static final int CONSTRUCTED = 0x20;
+  private static final int TAG_NUMBER_MASK = 0x1f;
+  private static final int HIGH_TAG_NUMBER = 0x1f; // the tag number follows in more octets
+
+  // length octets
+  private static final int INDEFINITE_LENGTH = 0x80;
+  private static final int LONG_FORM = 0x80; // the low bits count the octets of the length
+  private static final int LONG_FORM_COUNT_MASK = 0x7f;
+  private static final int MAX_LENGTH_OCTETS = 4;
 
   private static final byte[] OID_ENVELOPED_DATA = hex("2a864886f70d010703");
   private static final byte[] OID_RSAES_OAEP = hex("2a864886f70d010107");
   private static final byte[] OID_AES256_CBC = hex("60864801650304012a");
-
-  private final byte[] encryptedKey;
-  private final byte[] iv;
-  private final byte[] encryptedContent;
-
-  private CmsEnvelopedData(
-      final byte[] encryptedKey, final byte[] iv, final byte[] encryptedContent) {
-    this.encryptedKey = encryptedKey;
-    this.iv = iv;
-    this.encryptedContent = encryptedContent;
-  }
-
-  /** The content key, encrypted with the recipient's RSA key. */
-  byte[] encryptedKey() {
-    return encryptedKey;
-  }
-
-  byte[] iv() {
-    return iv;
-  }
-
-  byte[] encryptedContent() {
-    return encryptedContent;
-  }
 
   /** The envelope cannot be read, or is not one that the enclave can decrypt. */
   static final class FormatException extends Exception {
@@ -110,6 +102,10 @@ final class CmsEnvelopedData {
 
     int length() {
       return end - start;
+    }
+
+    byte[] content() {
+      return Arrays.copyOfRange(bytes, start, end);
     }
 
     boolean contentEquals(final byte[] expected) {
@@ -146,81 +142,102 @@ final class CmsEnvelopedData {
       require(element.tag() == tag, "unexpected tag");
       return element;
     }
+
+    /** A cursor over the inside of the next element, which must have {@code tag}. */
+    Cursor enter(final int tag) throws FormatException {
+      return next(tag).children();
+    }
+
+    /** Takes the next element as an object identifier that must be {@code oid}. */
+    void expectOid(final byte[] oid, final String message) throws FormatException {
+      require(next(OID).contentEquals(oid), message);
+    }
+
+    /** Moves past the next element if it has {@code tag}. */
+    void skipOptional(final int tag) throws FormatException {
+      if (!atEnd()) {
+        final Element element = elementAt(bytes, position, limit, 0);
+        if (element.tag() == tag) {
+          position = element.after();
+        }
+      }
+    }
   }
 
   static CmsEnvelopedData parse(final byte[] bytes) throws FormatException {
-    final Cursor contentInfo = new Cursor(bytes, 0, bytes.length).next(SEQUENCE).children();
-    require(contentInfo.next(OID).contentEquals(OID_ENVELOPED_DATA), "not an EnvelopedData");
-    final Cursor envelopedData =
-        contentInfo.next(CONTEXT_0_CONSTRUCTED).children().next(SEQUENCE).children();
+    final Cursor contentInfo = new Cursor(bytes, 0, bytes.length).enter(SEQUENCE);
+    contentInfo.expectOid(OID_ENVELOPED_DATA, "not an EnvelopedData");
+    final Cursor envelopedData = contentInfo.enter(CONTEXT_0_CONSTRUCTED).enter(SEQUENCE);
     envelopedData.next(); // version
-    Element recipientInfos = envelopedData.next();
-    if (recipientInfos.tag() == CONTEXT_0_CONSTRUCTED) { // originatorInfo
-      recipientInfos = envelopedData.next();
-    }
-    require(recipientInfos.tag() == SET, "unexpected tag");
+    envelopedData.skipOptional(CONTEXT_0_CONSTRUCTED); // originatorInfo
+    final byte[] encryptedKey = encryptedKey(envelopedData.enter(SET));
 
-    final Cursor recipient = recipientInfos.children().next(SEQUENCE).children();
+    final Cursor encryptedContentInfo = envelopedData.enter(SEQUENCE);
+    encryptedContentInfo.next(); // contentType
+    final byte[] iv = iv(encryptedContentInfo.enter(SEQUENCE));
+    final byte[] encryptedContent = encryptedContent(encryptedContentInfo.next());
+    return new CmsEnvelopedData(encryptedKey, iv, encryptedContent);
+  }
+
+  /** The encrypted key of the first RecipientInfo, which must be of the RSA-OAEP key transport. */
+  private static byte[] encryptedKey(final Cursor recipientInfos) throws FormatException {
+    final Cursor recipient = recipientInfos.enter(SEQUENCE);
     recipient.next(); // version
     recipient.next(); // rid
-    final Cursor keyAlgorithm = recipient.next(SEQUENCE).children();
-    require(keyAlgorithm.next(OID).contentEquals(OID_RSAES_OAEP), "key encryption is not RSA-OAEP");
-    final Element encryptedKey = recipient.next(OCTET_STRING);
+    recipient.enter(SEQUENCE).expectOid(OID_RSAES_OAEP, "key encryption is not RSA-OAEP");
+    return recipient.next(OCTET_STRING).content();
+  }
 
-    final Cursor encryptedContentInfo = envelopedData.next(SEQUENCE).children();
-    encryptedContentInfo.next(); // contentType
-    final Cursor contentAlgorithm = encryptedContentInfo.next(SEQUENCE).children();
-    require(
-        contentAlgorithm.next(OID).contentEquals(OID_AES256_CBC),
-        "content cipher is not AES-256-CBC");
-    final Element iv = contentAlgorithm.next(OCTET_STRING);
+  /** The IV of the content encryption algorithm, which must be AES-256-CBC. */
+  private static byte[] iv(final Cursor algorithm) throws FormatException {
+    algorithm.expectOid(OID_AES256_CBC, "content cipher is not AES-256-CBC");
+    final Element iv = algorithm.next(OCTET_STRING);
     require(iv.length() == AES_IV_SIZE, "iv must be 16 bytes");
+    return iv.content();
+  }
 
-    final Element content = encryptedContentInfo.next();
-    final ByteArrayOutputStream ciphertext = new ByteArrayOutputStream();
+  /** The content, as one primitive element or, in BER, as chunks that are joined. */
+  private static byte[] encryptedContent(final Element content) throws FormatException {
     if (content.tag() == CONTEXT_0_PRIMITIVE) {
-      ciphertext.write(bytes, content.start(), content.length());
-    } else if (content.tag() == CONTEXT_0_CONSTRUCTED) {
-      final Cursor chunks = content.children();
-      while (!chunks.atEnd()) {
-        final Element chunk = chunks.next(OCTET_STRING);
-        ciphertext.write(bytes, chunk.start(), chunk.length());
-      }
-    } else {
-      throw new FormatException("unexpected tag");
+      return content.content();
     }
-    return new CmsEnvelopedData(
-        Arrays.copyOfRange(bytes, encryptedKey.start(), encryptedKey.end()),
-        Arrays.copyOfRange(bytes, iv.start(), iv.end()),
-        ciphertext.toByteArray());
+    require(content.tag() == CONTEXT_0_CONSTRUCTED, "unexpected tag");
+    final ByteArrayOutputStream joined = new ByteArrayOutputStream();
+    final Cursor chunks = content.children();
+    while (!chunks.atEnd()) {
+      joined.writeBytes(chunks.next(OCTET_STRING).content());
+    }
+    return joined.toByteArray();
   }
 
   /** The element at {@code at}, whose bytes must lie inside {@code bytes[at, limit)}. */
   private static Element elementAt(
       final byte[] bytes, final int at, final int limit, final int depth) throws FormatException {
-    require(at >= 0 && limit <= bytes.length && at + 2 <= limit, "truncated");
+    require(at + 2 <= limit, "truncated");
     final int tag = bytes[at] & 0xff;
-    require((tag & 0x1f) != 0x1f, "tag number above 30");
+    require((tag & TAG_NUMBER_MASK) != HIGH_TAG_NUMBER, "tag number above 30");
     final int first = bytes[at + 1] & 0xff;
-    int start = at + 2;
-    if (first == 0x80) {
-      require((tag & 0x20) != 0, "indefinite length on a primitive");
+    if (first == INDEFINITE_LENGTH) {
+      require((tag & CONSTRUCTED) != 0, "indefinite length on a primitive");
+      final int start = at + 2;
       final int end = endOfContents(bytes, start, limit, depth + 1);
       return new Element(bytes, tag, start, end, end + 2);
     }
-    int length = first;
-    if (first > 0x80) {
-      final int count = first & 0x7f;
-      require(count <= 4 && start + count <= limit, "length");
-      long value = 0;
-      for (int i = 0; i < count; i++) {
-        value = (value << 8) | (bytes[start++] & 0xff);
-      }
-      require(value <= Integer.MAX_VALUE, "length");
-      length = (int) value;
-    }
+    final int lengthOctets = first < LONG_FORM ? 0 : first & LONG_FORM_COUNT_MASK;
+    require(lengthOctets <= MAX_LENGTH_OCTETS && at + 2 + lengthOctets <= limit, "length");
+    final long length = lengthOctets == 0 ? first : readLength(bytes, at + 2, lengthOctets);
+    final int start = at + 2 + lengthOctets;
     require(length <= limit - start, "element runs past its parent");
-    return new Element(bytes, tag, start, start + length, start + length);
+    return new Element(bytes, tag, start, start + (int) length, start + (int) length);
+  }
+
+  /** The big-endian number in {@code count} octets from {@code from}. */
+  private static long readLength(final byte[] bytes, final int from, final int count) {
+    long length = 0;
+    for (int i = 0; i < count; i++) {
+      length = (length << 8) | (bytes[from + i] & 0xff);
+    }
+    return length;
   }
 
   /**
