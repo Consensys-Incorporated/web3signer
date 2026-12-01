@@ -42,13 +42,13 @@ jobs:
 
       - name: Setup Java and Gradle
         id: setup-java-gradle
-        uses: Consensys-Incorporated/github-actions/java-setup-gradle@89c262a30cae735be99dc776f9556b796fb456ca  # main
+        uses: Consensys-Incorporated/github-actions/java-setup-gradle@d7118b7e3733bac9a7f92f05f02f18c73892d5ad # 2.2.0
         with:
           VERSION: '25'
 
       - name: Determine Web3Signer version
         id: project-version
-        uses: Consensys-Incorporated/github-actions/java-get-project-version@89c262a30cae735be99dc776f9556b796fb456ca  # main
+        uses: Consensys-Incorporated/github-actions/java-get-project-version@d7118b7e3733bac9a7f92f05f02f18c73892d5ad # 2.2.0
 
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -87,6 +87,12 @@ jobs:
           AWS_ENDPOINT_OVERRIDE: http://localhost:4566
         with:
           disable-test: 'false'
+
+      - name: Report slowest tests
+        if: ${{ !cancelled() }}
+        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@d7118b7e3733bac9a7f92f05f02f18c73892d5ad # 2.2.0
+        with:
+          artifact_pattern: test-results
 
       - name: Create zip and tar distributions
         run: ./gradlew distTar distZip
@@ -132,13 +138,11 @@ jobs:
           name: distribution
           path: build/distributions/
 
-      - name: Docker Metadata
-        id: docker-metadata
+      - name: Docker Variant
+        id: docker-variant
         env:
           VARIANT: ${{ matrix.variant }}
-          PUBLISH_VERSION: ${{ needs.build.outputs.publish-version }}
         run: |
-          # Resolve variant-specific settings
           if [ "$VARIANT" = "distroless" ]; then
             DOCKERFILE="docker/Dockerfile.distroless"
             SUFFIX="-distroless"
@@ -148,22 +152,17 @@ jobs:
           fi
           echo "dockerfile=$DOCKERFILE" >> $GITHUB_OUTPUT
           echo "tag-suffix=$SUFFIX" >> $GITHUB_OUTPUT
-          echo "image-name=consensys/web3signer" >> $GITHUB_OUTPUT
           echo "test-tag=consensys/web3signer:test${SUFFIX}" >> $GITHUB_OUTPUT
 
-          # Push only on push to master or annotated tags. The workflow `on:`
-          # filter already blocks side-branch pushes, but making the gate
-          # explicit here is belt-and-braces against future trigger changes.
-          if [ "${{ github.event_name }}" = "push" ] \
-             && { [ "${{ github.ref }}" = "refs/heads/master" ] || [[ "${{ github.ref }}" == refs/tags/* ]]; }; then
-            echo "push=true" >> $GITHUB_OUTPUT
-          else
-            echo "push=false" >> $GITHUB_OUTPUT
-          fi
-
-          # Set Build Args
-          echo "build-date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $GITHUB_OUTPUT
-          echo "vcs-ref=${{ github.sha }}" >> $GITHUB_OUTPUT
+      # Push only on push to master or tags, never for pull requests.
+      # TODO repin to the github-actions release that adds tag-suffix (Consensys-Incorporated/github-actions#40)
+      - name: Docker Metadata
+        id: docker-metadata
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@37a1cde6cec75e7e36d449b610176949f277d97d # PR #40, repin to the release
+        with:
+          publish-version: ${{ needs.build.outputs.publish-version }}
+          docker-repo: consensys/web3signer
+          tag-suffix: ${{ steps.docker-variant.outputs.tag-suffix }}
 
       # v7.4.0
       - name: Build and export to docker (smoke-test image)
@@ -171,7 +170,7 @@ jobs:
         env:
           DOCKER_BUILD_SUMMARY: false
         with:
-          file: ${{ steps.docker-metadata.outputs.dockerfile }}
+          file: ${{ steps.docker-variant.outputs.dockerfile }}
           context: .
           platforms: linux/${{ matrix.platform.arch }}
           build-args: |
@@ -183,7 +182,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.platform.arch }}
           load: true
           pull: true
-          tags: ${{ steps.docker-metadata.outputs.test-tag }}
+          tags: ${{ steps.docker-variant.outputs.test-tag }}
 
       - name: Get absolute path of reports directory
         id: get-reports-dir
@@ -191,11 +190,11 @@ jobs:
 
       - name: Run Docker tests (default variant)
         if: matrix.variant == 'default'
-        run: ./docker/test.sh '${{ steps.docker-metadata.outputs.test-tag }}' '${{ steps.get-reports-dir.outputs.path }}'
+        run: ./docker/test.sh '${{ steps.docker-variant.outputs.test-tag }}' '${{ steps.get-reports-dir.outputs.path }}'
 
       - name: Run Docker smoke test (distroless variant)
         if: matrix.variant == 'distroless'
-        run: ./docker/test-distroless.sh '${{ steps.docker-metadata.outputs.test-tag }}' '${{ steps.get-reports-dir.outputs.path }}'
+        run: ./docker/test-distroless.sh '${{ steps.docker-variant.outputs.test-tag }}' '${{ steps.get-reports-dir.outputs.path }}'
 
       - name: Test Summary
         if: always()
@@ -238,7 +237,7 @@ jobs:
         if: steps.docker-metadata.outputs.push == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
-          file: ${{ steps.docker-metadata.outputs.dockerfile }}
+          file: ${{ steps.docker-variant.outputs.dockerfile }}
           context: .
           platforms: linux/${{ matrix.platform.arch }}
           build-args: |
@@ -249,7 +248,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.platform.arch }}
           provenance: mode=max
           sbom: true
-          outputs: type=image,name=${{ steps.docker-metadata.outputs.image-name }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=consensys/web3signer,push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         if: steps.docker-metadata.outputs.push == 'true'
@@ -281,30 +280,22 @@ jobs:
         variant: [default, distroless]
     runs-on: ubuntu-24.04
     steps:
+      # Tags the version, plus `latest` for final x.y.z releases only: not master builds (develop) or
+      # release candidates, matching the pre-release rule of the release job.
+      # TODO repin to the github-actions release that adds tag-suffix (Consensys-Incorporated/github-actions#40)
       - name: Docker Metadata
         id: docker-metadata
-        env:
-          VARIANT: ${{ matrix.variant }}
-          PUBLISH_VERSION: ${{ needs.build.outputs.publish-version }}
-        run: |
-          if [ "$VARIANT" = "distroless" ]; then
-            SUFFIX="-distroless"
-          else
-            SUFFIX=""
-          fi
-          IMAGE_NAME="consensys/web3signer"
-          echo "image-name=$IMAGE_NAME" >> $GITHUB_OUTPUT
-          echo "tag-suffix=$SUFFIX" >> $GITHUB_OUTPUT
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@37a1cde6cec75e7e36d449b610176949f277d97d # PR #40, repin to the release
+        with:
+          publish-version: ${{ needs.build.outputs.publish-version }}
+          docker-repo: consensys/web3signer
+          tag-suffix: ${{ matrix.variant == 'distroless' && '-distroless' || '' }}
 
-          PRIMARY_TAG="${IMAGE_NAME}:${PUBLISH_VERSION}${SUFFIX}"
-          TAGS="$PRIMARY_TAG"
-          # `latest` follows final releases only: not master builds (develop) or release candidates,
-          # matching the pre-release rule of the release job
-          if [ "$PUBLISH_VERSION" != "develop" ] && [[ "$PUBLISH_VERSION" != *-RC* ]]; then
-            TAGS="$TAGS,${IMAGE_NAME}:latest${SUFFIX}"
-          fi
-          echo "primary-tag=$PRIMARY_TAG" >> $GITHUB_OUTPUT
-          echo "tags=$TAGS" >> $GITHUB_OUTPUT
+      - name: Primary tag
+        id: primary-tag
+        env:
+          TAGS: ${{ steps.docker-metadata.outputs.tags }}
+        run: echo "tag=${TAGS%%,*}" >> $GITHUB_OUTPUT
 
       - name: Download per-arch digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -329,7 +320,7 @@ jobs:
       - name: Create manifest list
         working-directory: ${{ runner.temp }}/digests
         env:
-          IMAGE_NAME: ${{ steps.docker-metadata.outputs.image-name }}
+          IMAGE_NAME: consensys/web3signer
           TAGS: ${{ steps.docker-metadata.outputs.tags }}
         run: |
           TAG_ARGS=""
@@ -341,13 +332,13 @@ jobs:
 
       - name: Inspect manifest
         env:
-          PRIMARY_TAG: ${{ steps.docker-metadata.outputs.primary-tag }}
+          PRIMARY_TAG: ${{ steps.primary-tag.outputs.tag }}
         run: docker buildx imagetools inspect "$PRIMARY_TAG"
 
       - name: Capture manifest-list digest
         id: manifest
         env:
-          PRIMARY_TAG: ${{ steps.docker-metadata.outputs.primary-tag }}
+          PRIMARY_TAG: ${{ steps.primary-tag.outputs.tag }}
         run: |
           DIGEST=$(docker buildx imagetools inspect "$PRIMARY_TAG" --format '{{json .Manifest.Digest}}' | jq -r .)
           echo "digest=$DIGEST" >> $GITHUB_OUTPUT
@@ -362,7 +353,7 @@ jobs:
 
       - name: Sign manifest with keyless cosign (Sigstore OIDC)
         env:
-          IMAGE_NAME: ${{ steps.docker-metadata.outputs.image-name }}
+          IMAGE_NAME: consensys/web3signer
           DIGEST: ${{ steps.manifest.outputs.digest }}
         run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
 
