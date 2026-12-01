@@ -109,68 +109,71 @@ public final class NsmEvidenceProvider implements EvidenceProvider {
   @Override
   public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) throws EvidenceException {
     final byte[] request =
-        NsmCbor.attestationRequest(null, nonce.length == 0 ? null : nonce, releaseKeySpki);
+        NsmCbor.encodeAttestationRequest(null, nonce.length == 0 ? null : nonce, releaseKeySpki);
     if (request.length > MAX_REQUEST_SIZE) {
       throw new EvidenceException("NSM request too large");
     }
     try {
-      return NsmCbor.attestationDocument(exchange(request));
+      return NsmCbor.decodeAttestationResponse(callNsm(request));
     } catch (final NsmCbor.NsmException e) {
       throw new EvidenceException(e.getMessage());
     }
   }
 
-  /** Sends {@code request} to the device and returns its response, undecoded. */
-  private byte[] exchange(final byte[] request) throws EvidenceException {
+  /** Sends {@code request} to the NSM and returns its answer, undecoded. */
+  private byte[] callNsm(final byte[] request) throws EvidenceException {
     try (Arena arena = Arena.ofConfined()) {
       final MemorySegment capture = arena.allocate(CAPTURE);
       final int fd = open(capture, arena);
-      if (fd < 0) {
-        throw new EvidenceException("open " + device + " failed, errno " + errno(capture));
-      }
       try {
-        final MemorySegment requestBuffer = arena.allocate(request.length, 8);
-        MemorySegment.copy(request, 0, requestBuffer, JAVA_BYTE, 0, request.length);
-        final MemorySegment responseBuffer = arena.allocate(RESPONSE_SIZE, 8);
+        final MemorySegment response = arena.allocate(RESPONSE_SIZE, 8);
         final MemorySegment message = arena.allocate(NSM_MESSAGE);
-        message.set(ADDRESS, REQUEST_BASE, requestBuffer);
+        message.set(ADDRESS, REQUEST_BASE, arena.allocateFrom(JAVA_BYTE, request));
         message.set(JAVA_LONG, REQUEST_LENGTH, request.length);
-        message.set(ADDRESS, RESPONSE_BASE, responseBuffer);
+        message.set(ADDRESS, RESPONSE_BASE, response);
         message.set(JAVA_LONG, RESPONSE_LENGTH, RESPONSE_SIZE);
-        if (ioctl(capture, fd, message) != 0) {
-          throw new EvidenceException("NSM ioctl failed, errno " + errno(capture));
-        }
+        ioctl(capture, fd, message);
         final long length = message.get(JAVA_LONG, RESPONSE_LENGTH);
         if (length <= 0 || length > RESPONSE_SIZE) {
           throw new EvidenceException("NSM response length " + length);
         }
-        return responseBuffer.asSlice(0, length).toArray(JAVA_BYTE);
+        return response.asSlice(0, length).toArray(JAVA_BYTE);
       } finally {
         close(capture, fd);
       }
     }
   }
 
-  // invokeExact throws Throwable: each native call is wrapped here, once
+  // invokeExact throws Throwable: each native call is wrapped here, once, with the check of its
+  // result
 
   private int open(final MemorySegment capture, final Arena arena) throws EvidenceException {
+    final int fd;
     try {
-      return (int) openHandle.invokeExact(capture, arena.allocateFrom(device), O_RDWR_CLOEXEC);
+      fd = (int) openHandle.invokeExact(capture, arena.allocateFrom(device), O_RDWR_CLOEXEC);
     } catch (final Throwable t) {
       throw nativeFailure(t);
     }
+    if (fd < 0) {
+      throw new EvidenceException("open " + device + " failed, errno " + errno(capture));
+    }
+    return fd;
   }
 
-  private int ioctl(final MemorySegment capture, final int fd, final MemorySegment message)
+  private void ioctl(final MemorySegment capture, final int fd, final MemorySegment message)
       throws EvidenceException {
+    final int result;
     try {
-      return (int) ioctlHandle.invokeExact(capture, fd, NSM_IOCTL_REQUEST, message);
+      result = (int) ioctlHandle.invokeExact(capture, fd, NSM_IOCTL_REQUEST, message);
     } catch (final Throwable t) {
       throw nativeFailure(t);
     }
+    if (result != 0) {
+      throw new EvidenceException("NSM ioctl failed, errno " + errno(capture));
+    }
   }
 
-  /** A failure to close is logged: it must not hide the outcome of the exchange. */
+  /** A failure to close is logged: it must not hide the outcome of the call to the NSM. */
   private void close(final MemorySegment capture, final int fd) {
     try {
       if ((int) closeHandle.invokeExact(capture, fd) != 0) {

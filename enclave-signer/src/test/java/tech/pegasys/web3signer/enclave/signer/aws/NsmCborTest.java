@@ -28,7 +28,7 @@ class NsmCborTest {
   void encodesTheAwsTestRequest() {
     assertThat(
             HEX.formatHex(
-                NsmCbor.attestationRequest(HEX.parseHex("0909"), null, HEX.parseHex("07"))))
+                NsmCbor.encodeAttestationRequest(HEX.parseHex("0909"), null, HEX.parseHex("07"))))
         .isEqualTo(
             "a16b4174746573746174696f6ea369757365725f64617461420909656e6f6e6365f66a7075626c69635f6b65794107");
   }
@@ -46,7 +46,7 @@ class NsmCborTest {
   })
   void aByteStringHasTheShortestHeadForItsLength(final int length, final String head) {
     // the nonce is the one value of the request that the host chooses
-    final byte[] request = NsmCbor.attestationRequest(null, new byte[length], new byte[1]);
+    final byte[] request = NsmCbor.encodeAttestationRequest(null, new byte[length], new byte[1]);
 
     assertThat(HEX.formatHex(request))
         .contains("656e6f6e6365" + head + "00".repeat(length) + "6a7075626c69635f6b6579");
@@ -69,7 +69,7 @@ class NsmCborTest {
     final byte[] document = new byte[length];
     java.util.Arrays.fill(document, (byte) 7);
 
-    assertThat(NsmCbor.attestationDocument(response)).isEqualTo(document);
+    assertThat(NsmCbor.decodeAttestationResponse(response)).isEqualTo(document);
   }
 
   @Test
@@ -78,7 +78,7 @@ class NsmCborTest {
     final byte[] response =
         HEX.parseHex("a16b4174746573746174696f6ea168646f63756d656e74" + "5818" + "07".repeat(23));
 
-    assertThatThrownBy(() -> NsmCbor.attestationDocument(response))
+    assertThatThrownBy(() -> NsmCbor.decodeAttestationResponse(response))
         .isInstanceOf(NsmCbor.NsmException.class)
         .hasMessage("truncated NSM response");
   }
@@ -87,14 +87,14 @@ class NsmCborTest {
   void encodesTheRequestThisSignerSends() {
     assertThat(
             HEX.formatHex(
-                NsmCbor.attestationRequest(null, HEX.parseHex("0102"), HEX.parseHex("07"))))
+                NsmCbor.encodeAttestationRequest(null, HEX.parseHex("0102"), HEX.parseHex("07"))))
         .isEqualTo(
             "a16b4174746573746174696f6ea369757365725f64617461f6656e6f6e63654201026a7075626c69635f6b65794107");
   }
 
   @Test
   void encodesLongByteStrings() {
-    final byte[] request = NsmCbor.attestationRequest(null, new byte[32], new byte[294]);
+    final byte[] request = NsmCbor.encodeAttestationRequest(null, new byte[32], new byte[294]);
     // a 294-byte SPKI takes the two-byte length form: 0x59 0x01 0x26
     assertThat(HEX.formatHex(request)).contains("5820" + "00".repeat(32)).contains("590126");
   }
@@ -102,17 +102,17 @@ class NsmCborTest {
   @Test
   void decodesTheDocument() throws Exception {
     assertThat(
-            NsmCbor.attestationDocument(
+            NsmCbor.decodeAttestationResponse(
                 HEX.parseHex("a16b4174746573746174696f6ea168646f63756d656e7442d284")))
         .isEqualTo(HEX.parseHex("d284"));
     final byte[] large = new byte[4790];
     final byte[] response =
         HEX.parseHex(
             "a16b4174746573746174696f6ea168646f63756d656e74" + "5912b6" + "00".repeat(4790));
-    assertThat(NsmCbor.attestationDocument(response)).isEqualTo(large);
+    assertThat(NsmCbor.decodeAttestationResponse(response)).isEqualTo(large);
     // the four-byte length form: 0x5a 0x00000002
     assertThat(
-            NsmCbor.attestationDocument(
+            NsmCbor.decodeAttestationResponse(
                 HEX.parseHex("a16b4174746573746174696f6ea168646f63756d656e745a00000002d284")))
         .isEqualTo(HEX.parseHex("d284"));
   }
@@ -121,7 +121,7 @@ class NsmCborTest {
   void reportsTheErrorName() {
     assertThatThrownBy(
             () ->
-                NsmCbor.attestationDocument(
+                NsmCbor.decodeAttestationResponse(
                     HEX.parseHex("a1654572726f726c496e76616c6964496e646578")))
         .isInstanceOf(NsmCbor.NsmException.class)
         .hasMessage("NSM error InvalidIndex");
@@ -150,7 +150,7 @@ class NsmCborTest {
     "a16b4174746573746174696f6ea268646f63756d656e7442d2846a7075626c69635f6b6579f6, unexpected NSM response"
   })
   void refusesMalformedResponses(final String hex, final String message) {
-    assertThatThrownBy(() -> NsmCbor.attestationDocument(HEX.parseHex(hex)))
+    assertThatThrownBy(() -> NsmCbor.decodeAttestationResponse(HEX.parseHex(hex)))
         .isExactlyInstanceOf(NsmCbor.NsmException.class)
         .hasMessage(message);
   }

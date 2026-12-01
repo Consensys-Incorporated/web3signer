@@ -53,37 +53,39 @@ final class NsmCbor {
    * {@code {"Attestation": {"user_data": u, "nonce": n, "public_key": k}}}, keys in that order; a
    * null argument is encoded as CBOR null.
    */
-  static byte[] attestationRequest(
+  static byte[] encodeAttestationRequest(
       final byte[] userData, final byte[] nonce, final byte[] publicKey) {
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.write(MAJOR_MAP | 1);
-    text(out, "Attestation");
+    writeText(out, "Attestation");
     out.write(MAJOR_MAP | 3);
-    text(out, "user_data");
-    bytesOrNull(out, userData);
-    text(out, "nonce");
-    bytesOrNull(out, nonce);
-    text(out, "public_key");
-    bytesOrNull(out, publicKey);
+    writeText(out, "user_data");
+    writeBytesOrNull(out, userData);
+    writeText(out, "nonce");
+    writeBytesOrNull(out, nonce);
+    writeText(out, "public_key");
+    writeBytesOrNull(out, publicKey);
     return out.toByteArray();
   }
 
-  private static void text(final ByteArrayOutputStream out, final String value) {
+  private static void writeText(final ByteArrayOutputStream out, final String value) {
     final byte[] bytes = value.getBytes(StandardCharsets.US_ASCII);
-    header(out, MAJOR_TEXT, bytes.length);
+    writeHead(out, MAJOR_TEXT, bytes.length);
     out.writeBytes(bytes);
   }
 
-  private static void bytesOrNull(final ByteArrayOutputStream out, final byte[] value) {
+  private static void writeBytesOrNull(final ByteArrayOutputStream out, final byte[] value) {
     if (value == null) {
       out.write(NULL);
       return;
     }
-    header(out, MAJOR_BYTES, value.length);
+    writeHead(out, MAJOR_BYTES, value.length);
     out.writeBytes(value);
   }
 
-  private static void header(final ByteArrayOutputStream out, final int major, final int length) {
+  /** Writes the head of an item: its major type and its length, in the shortest form. */
+  private static void writeHead(
+      final ByteArrayOutputStream out, final int major, final int length) {
     if (length < ONE_BYTE) {
       out.write(major | length);
     } else if (length <= MAX_ONE_BYTE) {
@@ -106,10 +108,10 @@ final class NsmCbor {
    * Returns the document of {@code {"Attestation": {"document": <bytes>}}}. Throws with the error
    * name for {@code {"Error": <text>}}.
    */
-  static byte[] attestationDocument(final byte[] response) throws NsmException {
+  static byte[] decodeAttestationResponse(final byte[] response) throws NsmException {
     final Reader reader = new Reader(response);
     try {
-      reader.map(1);
+      reader.verifyMap(1);
       final String kind = reader.text();
       if (kind.equals("Error")) {
         throw new NsmException("NSM error " + reader.text());
@@ -117,17 +119,20 @@ final class NsmCbor {
       if (!kind.equals("Attestation")) {
         throw new NsmException(UNEXPECTED);
       }
-      reader.map(1);
-      reader.key("document");
+      reader.verifyMap(1);
+      reader.verifyKey("document");
       final byte[] document = reader.bytes();
-      reader.end();
+      reader.verifyEnd();
       return document;
     } catch (final BufferUnderflowException e) {
       throw new NsmException("truncated NSM response");
     }
   }
 
-  /** Reads items from a response, each call checking what it reads. */
+  /**
+   * Reads items from a response. The {@code verify} methods only check what comes next and throw;
+   * {@code text} and {@code bytes} return what they read.
+   */
   private static final class Reader {
     private final ByteBuffer buffer;
 
@@ -135,59 +140,64 @@ final class NsmCbor {
       buffer = ByteBuffer.wrap(response); // big endian, as CBOR is
     }
 
-    /** Reads a header of the given major type and returns its length argument. */
-    private int length(final int major) throws NsmException {
-      final int head = buffer.get() & 0xff;
-      if ((head & MAJOR_MASK) != major) {
+    /**
+     * Reads the head of an item of the given major type and returns its argument: the length of a
+     * string, or the number of entries of a map.
+     */
+    private int head(final int major) throws NsmException {
+      final int first = buffer.get() & 0xff;
+      if ((first & MAJOR_MASK) != major) {
         throw new NsmException(UNEXPECTED);
       }
-      final int info = head & INFO_MASK;
-      final long length;
+      final int info = first & INFO_MASK;
+      final long argument;
       switch (info) {
-        case ONE_BYTE -> length = buffer.get() & 0xffL;
-        case TWO_BYTES -> length = buffer.getShort() & 0xffffL;
-        case FOUR_BYTES -> length = buffer.getInt() & 0xffffffffL;
+        case ONE_BYTE -> argument = buffer.get() & 0xffL;
+        case TWO_BYTES -> argument = buffer.getShort() & 0xffffL;
+        case FOUR_BYTES -> argument = buffer.getInt() & 0xffffffffL;
         default -> {
           if (info > ONE_BYTE) {
             throw new NsmException("unsupported CBOR length in NSM response");
           }
-          length = info;
+          argument = info;
         }
       }
-      if (length > buffer.remaining()) {
+      if (argument > buffer.remaining()) {
         throw new NsmException("truncated NSM response");
       }
-      return (int) length;
+      return (int) argument;
     }
 
-    /** Reads the header of a map that has exactly {@code entries} entries. */
-    void map(final int entries) throws NsmException {
-      if (length(MAJOR_MAP) != entries) {
+    /**
+     * Checks that a map with exactly {@code entries} entries comes next, and moves past its head.
+     */
+    void verifyMap(final int entries) throws NsmException {
+      if (head(MAJOR_MAP) != entries) {
         throw new NsmException(UNEXPECTED);
       }
     }
 
     String text() throws NsmException {
-      final byte[] value = new byte[length(MAJOR_TEXT)];
+      final byte[] value = new byte[head(MAJOR_TEXT)];
       buffer.get(value);
       return new String(value, StandardCharsets.UTF_8);
     }
 
-    /** Reads a text string that must be {@code expected}. */
-    void key(final String expected) throws NsmException {
+    /** Checks that the text string {@code expected} comes next, and moves past it. */
+    void verifyKey(final String expected) throws NsmException {
       if (!text().equals(expected)) {
         throw new NsmException(UNEXPECTED);
       }
     }
 
     byte[] bytes() throws NsmException {
-      final byte[] value = new byte[length(MAJOR_BYTES)];
+      final byte[] value = new byte[head(MAJOR_BYTES)];
       buffer.get(value);
       return value;
     }
 
-    /** Requires that the whole response has been read. */
-    void end() throws NsmException {
+    /** Checks that the whole response has been read. */
+    void verifyEnd() throws NsmException {
       if (buffer.hasRemaining()) {
         throw new NsmException(UNEXPECTED);
       }
