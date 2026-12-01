@@ -204,9 +204,8 @@ class SignerServerTest {
   void closeEndsTheActiveConnectionsAndTheAcceptLoop() throws IOException {
     final SignerServer server =
         EnclaveSignerApp.start(
-            BlstTestLibrary.blst(),
-            new DevEvidenceProvider(),
-            Protocol.PLATFORM_DEV,
+            EnclaveSignerApp.createContext(
+                BlstTestLibrary.blst(), new DevEvidenceProvider(), Protocol.PLATFORM_DEV),
             EnclaveAddress.parseListen("tcp:127.0.0.1:0"));
     resources.add(server);
     final List<Connection> connections = new ArrayList<>();

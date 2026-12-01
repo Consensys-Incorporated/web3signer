@@ -19,6 +19,8 @@ import java.time.Instant;
  * payload, a key or a data key.
  */
 public final class Log {
+  private static final int MAX_CAUSES = 8;
+
   private Log() {}
 
   public static void info(final String message) {
@@ -29,8 +31,22 @@ public final class Log {
     System.err.println(Instant.now() + " WARN " + message);
   }
 
-  /** Logs the class of {@code error} only: messages of crypto exceptions can carry data. */
+  /**
+   * Logs the class and the stack frames of {@code error} and of its causes, but not their messages:
+   * messages of crypto exceptions can carry data, classes and frames cannot. The line is written in
+   * one call so that the lines of two threads do not mix.
+   */
   public static void error(final String message, final Throwable error) {
-    System.err.println(Instant.now() + " ERROR " + message + ": " + error.getClass().getName());
+    final StringBuilder line = new StringBuilder();
+    line.append(Instant.now()).append(" ERROR ").append(message);
+    Throwable current = error;
+    for (int depth = 0; current != null && depth < MAX_CAUSES; depth++) {
+      line.append(depth == 0 ? ": " : "\nCaused by: ").append(current.getClass().getName());
+      for (final StackTraceElement frame : current.getStackTrace()) {
+        line.append("\n\tat ").append(frame);
+      }
+      current = current.getCause();
+    }
+    System.err.println(line);
   }
 }

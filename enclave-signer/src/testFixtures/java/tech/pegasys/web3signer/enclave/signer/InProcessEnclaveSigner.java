@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 
 /** An enclave signer with the dev platform on {@code tcp:127.0.0.1:<free port>}, in this JVM. */
 public final class InProcessEnclaveSigner implements AutoCloseable {
+  private final SignerContext context;
   private final SignerServer server;
 
   public InProcessEnclaveSigner() {
@@ -28,13 +29,11 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
   }
 
   public InProcessEnclaveSigner(final EvidenceProvider evidenceProvider) {
+    context =
+        EnclaveSignerApp.createContext(
+            BlstTestLibrary.blst(), evidenceProvider, Protocol.PLATFORM_DEV);
     try {
-      server =
-          EnclaveSignerApp.start(
-              BlstTestLibrary.blst(),
-              evidenceProvider,
-              Protocol.PLATFORM_DEV,
-              EnclaveAddress.parseListen("tcp:127.0.0.1:0"));
+      server = EnclaveSignerApp.start(context, EnclaveAddress.parseListen("tcp:127.0.0.1:0"));
     } catch (final IOException e) {
       throw new UncheckedIOException(e);
     }
@@ -45,7 +44,7 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
   }
 
   public SignerContext context() {
-    return server.context();
+    return context;
   }
 
   @Override

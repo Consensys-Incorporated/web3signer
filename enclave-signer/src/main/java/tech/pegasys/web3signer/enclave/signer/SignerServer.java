@@ -53,10 +53,6 @@ public final class SignerServer implements AutoCloseable {
     return listener.address();
   }
 
-  public SignerContext context() {
-    return context;
-  }
-
   /** Blocks until the server is closed. */
   public void awaitTermination() throws InterruptedException {
     acceptThread.join();
@@ -70,7 +66,8 @@ public final class SignerServer implements AutoCloseable {
         connection = listener.accept();
       } catch (final IOException e) {
         if (!closed) {
-          Log.error("accept failed", e);
+          // transport messages are fixed text and numbers, errno included
+          Log.error("accept failed: " + e.getMessage(), e);
           // while the error lasts (EMFILE, ENOMEM, ...), do not spin on it
           if (!pause(backoff)) {
             return;

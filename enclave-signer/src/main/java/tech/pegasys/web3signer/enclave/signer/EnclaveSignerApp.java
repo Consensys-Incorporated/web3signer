@@ -76,20 +76,20 @@ public final class EnclaveSignerApp {
     return version == null ? "unknown" : version;
   }
 
-  /** Starts a signer with no keys on {@code listen}, for {@code main} and tests alike. */
-  static SignerServer start(
-      final Blst blst,
-      final EvidenceProvider evidenceProvider,
-      final int platform,
-      final EnclaveAddress listen)
+  /** A signer context with no keys, as {@code main} and tests build it. */
+  static SignerContext createContext(
+      final Blst blst, final EvidenceProvider evidenceProvider, final int platform) {
+    return SignerContext.create(
+        blst,
+        evidenceProvider,
+        Map.of(Protocol.BLOB_FORMAT_CMS, new KmsDekUnwrapper()),
+        platform,
+        implementationVersion());
+  }
+
+  /** Starts a signer on {@code listen} that serves {@code context}. */
+  static SignerServer start(final SignerContext context, final EnclaveAddress listen)
       throws IOException {
-    final SignerContext context =
-        SignerContext.create(
-            blst,
-            evidenceProvider,
-            Map.of(Protocol.BLOB_FORMAT_CMS, new KmsDekUnwrapper()),
-            platform,
-            implementationVersion());
     final SignerServer server = new SignerServer(listen.listen(), context);
     server.start();
     return server;
@@ -104,15 +104,15 @@ public final class EnclaveSignerApp {
       System.exit(2);
       return;
     }
-    final SignerServer server =
-        start(
+    final SignerContext context =
+        createContext(
             new Blst(arguments.blstLibrary()),
             evidenceProviderFor(arguments.platform()),
-            arguments.platform(),
-            arguments.listen());
+            arguments.platform());
+    final SignerServer server = start(context, arguments.listen());
     Log.info(
         "enclave signer "
-            + server.context().version()
+            + context.version()
             + ", platform "
             + Protocol.platformName(arguments.platform())
             + ", "
