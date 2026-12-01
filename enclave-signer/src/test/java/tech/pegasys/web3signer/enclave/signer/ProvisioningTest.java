@@ -386,6 +386,29 @@ class ProvisioningTest {
     assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)));
   }
 
+  /**
+   * Zero and the group order are not secret keys, and both have the point at infinity as their
+   * public key. Sealed under that key, the public key comparison passes, so that only the check of
+   * the scalar rejects them.
+   */
+  @Test
+  void aSecretThatIsNotAValidScalarIsRejectedEvenWhenItsPublicKeyMatches() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final byte[] infinity = new byte[48];
+    infinity[0] = (byte) 0xc0;
+    final byte[] groupOrder =
+        HexFormat.of().parseHex("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001");
+    final List<SealedKey> entries =
+        List.of(
+            TestEnvelopes.seal(dek, infinity, new byte[32]),
+            TestEnvelopes.seal(dek, infinity, groupOrder));
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, dek);
+      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(0, 0, 2));
+    }
+    assertThat(client.publicKeys()).isEmpty();
+  }
+
   @Test
   void aRejectedEntryDoesNotBlockAValidOneForTheSameKey() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
