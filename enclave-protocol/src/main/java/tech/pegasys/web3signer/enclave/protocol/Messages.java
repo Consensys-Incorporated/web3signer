@@ -29,8 +29,10 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZ
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * SSZ bodies of the protocol messages, and the records they decode to. Every message has an {@code
@@ -85,7 +87,8 @@ public final class Messages {
   public record UnwrapDekRequest(int format, byte[] blob) {}
 
   /**
-   * One entry of {@code LOAD_KEYS}: a BLS secret encrypted with AES-256-GCM under the data key.
+   * One entry of {@code LOAD_KEYS}: a BLS secret encrypted with AES-256-GCM under the data key. The
+   * arrays are copied in and out, so a checked entry can't change afterwards.
    *
    * @param pubKey compressed BLS public key, 48 bytes; also the GCM additional data
    * @param nonce GCM nonce, 12 bytes
@@ -100,6 +103,44 @@ public final class Messages {
           || ciphertext.length != SEALED_CIPHERTEXT_SIZE) {
         throw new IllegalArgumentException("Sealed key has wrong field sizes");
       }
+      pubKey = pubKey.clone();
+      nonce = nonce.clone();
+      ciphertext = ciphertext.clone();
+    }
+
+    @Override
+    public byte[] pubKey() {
+      return pubKey.clone();
+    }
+
+    @Override
+    public byte[] nonce() {
+      return nonce.clone();
+    }
+
+    @Override
+    public byte[] ciphertext() {
+      return ciphertext.clone();
+    }
+
+    // by content: the record default compares the arrays by identity
+    @Override
+    public boolean equals(final Object other) {
+      return other instanceof SealedKey that
+          && Arrays.equals(pubKey, that.pubKey)
+          && Arrays.equals(nonce, that.nonce)
+          && Arrays.equals(ciphertext, that.ciphertext);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(
+          Arrays.hashCode(pubKey), Arrays.hashCode(nonce), Arrays.hashCode(ciphertext));
+    }
+
+    @Override
+    public String toString() {
+      return "SealedKey[pubKey=0x" + HexFormat.of().formatHex(pubKey) + "]";
     }
   }
 

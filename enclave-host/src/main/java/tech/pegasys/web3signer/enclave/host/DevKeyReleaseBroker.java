@@ -57,7 +57,8 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
 
   private final byte[] masterKey;
   private final SecureRandom random = new SecureRandom();
-  private volatile boolean closed;
+  // guarded by this, so close() can't zero the key while a call is using it
+  private boolean closed;
 
   public DevKeyReleaseBroker(final byte[] masterKey) {
     if (masterKey.length != 32) {
@@ -97,15 +98,19 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   @Override
-  public DataKey newDataKey() {
+  public synchronized DataKey newDataKey() {
     checkOpen();
     final byte[] dek = new byte[Protocol.DEK_SIZE];
     random.nextBytes(dek);
-    final AesGcm.Sealed sealed = AesGcm.seal(masterKey, WRAP_AAD, dek);
+    final AesGcm.Sealed sealed;
+    try (AesGcm gcm = new AesGcm(masterKey)) {
+      sealed = gcm.seal(WRAP_AAD, dek);
+    }
     final byte[] wrapped =
         Bytes.concatenate(Bytes.wrap(sealed.nonce()), Bytes.wrap(sealed.ciphertext())).toArray();
     return new DataKey(
-        dek, new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), wrapped));
+        dek,
+        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, KeyBundle.Dek.DEV_KEY_ID, Map.of(), wrapped));
   }
 
   private byte[] unwrap(final KeyBundle.Dek dek) {
@@ -118,15 +123,15 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
         new AesGcm.Sealed(
             Arrays.copyOfRange(wrapped, 0, AesGcm.NONCE_SIZE),
             Arrays.copyOfRange(wrapped, AesGcm.NONCE_SIZE, wrapped.length));
-    try {
-      return AesGcm.open(masterKey, WRAP_AAD, sealed);
+    try (AesGcm gcm = new AesGcm(masterKey)) {
+      return gcm.open(WRAP_AAD, sealed);
     } catch (final GeneralSecurityException e) {
       throw new IllegalArgumentException("The dev master key does not open this bundle's data key");
     }
   }
 
   @Override
-  public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
+  public synchronized byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
     checkProvider(dek);
     checkEvidenceType(evidence);
     final byte[] releaseKey = evidence.releaseKey();
@@ -184,7 +189,7 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   @Override
-  public void close() {
+  public synchronized void close() {
     closed = true;
     Arrays.fill(masterKey, (byte) 0);
   }

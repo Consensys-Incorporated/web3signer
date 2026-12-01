@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -40,7 +41,6 @@ import com.fasterxml.jackson.databind.cfg.CoercionAction;
 import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.type.LogicalType;
-import org.apache.tuweni.bytes.Bytes;
 
 /** The key bundle file: its JSON format, and reading and writing it on disk. */
 public final class KeyBundleFile {
@@ -161,14 +161,18 @@ public final class KeyBundleFile {
   }
 
   private static String hex(final byte[] bytes) {
-    return Bytes.wrap(bytes).toHexString();
+    return "0x" + HexFormat.of().formatHex(bytes);
   }
 
+  /** ASCII hex digits only: tuweni's parser also takes other Unicode digits. */
   private static byte[] unhex(final String path, final String value) {
     try {
-      return Bytes.fromHexString(value).toArray();
+      return HexFormat.of().parseHex(value.startsWith("0x") ? value.substring(2) : value);
     } catch (final IllegalArgumentException e) {
-      throw invalidAt(path, e);
+      throw invalidAt(
+          path,
+          new IllegalArgumentException(
+              "not hex: expected pairs of 0-9, a-f or A-F after an optional 0x", e));
     }
   }
 

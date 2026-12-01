@@ -533,4 +533,35 @@ class MessagesTest {
         .isInstanceOfSatisfying(
             UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
   }
+
+  @Test
+  void sealedKeyCopiesItsArraysInAndOut() {
+    final byte[] pubKey = new byte[48];
+    final byte[] nonce = new byte[12];
+    final byte[] ciphertext = new byte[48];
+    final SealedKey key = new SealedKey(pubKey, nonce, ciphertext);
+
+    pubKey[0] = 1;
+    nonce[0] = 1;
+    ciphertext[0] = 1;
+    key.pubKey()[1] = 1;
+    key.nonce()[1] = 1;
+    key.ciphertext()[1] = 1;
+
+    assertThat(key.pubKey()).containsOnly(0);
+    assertThat(key.nonce()).containsOnly(0);
+    assertThat(key.ciphertext()).containsOnly(0);
+  }
+
+  @Test
+  void sealedKeyEqualityComparesByContent() {
+    assertThat(sealedKey()).isEqualTo(sealedKey()).hasSameHashCodeAs(sealedKey());
+    final byte[] other = new byte[48];
+    other[47] = 1;
+    assertThat(new SealedKey(other, new byte[12], new byte[48])).isNotEqualTo(sealedKey());
+    assertThat(new SealedKey(new byte[48], new byte[12], other)).isNotEqualTo(sealedKey());
+    final byte[] otherNonce = new byte[12];
+    otherNonce[0] = 1;
+    assertThat(new SealedKey(new byte[48], otherNonce, new byte[48])).isNotEqualTo(sealedKey());
+  }
 }

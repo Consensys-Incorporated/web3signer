@@ -18,9 +18,14 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.CreateGrantRequest;
@@ -35,6 +40,7 @@ import software.amazon.awssdk.services.kms.model.KeyEncryptionMechanism;
 import software.amazon.awssdk.services.kms.model.KmsException;
 import software.amazon.awssdk.services.kms.model.ReEncryptRequest;
 import software.amazon.awssdk.services.kms.model.RecipientInfo;
+import software.amazon.awssdk.services.sts.StsClient;
 
 /**
  * AWS KMS: {@code GenerateDataKey} for sealing, {@code Decrypt} with a Nitro Enclaves attestation
@@ -46,14 +52,18 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
       Map.of("purpose", "web3signer-enclave-bls-keys");
 
   private final KmsClient kms;
+  private final StsClient sts;
   private final String keyId;
 
   /**
    * @param kms the client; closed with this broker
+   * @param sts the client that names the caller for {@link #assertEvidenceRequired}; closed with
+   *     this broker
    * @param keyId key id, ARN or alias for {@link #newDataKey()}; may be null when only releasing
    */
-  AwsKmsKeyReleaseBroker(final KmsClient kms, final String keyId) {
+  AwsKmsKeyReleaseBroker(final KmsClient kms, final StsClient sts, final String keyId) {
     this.kms = kms;
+    this.sts = sts;
     this.keyId = keyId;
   }
 
@@ -62,7 +72,10 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
    * To release, use {@link #forRelease}, which takes the region from the bundle's key ARN.
    */
   public static AwsKmsKeyReleaseBroker create(final String region, final String keyId) {
-    return new AwsKmsKeyReleaseBroker(KmsClient.builder().region(Region.of(region)).build(), keyId);
+    return new AwsKmsKeyReleaseBroker(
+        KmsClient.builder().region(Region.of(region)).build(),
+        StsClient.builder().region(Region.of(region)).build(),
+        keyId);
   }
 
   /**
@@ -70,10 +83,20 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
    * the default credentials chain.
    */
   public static AwsKmsKeyReleaseBroker forRelease(final KeyBundle.Dek dek) {
+    // before reading the key id, so a dev bundle names the provider rather than a bad ARN
+    if (!dek.provider().equals(KeyBundle.Dek.PROVIDER_AWS_KMS)) {
+      throw new IllegalArgumentException(
+          String.format(
+              "The bundle was sealed with provider %s, but the %s broker was given",
+              dek.provider(), KeyBundle.Dek.PROVIDER_AWS_KMS));
+    }
     return create(regionOf(dek.keyId()), null);
   }
 
-  /** The region of a KMS key ARN, {@code arn:<partition>:kms:<region>:<account>:key/<id>}. */
+  /**
+   * The region of a KMS key or alias ARN, {@code arn:<partition>:kms:<region>:<account>:key/<id>}
+   * or {@code ...:alias/<name>}.
+   */
   static String regionOf(final String keyArn) {
     return arnParts(keyArn)[3];
   }
@@ -88,12 +111,20 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     final String[] parts = keyArn.split(":", 6);
     if (parts.length != 6
         || !parts[0].equals("arn")
+        || parts[1].isEmpty()
         || !parts[2].equals("kms")
         || parts[3].isEmpty()
-        || parts[4].isEmpty()) {
+        || parts[4].isEmpty()
+        || !parts[5].matches("(key|alias)/.+")) {
       throw new IllegalArgumentException("Not a KMS key ARN: " + keyArn);
     }
     return parts;
+  }
+
+  /** The regions the clients were built for. */
+  List<Region> regions() {
+    return List.of(
+        kms.serviceClientConfiguration().region(), sts.serviceClientConfiguration().region());
   }
 
   @Override
@@ -198,11 +229,50 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   @Override
   public void assertEvidenceRequired(final KeyBundle.Dek dek) {
     checkProvider(dek);
-    // before any KMS call, so a key id that is not an ARN fails first
-    final String grantee = accountRootOf(dek.keyId());
+    // before any AWS call, so a key id that is not an ARN fails first
+    final String accountRoot = accountRootOf(dek.keyId());
     assertDenied("Decrypt", () -> kms.decrypt(decryptRequest(dek).dryRun(true).build()));
     assertDenied("ReEncrypt", () -> kms.reEncrypt(reEncryptDryRun(dek)));
-    assertDenied("CreateGrant", () -> kms.createGrant(createGrantDryRun(dek, grantee)));
+    for (final String grantee : grantees(accountRoot)) {
+      assertDenied(
+          "CreateGrant to " + grantee, () -> kms.createGrant(createGrantDryRun(dek, grantee)));
+    }
+  }
+
+  /**
+   * Who a grant could go to. This principal first, since a grant to itself is the likely
+   * escalation, then the key's account root. For an assumed role both the session and the role,
+   * since a policy may name either.
+   */
+  private Set<String> grantees(final String accountRoot) {
+    final String caller;
+    try {
+      caller = sts.getCallerIdentity().arn();
+    } catch (final SdkException e) {
+      throw new IllegalStateException("Cannot identify the caller with STS: " + e.getMessage(), e);
+    }
+    final Set<String> grantees = new LinkedHashSet<>();
+    grantees.add(caller);
+    roleOf(caller).ifPresent(grantees::add);
+    grantees.add(accountRoot);
+    return grantees;
+  }
+
+  /**
+   * The role of an assumed-role session ARN, {@code
+   * arn:<partition>:sts::<account>:assumed-role/<role>/<session>}. The session ARN has no role
+   * path, so a role with a path is checked by its session ARN alone.
+   */
+  static Optional<String> roleOf(final String callerArn) {
+    final String[] parts = callerArn.split(":", 6);
+    if (parts.length != 6 || !parts[2].equals("sts")) {
+      return Optional.empty();
+    }
+    final String[] resource = parts[5].split("/", 3);
+    if (resource.length != 3 || !resource[0].equals("assumed-role") || resource[1].isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.of("arn:" + parts[1] + ":iam::" + parts[4] + ":role/" + resource[1]);
   }
 
   /** Only an access denied passes: a dry run that would succeed, or any other error, fails. */
@@ -241,8 +311,8 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   /**
-   * A grant of {@code Decrypt} to the key's account, since grants carry no attestation condition. A
-   * policy that only allows grants to some other grantee is not caught.
+   * A grant of {@code Decrypt}, since grants carry no attestation condition. A policy that only
+   * allows grants to some other grantee is not caught.
    */
   private static CreateGrantRequest createGrantDryRun(
       final KeyBundle.Dek dek, final String grantee) {
@@ -269,6 +339,10 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
 
   @Override
   public void close() {
-    kms.close();
+    try {
+      kms.close();
+    } finally {
+      sts.close();
+    }
   }
 }

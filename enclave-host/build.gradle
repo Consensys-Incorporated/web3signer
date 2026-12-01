@@ -35,6 +35,8 @@ dependencies {
   implementation 'org.bouncycastle:bcprov-jdk18on'
   implementation 'software.amazon.awssdk:kms'
 
+  // Names the caller for the CreateGrant dry run; also serves assume-role profiles.
+  implementation 'software.amazon.awssdk:sts'
   // IAM Identity Center profiles in the default credentials chain.
   runtimeOnly 'software.amazon.awssdk:sso'
   runtimeOnly 'software.amazon.awssdk:ssooidc'

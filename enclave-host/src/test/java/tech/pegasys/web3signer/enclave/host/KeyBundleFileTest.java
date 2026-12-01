@@ -86,16 +86,11 @@ class KeyBundleFileTest {
         .contains("\"pubkey\" : \"0x" + "01".repeat(48) + "\"")
         .contains("\"nonce\" : \"0x" + "02".repeat(12) + "\"");
     final KeyBundle parsed = KeyBundleFile.fromJson(json);
-    assertThat(parsed.keys())
-        .usingRecursiveFieldByFieldElementComparator()
-        .isEqualTo(BUNDLE.keys());
-    assertThat(parsed.dek()).isEqualTo(BUNDLE.dek());
+    assertThat(parsed).isEqualTo(BUNDLE);
 
     final Path file = dir.resolve("keys.bundle.json");
     KeyBundleFile.write(BUNDLE, file);
-    assertThat(KeyBundleFile.read(file).keys())
-        .usingRecursiveFieldByFieldElementComparator()
-        .isEqualTo(BUNDLE.keys());
+    assertThat(KeyBundleFile.read(file)).isEqualTo(BUNDLE);
     assertThat(dir.toFile().list()).containsExactly("keys.bundle.json");
   }
 
@@ -104,9 +99,7 @@ class KeyBundleFileTest {
     final Path file = dir.resolve("keys.bundle.json");
     KeyBundleFile.write(new KeyBundle(BUNDLE.dek(), List.of(BUNDLE.keys().getFirst())), file);
     KeyBundleFile.write(BUNDLE, file);
-    final KeyBundle read = KeyBundleFile.read(file);
-    assertThat(read.dek()).isEqualTo(BUNDLE.dek());
-    assertThat(read.keys()).usingRecursiveFieldByFieldElementComparator().isEqualTo(BUNDLE.keys());
+    assertThat(KeyBundleFile.read(file)).isEqualTo(BUNDLE);
     assertThat(dir.toFile().list()).containsExactly("keys.bundle.json");
   }
 
@@ -212,26 +205,30 @@ class KeyBundleFileTest {
         .hasMessage("Key bundle is not valid at `keys.1`: Sealed key has wrong field sizes");
   }
 
-  static Stream<Arguments> badPubkeys() {
-    return Stream.of(
-        Arguments.of("0X" + "01".repeat(48), "Illegal character 'X' found at index 1"),
-        Arguments.of("0x" + "01".repeat(47) + "0", "Invalid odd-length hex"),
-        Arguments.of("0x" + "zz".repeat(48), "Illegal character 'z' found at index 0"));
-  }
-
   @ParameterizedTest
-  @MethodSource("badPubkeys")
-  void badHexIsRefused(final String pubkey, final String reason) {
+  @ValueSource(
+      strings = {
+        "0X" + "01" + "01",
+        "0x0",
+        "0x" + "zz",
+        "0x" + "0x01",
+        "0x\u0660\u0661",
+        "0x\uFF21\uFF22",
+        "0x 01"
+      })
+  void badHexIsRefused(final String pubkey) {
     final String json = KeyBundleFile.toJson(BUNDLE).replace("0x" + "01".repeat(48), pubkey);
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys.0.pubkey`: " + reason);
+        .hasMessage(
+            "Key bundle is not valid at `keys.0.pubkey`: not hex: expected pairs of 0-9, a-f or"
+                + " A-F after an optional 0x");
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"0x", ""})
   void hexIsReadLikeTheRestOfWeb3signer(final String prefix) {
-    // tuweni, as elsewhere: the 0x is optional and either case is read
+    // as elsewhere in web3signer: the 0x is optional and either case is read
     final String json =
         KeyBundleFile.toJson(BUNDLE).replace("0x" + "04".repeat(48), prefix + "0A".repeat(48));
     assertThat(KeyBundleFile.fromJson(json).keys().get(1).pubKey()).containsOnly(0x0a);
@@ -242,19 +239,16 @@ class KeyBundleFileTest {
     final String json = KeyBundleFile.toJson(BUNDLE).replace("\"provider\" : \"aws-kms\",", "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `dek.provider`: Missing creator property 'provider'");
+        .hasMessageStartingWith("Key bundle is not valid at `dek.provider`:");
   }
 
   @Test
   void missingWrappedKeyIsRefused() {
     final String json =
-        KeyBundleFile.toJson(BUNDLE)
-            .replace(",\n    \"wrapped\" : \"0x" + "07".repeat(20) + "\"", "");
+        KeyBundleFile.toJson(BUNDLE).replaceAll(",\\s*\"wrapped\"\\s*:\\s*\"[^\"]*\"", "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `dek.wrapped`: Missing creator property 'wrapped'");
+        .hasMessageStartingWith("Key bundle is not valid at `dek.wrapped`:");
   }
 
   @Test
@@ -271,7 +265,7 @@ class KeyBundleFileTest {
     final String json = KeyBundleFile.toJson(BUNDLE).replace("0x" + "07".repeat(20), "0x07zz");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `dek.wrapped`: Illegal character 'z'");
+        .hasMessageStartingWith("Key bundle is not valid at `dek.wrapped`: not hex");
   }
 
   @Test
@@ -280,7 +274,7 @@ class KeyBundleFileTest {
         KeyBundleFile.toJson(BUNDLE).replace("0x" + "05".repeat(12), "0x" + "zz".repeat(12));
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys.1.nonce`: Illegal character 'z'");
+        .hasMessageStartingWith("Key bundle is not valid at `keys.1.nonce`: not hex");
   }
 
   @Test
@@ -289,8 +283,7 @@ class KeyBundleFileTest {
         KeyBundleFile.toJson(BUNDLE).replace("\"0x" + "07".repeat(20) + "\"", "[1, 2, 3]");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `dek.wrapped`: Cannot deserialize value of type `java.lang.String` from Array value");
+        .hasMessageStartingWith("Key bundle is not valid at `dek.wrapped`:");
   }
 
   @Test
@@ -300,8 +293,7 @@ class KeyBundleFileTest {
             + "\"encryptionContext\":{},\"wrapped\":\"0x010203\"},\"keys\":[null]}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `keys.0`: Invalid `null` value encountered");
+        .hasMessageStartingWith("Key bundle is not valid at `keys.0`:");
   }
 
   @Test
@@ -311,15 +303,14 @@ class KeyBundleFileTest {
             + "\"encryptionContext\":{},\"wrapped\":\"0x010203\"}}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `keys`: Missing creator property 'keys'");
+        .hasMessageStartingWith("Key bundle is not valid at `keys`:");
   }
 
   @Test
   void strictBaselineIsAccepted() {
     final KeyBundle parsed =
-        KeyBundleFile.fromJson(bundle("1", dek("\"dev\"", "{\"a\":\"b\"}", "0x010203"), KEY, ""));
-    assertThat(parsed.dek().encryptionContext()).isEqualTo(Map.of("a", "b"));
+        KeyBundleFile.fromJson(bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, ""));
+    assertThat(parsed.dek().encryptionContext()).isEmpty();
     assertThat(parsed.keys()).hasSize(1);
   }
 
@@ -333,19 +324,21 @@ class KeyBundleFileTest {
         "version 1.0 | 1.0 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: 1.0",
         "version null | null | \"dev\" | {} | 0x010203 | Unsupported key bundle version: null",
         "provider null | 1 | null | {} | 0x010203"
-            + " | Key bundle is not valid at `dek.provider`: Invalid `null` value encountered",
+            + " | Key bundle is not valid at `dek.provider`:",
         "unknown provider | 1 | \"bogus\" | {} | 0x010203 | Unknown key bundle provider: bogus",
         "empty wrapped key | 1 | \"dev\" | {} | '' | The wrapped data key is empty",
+        "dev with a context | 1 | \"dev\" | {\"a\":\"b\"} | 0x010203"
+            + " | A dev data key needs keyId dev and an empty encryption context",
         "context as an array | 1 | \"dev\" | [\"a\"] | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext`: Cannot deserialize value of type `java.util.LinkedHashMap",
+            + " | Key bundle is not valid at `dek.encryptionContext`:",
         "context as a string | 1 | \"dev\" | \"a\" | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext`: Cannot construct instance of `java.util.LinkedHashMap`",
+            + " | Key bundle is not valid at `dek.encryptionContext`:",
         "context object value | 1 | \"dev\" | {\"a\":{}} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.a`: Cannot deserialize value of type `java.lang.String`",
+            + " | Key bundle is not valid at `dek.encryptionContext.a`:",
         "context number value | 1 | \"dev\" | {\"a\":12} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.a`: Cannot coerce Integer value (12) to `java.lang.String`",
+            + " | Key bundle is not valid at `dek.encryptionContext.a`:",
         "context null value | 1 | \"dev\" | {\"a\":null} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.a`: Invalid `null` value encountered for property \"encryptionContext\"",
+            + " | Key bundle is not valid at `dek.encryptionContext.a`:",
       })
   void looseFieldsAreRefused(
       final String name,
@@ -356,6 +349,7 @@ class KeyBundleFileTest {
       final String message) {
     final String json = bundle(version, dek(provider, context, wrapped), KEY, "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .as(name)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith(message);
   }
@@ -366,29 +360,28 @@ class KeyBundleFileTest {
         KeyBundleFile.toJson(BUNDLE).replaceAll("\"encryptionContext\" : \\{[^}]*},", "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `dek.encryptionContext`: Missing creator property 'encryptionContext'");
+        .hasMessageStartingWith("Key bundle is not valid at `dek.encryptionContext`:");
   }
 
   @Test
   void dekThatIsNotAnObjectIsRefused() {
     assertThatThrownBy(() -> KeyBundleFile.fromJson(bundle("1", "\"dev\"", KEY, "")))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `dek`: Cannot construct instance");
+        .hasMessageStartingWith("Key bundle is not valid at `dek`:");
   }
 
   @Test
   void missingDekIsRefused() {
     assertThatThrownBy(() -> KeyBundleFile.fromJson("{\"version\":1,\"keys\":[]}"))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `dek`: Missing creator property 'dek'");
+        .hasMessageStartingWith("Key bundle is not valid at `dek`:");
   }
 
   @Test
   void nullDekIsRefused() {
     assertThatThrownBy(() -> KeyBundleFile.fromJson(bundle("1", "null", KEY, "")))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `dek`: Invalid `null` value");
+        .hasMessageStartingWith("Key bundle is not valid at `dek`:");
   }
 
   @Test
@@ -397,7 +390,7 @@ class KeyBundleFileTest {
         "{\"version\":1,\"dek\":" + dek("\"dev\"", "{}", "0x010203") + ",\"keys\":null}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys`: Invalid `null` value");
+        .hasMessageStartingWith("Key bundle is not valid at `keys`:");
   }
 
   @Test
@@ -406,8 +399,7 @@ class KeyBundleFileTest {
         bundle("1", dek("\"aws-kms\",\"provider\":\"dev\"", "{}", "0x010203"), KEY, "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(
-            "Key bundle is not valid at line 1, column 53: Duplicate field 'provider'");
+        .hasMessageStartingWith("Key bundle is not valid at line 1, column ");
   }
 
   @Test
@@ -415,7 +407,7 @@ class KeyBundleFileTest {
     final String json = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, " {");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at line 1, column 370: Trailing token");
+        .hasMessageStartingWith("Key bundle is not valid at line 1, column ");
   }
 
   @Test
@@ -424,5 +416,60 @@ class KeyBundleFileTest {
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Key bundle holds public key 0x" + "01".repeat(48) + " more than once");
+  }
+
+  private static final String BASELINE = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, "");
+
+  static Stream<Arguments> otherLooseInput() {
+    return Stream.of(
+        refused(
+            "provider as a float", "\"provider\":\"dev\"", "\"provider\":1.5", "`dek.provider`"),
+        refused(
+            "provider as a boolean", "\"provider\":\"dev\"", "\"provider\":true", "`dek.provider`"),
+        refused("keyId missing", "\"keyId\":\"dev\",", "", "`dek.keyId`"),
+        refused("keyId null", "\"keyId\":\"dev\"", "\"keyId\":null", "`dek.keyId`"),
+        refused("keyId as a number", "\"keyId\":\"dev\"", "\"keyId\":7", "`dek.keyId`"),
+        refused(
+            "pubkey null",
+            "\"pubkey\":\"0x" + "01".repeat(48) + "\"",
+            "\"pubkey\":null",
+            "`keys.0.pubkey`"),
+        refused(
+            "nonce null",
+            "\"nonce\":\"0x" + "02".repeat(12) + "\"",
+            "\"nonce\":null",
+            "`keys.0.nonce`"),
+        refused(
+            "ciphertext null",
+            "\"ciphertext\":\"0x" + "03".repeat(48) + "\"",
+            "\"ciphertext\":null",
+            "`keys.0.ciphertext`"),
+        refused("keys as an object", "\"keys\":[" + KEY + "]", "\"keys\":{}", "`keys`"),
+        refused("keys as a string", "\"keys\":[" + KEY + "]", "\"keys\":\"\"", "`keys`"),
+        refused(
+            "duplicate top-level field",
+            "{\"version\":1,",
+            "{\"version\":1,\"version\":1,",
+            "line 1"),
+        refused(
+            "duplicate context field",
+            "\"encryptionContext\":{}",
+            "\"encryptionContext\":{\"a\":\"b\",\"a\":\"c\"}",
+            "line 1"));
+  }
+
+  private static Arguments refused(
+      final String name, final String from, final String to, final String where) {
+    assertThat(BASELINE).contains(from);
+    return Arguments.of(name, BASELINE.replace(from, to), "Key bundle is not valid at " + where);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("otherLooseInput")
+  void otherLooseInputIsRefused(final String name, final String json, final String prefix) {
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .as(name)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith(prefix);
   }
 }

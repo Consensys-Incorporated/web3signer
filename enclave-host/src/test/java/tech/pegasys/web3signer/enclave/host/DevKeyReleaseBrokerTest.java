@@ -26,6 +26,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Map;
 
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
@@ -103,6 +104,26 @@ class DevKeyReleaseBrokerTest {
               AlgorithmIdentifier.getInstance(oaep.getMaskGenAlgorithm().getParameters())
                   .getAlgorithm())
           .isEqualTo(NISTObjectIdentifiers.id_sha256);
+    }
+  }
+
+  @Test
+  void releasesAWrappedKeyInTheFixedFormat() throws Exception {
+    // nonce || AES-256-GCM(master key, "web3signer-enclave-dev-dek", data key), made with the JDK
+    final byte[] wrapped =
+        HexFormat.of()
+            .parseHex(
+                "000102030405060708090a0b"
+                    + "9b87b70504db205ed643cdef0c44e68c9ef75939c1a4733749f302bb9dba038d"
+                    + "332212edc9c59307b90494bbfe986d22");
+    final byte[] dataKey = new byte[32];
+    for (int i = 0; i < dataKey.length; i++) {
+      dataKey[i] = (byte) (0x20 + i);
+    }
+    final KeyBundle.Dek dek =
+        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), wrapped);
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
+      assertThat(open(broker.release(dek, devEvidence()))).isEqualTo(dataKey);
     }
   }
 
@@ -245,6 +266,23 @@ class DevKeyReleaseBrokerTest {
       assertThatThrownBy(() -> broker.release(dataKey.dek(), devEvidence()))
           .isInstanceOf(IllegalStateException.class)
           .hasMessage("The dev key release broker is closed");
+    }
+  }
+
+  @Test
+  void closedDataKeyRefusesItsPlaintextButKeepsItsDek() throws Exception {
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
+      final DataKey dataKey = broker.newDataKey();
+      final byte[] plaintext = dataKey.plaintext();
+      final byte[] expected = plaintext.clone();
+      dataKey.close();
+      dataKey.close();
+
+      assertThat(plaintext).containsOnly(0);
+      assertThatThrownBy(dataKey::plaintext)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("The data key is closed");
+      assertThat(open(broker.release(dataKey.dek(), devEvidence()))).isEqualTo(expected);
     }
   }
 

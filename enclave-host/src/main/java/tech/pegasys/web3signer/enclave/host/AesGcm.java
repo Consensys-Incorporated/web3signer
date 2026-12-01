@@ -12,16 +12,24 @@
  */
 package tech.pegasys.web3signer.enclave.host;
 
+import tech.pegasys.web3signer.enclave.protocol.BorrowedAesKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
-/** AES-256-GCM with a fresh random nonce, as used for sealed keys and the dev data key. */
-final class AesGcm {
+/**
+ * AES-256-GCM under one key with a fresh random nonce per seal, as used for sealed keys and the dev
+ * data key.
+ *
+ * <p>One {@link Cipher} serves every call, and {@link #close()} clears the key from it. A new
+ * cipher per call would leave a copy of the key and its expanded schedule on the heap each time.
+ * Borrows the caller's key array, which must stay unchanged until {@link #close()}. Not
+ * thread-safe.
+ */
+final class AesGcm implements AutoCloseable {
   static final int NONCE_SIZE = Protocol.SEALED_NONCE_SIZE;
   private static final int KEY_SIZE = 32;
   private static final int TAG_BITS = 128;
@@ -31,38 +39,76 @@ final class AesGcm {
   @SuppressWarnings("ArrayRecordComponent")
   record Sealed(byte[] nonce, byte[] ciphertext) {}
 
-  private AesGcm() {}
+  private final BorrowedAesKey key;
+  private final Cipher gcm;
+  private boolean closed;
 
-  static Sealed seal(final byte[] key, final byte[] aad, final byte[] plaintext) {
-    final byte[] nonce = new byte[NONCE_SIZE];
-    RANDOM.nextBytes(nonce);
+  AesGcm(final byte[] key) {
+    // the JCE would quietly use AES-128 or AES-192 for a shorter key
+    if (key.length != KEY_SIZE) {
+      throw new IllegalArgumentException("AES-256 needs a 32-byte key, not " + key.length);
+    }
+    this.key = new BorrowedAesKey(key);
     try {
-      return new Sealed(nonce, cipher(Cipher.ENCRYPT_MODE, key, aad, nonce).doFinal(plaintext));
+      this.gcm = Cipher.getInstance("AES/GCM/NoPadding");
+    } catch (final GeneralSecurityException e) {
+      throw new IllegalStateException("AES/GCM/NoPadding is not available", e);
+    }
+  }
+
+  Sealed seal(final byte[] aad, final byte[] plaintext) {
+    final byte[] nonce = randomNonce();
+    try {
+      init(Cipher.ENCRYPT_MODE, aad, nonce);
+      return new Sealed(nonce, gcm.doFinal(plaintext));
     } catch (final GeneralSecurityException e) {
       throw new IllegalStateException("AES-GCM encryption failed", e);
     }
   }
 
   /** Fails when the key, nonce or additional data don't match the ciphertext. */
-  static byte[] open(final byte[] key, final byte[] aad, final Sealed sealed)
-      throws GeneralSecurityException {
-    return cipher(Cipher.DECRYPT_MODE, key, aad, sealed.nonce()).doFinal(sealed.ciphertext());
+  byte[] open(final byte[] aad, final Sealed sealed) throws GeneralSecurityException {
+    // GCM accepts any nonce length, and would decrypt a malformed one differently
+    if (sealed.nonce().length != NONCE_SIZE) {
+      throw new IllegalArgumentException(
+          "AES-GCM nonce must be 12 bytes, not " + sealed.nonce().length);
+    }
+    init(Cipher.DECRYPT_MODE, aad, sealed.nonce());
+    return gcm.doFinal(sealed.ciphertext());
   }
 
-  private static Cipher cipher(
-      final int mode, final byte[] key, final byte[] aad, final byte[] nonce)
+  private void init(final int mode, final byte[] aad, final byte[] nonce)
       throws GeneralSecurityException {
-    // the JCE would quietly use AES-128 or AES-192 for a shorter key
-    if (key.length != KEY_SIZE) {
-      throw new IllegalArgumentException("AES-256 needs a 32-byte key, not " + key.length);
+    if (closed) {
+      throw new IllegalStateException("AES-GCM is closed");
     }
-    // GCM accepts any nonce length, and would decrypt a malformed one differently
-    if (nonce.length != NONCE_SIZE) {
-      throw new IllegalArgumentException("AES-GCM nonce must be 12 bytes, not " + nonce.length);
-    }
-    final Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");
-    gcm.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(TAG_BITS, nonce));
+    gcm.init(mode, key, new GCMParameterSpec(TAG_BITS, nonce));
     gcm.updateAAD(aad);
-    return gcm;
+  }
+
+  /**
+   * Re-initialises the cipher with a zero key, which makes the JDK zero its copies of the old key.
+   * In encrypt mode, because only that path also clears the copy GCM itself keeps.
+   */
+  @Override
+  public void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    try {
+      gcm.init(
+          Cipher.ENCRYPT_MODE,
+          new BorrowedAesKey(new byte[KEY_SIZE]),
+          new GCMParameterSpec(TAG_BITS, randomNonce()));
+    } catch (final GeneralSecurityException e) {
+      throw new IllegalStateException("Cannot clear the AES-GCM key", e);
+    }
+  }
+
+  private static byte[] randomNonce() {
+    final byte[] nonce = new byte[NONCE_SIZE];
+    RANDOM.nextBytes(nonce);
+    return nonce;
   }
 }

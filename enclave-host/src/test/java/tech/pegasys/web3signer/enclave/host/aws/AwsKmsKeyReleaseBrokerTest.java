@@ -15,8 +15,10 @@ package tech.pegasys.web3signer.enclave.host.aws;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -27,16 +29,35 @@ import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.exception.SdkClientException;
+import software.amazon.awssdk.core.interceptor.Context;
+import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
+import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
+import software.amazon.awssdk.http.AbortableInputStream;
+import software.amazon.awssdk.http.ExecutableHttpRequest;
+import software.amazon.awssdk.http.HttpExecuteRequest;
+import software.amazon.awssdk.http.HttpExecuteResponse;
+import software.amazon.awssdk.http.SdkHttpClient;
+import software.amazon.awssdk.http.SdkHttpResponse;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.CreateGrantRequest;
 import software.amazon.awssdk.services.kms.model.DataKeySpec;
@@ -49,6 +70,9 @@ import software.amazon.awssdk.services.kms.model.GrantOperation;
 import software.amazon.awssdk.services.kms.model.KeyEncryptionMechanism;
 import software.amazon.awssdk.services.kms.model.KmsException;
 import software.amazon.awssdk.services.kms.model.ReEncryptRequest;
+import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
+import software.amazon.awssdk.services.sts.model.StsException;
 
 class AwsKmsKeyReleaseBrokerTest {
   private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/test";
@@ -57,8 +81,30 @@ class AwsKmsKeyReleaseBrokerTest {
   private static final KeyBundle.Dek DEK =
       new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, KEY_ARN, CONTEXT, new byte[] {1, 2, 3});
 
+  private static final String SESSION_ARN =
+      "arn:aws:sts::111122223333:assumed-role/signer-host/i-0abc";
+  private static final String ROLE_ARN = "arn:aws:iam::111122223333:role/signer-host";
+  private static final String ROOT_ARN = "arn:aws:iam::111122223333:root";
+
   private final KmsClient kms = mock(KmsClient.class);
-  private final AwsKmsKeyReleaseBroker broker = new AwsKmsKeyReleaseBroker(kms, "alias/test");
+  private final StsClient sts = mock(StsClient.class);
+  private final AwsKmsKeyReleaseBroker broker = new AwsKmsKeyReleaseBroker(kms, sts, "alias/test");
+
+  @BeforeEach
+  void callerIsAnAssumedRole() {
+    callerIs(SESSION_ARN);
+  }
+
+  private void callerIs(final String arn) {
+    when(sts.getCallerIdentity()).thenReturn(GetCallerIdentityResponse.builder().arn(arn).build());
+  }
+
+  private List<String> grantees() {
+    final ArgumentCaptor<CreateGrantRequest> grants =
+        ArgumentCaptor.forClass(CreateGrantRequest.class);
+    verify(kms, atLeastOnce()).createGrant(grants.capture());
+    return grants.getAllValues().stream().map(CreateGrantRequest::granteePrincipal).toList();
+  }
 
   private static Evidence evidence(final byte[] document) {
     return new Evidence(Protocol.EVIDENCE_AWS_NITRO, new byte[] {9, 9}, document);
@@ -136,15 +182,13 @@ class AwsKmsKeyReleaseBrokerTest {
                 .plaintext(plaintext)
                 .ciphertextBlob(SdkBytes.fromByteArray(new byte[] {9}))
                 .build());
-    assertThatThrownBy(broker::newDataKey)
-        .isInstanceOf(NullPointerException.class)
-        .hasMessage("keyId");
+    assertThatThrownBy(broker::newDataKey).isInstanceOf(RuntimeException.class);
     assertThat(plaintext.asByteArrayUnsafe()).containsOnly(0);
   }
 
   @Test
   void newDataKeyNeedsAKeyId() {
-    final AwsKmsKeyReleaseBroker releaseOnly = new AwsKmsKeyReleaseBroker(kms, null);
+    final AwsKmsKeyReleaseBroker releaseOnly = new AwsKmsKeyReleaseBroker(kms, sts, null);
     assertThatThrownBy(releaseOnly::newDataKey)
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("A KMS key id is required to create a data key");
@@ -163,6 +207,75 @@ class AwsKmsKeyReleaseBrokerTest {
                 .build());
     broker.newDataKey().close();
     assertThat(plaintext.asByteArrayUnsafe()).containsOnly(0);
+  }
+
+  @Test
+  void closingTheDataKeyWipesTheArrayTheSdkParsed() {
+    final List<GenerateDataKeyResponse> parsed = new ArrayList<>();
+    final Base64.Encoder base64 = Base64.getEncoder();
+    final String body =
+        "{\"KeyId\":\""
+            + KEY_ARN
+            + "\",\"Plaintext\":\""
+            + base64.encodeToString(filled32())
+            + "\",\"CiphertextBlob\":\""
+            + base64.encodeToString(new byte[] {9})
+            + "\"}";
+    final KmsClient sdk =
+        KmsClient.builder()
+            .region(Region.US_EAST_1)
+            .credentialsProvider(
+                StaticCredentialsProvider.create(AwsBasicCredentials.create("id", "secret")))
+            .httpClient(answering(body))
+            .overrideConfiguration(
+                c ->
+                    c.addExecutionInterceptor(
+                        new ExecutionInterceptor() {
+                          @Override
+                          public void afterUnmarshalling(
+                              final Context.AfterUnmarshalling context,
+                              final ExecutionAttributes attributes) {
+                            parsed.add((GenerateDataKeyResponse) context.response());
+                          }
+                        }))
+            .build();
+    try (AwsKmsKeyReleaseBroker viaSdk = new AwsKmsKeyReleaseBroker(sdk, sts, "alias/test")) {
+      try (KeyReleaseBroker.DataKey dataKey = viaSdk.newDataKey()) {
+        assertThat(dataKey.plaintext()).isEqualTo(filled32());
+      }
+    }
+    assertThat(parsed).hasSize(1);
+    assertThat(parsed.getFirst().plaintext().asByteArrayUnsafe()).containsOnly(0);
+  }
+
+  /** Answers every request with {@code body}, so that the SDK parses a real response. */
+  private static SdkHttpClient answering(final String body) {
+    return new SdkHttpClient() {
+      @Override
+      public ExecutableHttpRequest prepareRequest(final HttpExecuteRequest request) {
+        return new ExecutableHttpRequest() {
+          @Override
+          public HttpExecuteResponse call() {
+            return HttpExecuteResponse.builder()
+                .response(
+                    SdkHttpResponse.builder()
+                        .statusCode(200)
+                        .putHeader("Content-Type", "application/x-amz-json-1.1")
+                        .build())
+                .responseBody(
+                    AbortableInputStream.create(
+                        new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))))
+                .build();
+          }
+
+          @Override
+          public void abort() {}
+        };
+      }
+
+      @Override
+      public void close() {}
+    };
   }
 
   @Test
@@ -271,13 +384,63 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThat(reEncrypt.getValue().destinationKeyId()).isEqualTo(KEY_ARN);
     assertThat(reEncrypt.getValue().destinationEncryptionContext()).isEqualTo(CONTEXT);
 
-    final ArgumentCaptor<CreateGrantRequest> grant =
+    final ArgumentCaptor<CreateGrantRequest> grants =
         ArgumentCaptor.forClass(CreateGrantRequest.class);
-    verify(kms).createGrant(grant.capture());
-    assertThat(grant.getValue().dryRun()).isTrue();
-    assertThat(grant.getValue().keyId()).isEqualTo(KEY_ARN);
-    assertThat(grant.getValue().granteePrincipal()).isEqualTo("arn:aws:iam::111122223333:root");
-    assertThat(grant.getValue().operations()).containsExactly(GrantOperation.DECRYPT);
+    verify(kms, times(3)).createGrant(grants.capture());
+    assertThat(grants.getAllValues())
+        .allSatisfy(
+            grant -> {
+              assertThat(grant.dryRun()).isTrue();
+              assertThat(grant.keyId()).isEqualTo(KEY_ARN);
+              assertThat(grant.operations()).containsExactly(GrantOperation.DECRYPT);
+            });
+    assertThat(grantees()).containsExactly(SESSION_ARN, ROLE_ARN, ROOT_ARN);
+  }
+
+  @Test
+  void policyCheckFailsWhenOnlyAGrantToTheCallersRoleWouldSucceed() {
+    denyAllDryRuns();
+    when(kms.createGrant(any(CreateGrantRequest.class)))
+        .thenAnswer(
+            call -> {
+              if (call.<CreateGrantRequest>getArgument(0).granteePrincipal().equals(ROLE_ARN)) {
+                throw DryRunOperationException.builder().message("would succeed").build();
+              }
+              throw kmsError("AccessDeniedException");
+            });
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            "This principal can obtain the data key with CreateGrant to "
+                + ROLE_ARN
+                + " without attestation; fix the KMS key policy");
+  }
+
+  @Test
+  void policyCheckGrantsToAnIamUserAndTheAccountRoot() {
+    callerIs("arn:aws:iam::111122223333:user/ops/alice");
+    denyAllDryRuns();
+    broker.assertEvidenceRequired(DEK);
+    assertThat(grantees()).containsExactly("arn:aws:iam::111122223333:user/ops/alice", ROOT_ARN);
+  }
+
+  @Test
+  void policyCheckTriesTheAccountRootOnceWhenItIsTheCaller() {
+    callerIs(ROOT_ARN);
+    denyAllDryRuns();
+    broker.assertEvidenceRequired(DEK);
+    assertThat(grantees()).containsExactly(ROOT_ARN);
+  }
+
+  @Test
+  void policyCheckFailsWhenStsCannotNameTheCaller() {
+    denyAllDryRuns();
+    when(sts.getCallerIdentity())
+        .thenThrow(StsException.builder().message("expired token").build());
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("Cannot identify the caller with STS: expired token");
+    verify(kms, never()).createGrant(any(CreateGrantRequest.class));
   }
 
   @Test
@@ -316,7 +479,7 @@ class AwsKmsKeyReleaseBrokerTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
             "This principal can obtain the data key with "
-                + operation
+                + (operation.equals("CreateGrant") ? "CreateGrant to " + SESSION_ARN : operation)
                 + " without attestation; fix the KMS key policy");
   }
 
@@ -328,6 +491,64 @@ class AwsKmsKeyReleaseBrokerTest {
         .hasMessage(
             "This principal can obtain the data key with Decrypt without attestation; fix the"
                 + " KMS key policy");
+  }
+
+  @Test
+  void policyCheckLetsANetworkErrorThrough() {
+    when(kms.decrypt(any(DecryptRequest.class)))
+        .thenThrow(SdkClientException.create("connection refused"));
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
+        .isInstanceOf(SdkClientException.class)
+        .hasMessage("connection refused");
+  }
+
+  @Test
+  void policyCheckFailsOnAKmsErrorWithoutDetails() {
+    when(kms.decrypt(any(DecryptRequest.class)))
+        .thenThrow(KmsException.builder().statusCode(500).message("no details").build());
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("KMS key policy check of Decrypt failed: no details");
+  }
+
+  @Test
+  void releaseLetsAKmsErrorWithoutDetailsThrough() {
+    final KmsException noDetails =
+        (KmsException) KmsException.builder().statusCode(500).message("no details").build();
+    when(kms.decrypt(any(DecryptRequest.class))).thenThrow(noDetails);
+    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {7}))).isSameAs(noDetails);
+  }
+
+  @Test
+  void forReleaseBuildsClientsInTheRegionOfTheKeyArn() {
+    final KeyBundle.Dek euDek =
+        new KeyBundle.Dek(
+            KeyBundle.Dek.PROVIDER_AWS_KMS,
+            "arn:aws:kms:eu-west-1:111122223333:key/test",
+            CONTEXT,
+            new byte[] {1});
+    try (AwsKmsKeyReleaseBroker released = AwsKmsKeyReleaseBroker.forRelease(euDek)) {
+      assertThat(released.regions()).containsOnly(Region.EU_WEST_1);
+      assertThatThrownBy(released::newDataKey)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("A KMS key id is required to create a data key");
+    }
+  }
+
+  @Test
+  void createBuildsClientsInTheGivenRegion() {
+    try (AwsKmsKeyReleaseBroker created = AwsKmsKeyReleaseBroker.create("ap-southeast-2", "k")) {
+      assertThat(created.regions()).containsOnly(Region.AP_SOUTHEAST_2);
+    }
+  }
+
+  @Test
+  void forReleaseRefusesADevBundleByItsProvider() {
+    final KeyBundle.Dek devDek =
+        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), new byte[60]);
+    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.forRelease(devDek))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("The bundle was sealed with provider dev, but the aws-kms broker was given");
   }
 
   @Test
@@ -345,7 +566,7 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThatThrownBy(() -> broker.assertEvidenceRequired(aliasDek))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Not a KMS key ARN: alias/test");
-    verifyNoInteractions(kms);
+    verifyNoInteractions(kms, sts);
   }
 
   @Test
@@ -385,9 +606,33 @@ class AwsKmsKeyReleaseBrokerTest {
   }
 
   @Test
-  void closeClosesTheKmsClient() {
+  void closeClosesBothClients() {
     broker.close();
     verify(kms).close();
+    verify(sts).close();
+  }
+
+  @Test
+  void closeClosesStsWhenClosingKmsFails() {
+    doThrow(new IllegalStateException("kms")).when(kms).close();
+    assertThatThrownBy(broker::close).hasMessage("kms");
+    verify(sts).close();
+  }
+
+  @Test
+  void roleComesFromAnAssumedRoleSession() {
+    assertThat(AwsKmsKeyReleaseBroker.roleOf(SESSION_ARN)).contains(ROLE_ARN);
+    assertThat(
+            AwsKmsKeyReleaseBroker.roleOf(
+                "arn:aws-cn:sts::444455556666:assumed-role/signer/botocore-session-1"))
+        .contains("arn:aws-cn:iam::444455556666:role/signer");
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:iam::111122223333:user/alice")).isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:sts::111122223333:federated-user/bob"))
+        .isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:sts::111122223333:assumed-role/x")).isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:sts::111122223333:assumed-role//s"))
+        .isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("not-an-arn")).isEmpty();
   }
 
   @Test
@@ -412,5 +657,21 @@ class AwsKmsKeyReleaseBrokerTest {
         .isEqualTo("arn:aws-cn:iam::444455556666:root");
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.accountRootOf("arn:aws:kms:us-east-1::key/x"))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "arn::kms:us-east-1:111122223333:key/x",
+        "arn:aws:kms:us-east-1:111122223333:",
+        "arn:aws:kms:us-east-1:111122223333:key/",
+        "arn:aws:kms:us-east-1:111122223333:alias/",
+        "arn:aws:kms:us-east-1:111122223333:grant/x",
+        "arn:aws:kms:us-east-1:111122223333:x"
+      })
+  void refusesAnArnWithoutAPartitionOrAKeyOrAlias(final String arn) {
+    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.regionOf(arn))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Not a KMS key ARN: " + arn);
   }
 }

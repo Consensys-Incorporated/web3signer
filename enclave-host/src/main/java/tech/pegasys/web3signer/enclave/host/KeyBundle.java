@@ -49,7 +49,7 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
    * The wrapped data key.
    *
    * @param provider {@link #PROVIDER_AWS_KMS} or {@link #PROVIDER_DEV}
-   * @param keyId the KMS key ARN, or {@code dev}
+   * @param keyId the KMS key ARN, or {@link #DEV_KEY_ID}
    * @param encryptionContext KMS encryption context; empty for dev
    * @param wrapped the wrapped data key; copied in and out
    */
@@ -58,12 +58,19 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
       String provider, String keyId, Map<String, String> encryptionContext, byte[] wrapped) {
     public static final String PROVIDER_AWS_KMS = "aws-kms";
     public static final String PROVIDER_DEV = "dev";
+    public static final String DEV_KEY_ID = "dev";
 
     public Dek {
       Objects.requireNonNull(provider, "provider");
       Objects.requireNonNull(keyId, "keyId");
       if (!provider.equals(PROVIDER_AWS_KMS) && !provider.equals(PROVIDER_DEV)) {
         throw new IllegalArgumentException("Unknown key bundle provider: " + provider);
+      }
+      // the dev broker binds neither, so anything else would only look meaningful
+      if (provider.equals(PROVIDER_DEV)
+          && (!keyId.equals(DEV_KEY_ID) || !encryptionContext.isEmpty())) {
+        throw new IllegalArgumentException(
+            "A dev data key needs keyId dev and an empty encryption context");
       }
       if (wrapped.length == 0) {
         throw new IllegalArgumentException("The wrapped data key is empty");

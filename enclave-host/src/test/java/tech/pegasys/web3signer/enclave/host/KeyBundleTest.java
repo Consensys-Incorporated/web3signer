@@ -26,8 +26,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class KeyBundleTest {
+  private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/0b9c";
   private static final KeyBundle.Dek DEK =
-      new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of("a", "b"), filled(20, 7));
+      new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, KEY_ARN, Map.of("a", "b"), filled(20, 7));
 
   private static byte[] filled(final int size, final int value) {
     final byte[] bytes = new byte[size];
@@ -76,6 +77,17 @@ class KeyBundleTest {
   }
 
   @Test
+  void devDekNeedsTheDevKeyIdAndNoContext() {
+    assertThat(new KeyBundle.Dek("dev", "dev", Map.of(), new byte[] {1}).keyId()).isEqualTo("dev");
+    assertThatThrownBy(() -> new KeyBundle.Dek("dev", KEY_ARN, Map.of(), new byte[] {1}))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("A dev data key needs keyId dev and an empty encryption context");
+    assertThatThrownBy(() -> new KeyBundle.Dek("dev", "dev", Map.of("a", "b"), new byte[] {1}))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("A dev data key needs keyId dev and an empty encryption context");
+  }
+
+  @Test
   void dekRefusesAnEmptyWrappedKey() {
     assertThatThrownBy(() -> new KeyBundle.Dek("dev", "dev", Map.of(), new byte[0]))
         .isInstanceOf(IllegalArgumentException.class)
@@ -106,7 +118,8 @@ class KeyBundleTest {
     final Map<String, String> context = new HashMap<>(Map.of("a", "b"));
     final List<SealedKey> keys = new ArrayList<>(List.of(sealedKey(1)));
     final KeyBundle bundle =
-        new KeyBundle(new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", context, wrapped), keys);
+        new KeyBundle(
+            new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, KEY_ARN, context, wrapped), keys);
 
     wrapped[0] = 0;
     context.put("c", "d");
@@ -114,5 +127,26 @@ class KeyBundleTest {
 
     assertThat(bundle.dek()).isEqualTo(DEK);
     assertThat(bundle.keys()).hasSize(1);
+  }
+
+  @Test
+  void changingASealedKeysArraysCannotSlipADuplicateIn() {
+    final byte[] pubKey = filled(48, 4);
+    final KeyBundle bundle =
+        new KeyBundle(
+            DEK, List.of(sealedKey(1), new SealedKey(pubKey, filled(12, 2), filled(48, 3))));
+
+    Arrays.fill(pubKey, (byte) 1);
+    final byte[] fromBundle = bundle.keys().get(1).pubKey();
+    Arrays.fill(fromBundle, (byte) 1);
+
+    assertThat(bundle.keys().get(1).pubKey()).containsOnly(4);
+    assertThat(KeyBundleFile.fromJson(KeyBundleFile.toJson(bundle))).isEqualTo(bundle);
+  }
+
+  @Test
+  void bundlesWithTheSameContentAreEqual() {
+    assertThat(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))))
+        .isEqualTo(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))));
   }
 }

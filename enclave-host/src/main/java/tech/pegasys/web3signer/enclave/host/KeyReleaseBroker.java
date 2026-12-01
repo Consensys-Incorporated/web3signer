@@ -16,6 +16,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Creates data keys and releases them to an enclave whose evidence the provider accepts. One
@@ -28,12 +29,32 @@ public interface KeyReleaseBroker extends AutoCloseable {
    * A new data key: the plaintext for sealing, and its wrapped form for the bundle. The plaintext
    * is not copied, so that {@link #close()} zeroes the array the sealer used.
    */
-  @SuppressWarnings("ArrayRecordComponent")
-  record DataKey(byte[] plaintext, KeyBundle.Dek dek) implements AutoCloseable {
+  final class DataKey implements AutoCloseable {
+    private final byte[] plaintext;
+    private final KeyBundle.Dek dek;
+    private boolean closed;
+
+    public DataKey(final byte[] plaintext, final KeyBundle.Dek dek) {
+      this.plaintext = Objects.requireNonNull(plaintext, "plaintext");
+      this.dek = Objects.requireNonNull(dek, "dek");
+    }
+
+    /** Fails after {@link #close()}, so that a closed key can't seal under all zeros. */
+    public byte[] plaintext() {
+      if (closed) {
+        throw new IllegalStateException("The data key is closed");
+      }
+      return plaintext;
+    }
+
+    public KeyBundle.Dek dek() {
+      return dek;
+    }
 
     /** Overwrites the plaintext data key with zeros. */
     @Override
     public void close() {
+      closed = true;
       Arrays.fill(plaintext, (byte) 0);
     }
   }
