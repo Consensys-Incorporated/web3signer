@@ -83,8 +83,8 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   @Override
-  public String provider() {
-    return KeyBundle.Dek.PROVIDER_DEV;
+  public KeyBundle.Provider provider() {
+    return KeyBundle.Provider.DEV;
   }
 
   @Override
@@ -110,7 +110,7 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
         Bytes.concatenate(Bytes.wrap(sealed.nonce()), Bytes.wrap(sealed.ciphertext())).toArray();
     return new DataKey(
         dek,
-        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, KeyBundle.Dek.DEV_KEY_ID, Map.of(), wrapped));
+        new KeyBundle.Dek(KeyBundle.Provider.DEV, KeyBundle.Dek.DEV_KEY_ID, Map.of(), wrapped));
   }
 
   private byte[] unwrap(final KeyBundle.Dek dek) {

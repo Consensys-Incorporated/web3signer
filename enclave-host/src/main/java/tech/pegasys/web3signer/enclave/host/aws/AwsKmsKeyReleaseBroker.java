@@ -84,30 +84,35 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
    */
   public static AwsKmsKeyReleaseBroker forRelease(final KeyBundle.Dek dek) {
     // before reading the key id, so a dev bundle names the provider rather than a bad ARN
-    if (!dek.provider().equals(KeyBundle.Dek.PROVIDER_AWS_KMS)) {
+    if (dek.provider() != KeyBundle.Provider.AWS_KMS) {
       throw new IllegalArgumentException(
           String.format(
               "The bundle was sealed with provider %s, but the %s broker was given",
-              dek.provider(), KeyBundle.Dek.PROVIDER_AWS_KMS));
+              dek.provider().id(), KeyBundle.Provider.AWS_KMS.id()));
     }
-    return create(regionOf(dek.keyId()), null);
+    return create(keyArnParts(dek.keyId())[3], null);
   }
 
   /**
    * The region of a KMS key or alias ARN, {@code arn:<partition>:kms:<region>:<account>:key/<id>}
    * or {@code ...:alias/<name>}.
    */
-  static String regionOf(final String keyArn) {
-    return arnParts(keyArn)[3];
+  static String regionOf(final String keyOrAliasArn) {
+    return arnParts(keyOrAliasArn, "(key|alias)/.+")[3];
   }
 
   /** The root principal of the account that owns a KMS key ARN. */
   static String accountRootOf(final String keyArn) {
-    final String[] parts = arnParts(keyArn);
+    final String[] parts = keyArnParts(keyArn);
     return "arn:" + parts[1] + ":iam::" + parts[4] + ":root";
   }
 
-  private static String[] arnParts(final String keyArn) {
+  // a bundle's key id is the key ARN GenerateDataKey returned, so an alias means a hand-edited file
+  private static String[] keyArnParts(final String keyArn) {
+    return arnParts(keyArn, "key/.+");
+  }
+
+  private static String[] arnParts(final String keyArn, final String resource) {
     final String[] parts = keyArn.split(":", 6);
     if (parts.length != 6
         || !parts[0].equals("arn")
@@ -115,7 +120,7 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
         || !parts[2].equals("kms")
         || parts[3].isEmpty()
         || parts[4].isEmpty()
-        || !parts[5].matches("(key|alias)/.+")) {
+        || !parts[5].matches(resource)) {
       throw new IllegalArgumentException("Not a KMS key ARN: " + keyArn);
     }
     return parts;
@@ -128,8 +133,8 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   @Override
-  public String provider() {
-    return KeyBundle.Dek.PROVIDER_AWS_KMS;
+  public KeyBundle.Provider provider() {
+    return KeyBundle.Provider.AWS_KMS;
   }
 
   @Override
@@ -164,7 +169,7 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
       return new DataKey(
           plaintext,
           new KeyBundle.Dek(
-              KeyBundle.Dek.PROVIDER_AWS_KMS,
+              KeyBundle.Provider.AWS_KMS,
               response.keyId(),
               ENCRYPTION_CONTEXT,
               response.ciphertextBlob().asByteArray()));

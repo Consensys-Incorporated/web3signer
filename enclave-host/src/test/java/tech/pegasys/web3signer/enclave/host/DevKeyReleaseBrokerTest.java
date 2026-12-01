@@ -80,7 +80,7 @@ class DevKeyReleaseBrokerTest {
       final byte[] expected = dataKey.plaintext().clone();
 
       assertThat(expected).hasSize(Protocol.DEK_SIZE);
-      assertThat(dataKey.dek().provider()).isEqualTo(KeyBundle.Dek.PROVIDER_DEV);
+      assertThat(dataKey.dek().provider()).isEqualTo(KeyBundle.Provider.DEV);
       assertThat(open(broker.release(dataKey.dek(), devEvidence()))).isEqualTo(expected);
     }
   }
@@ -120,8 +120,7 @@ class DevKeyReleaseBrokerTest {
     for (int i = 0; i < dataKey.length; i++) {
       dataKey[i] = (byte) (0x20 + i);
     }
-    final KeyBundle.Dek dek =
-        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), wrapped);
+    final KeyBundle.Dek dek = new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), wrapped);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
       assertThat(open(broker.release(dek, devEvidence()))).isEqualTo(dataKey);
     }
@@ -130,7 +129,7 @@ class DevKeyReleaseBrokerTest {
   @Test
   void refusesAWrappedKeyNoLongerThanItsNonce() {
     final KeyBundle.Dek tooShort =
-        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), new byte[12]);
+        new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[12]);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
       assertThatThrownBy(() -> broker.release(tooShort, devEvidence()))
           .isInstanceOf(IllegalArgumentException.class)
@@ -194,7 +193,7 @@ class DevKeyReleaseBrokerTest {
   void refusesADataKeyFromAnotherProvider() {
     final KeyBundle.Dek kmsDek =
         new KeyBundle.Dek(
-            KeyBundle.Dek.PROVIDER_AWS_KMS,
+            KeyBundle.Provider.AWS_KMS,
             "arn:aws:kms:us-east-1:111122223333:key/x",
             Map.of(),
             new byte[64]);

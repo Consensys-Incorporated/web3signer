@@ -16,6 +16,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -72,12 +73,17 @@ public final class KeyBundleFile {
   private record DekJson(
       String provider, String keyId, Map<String, String> encryptionContext, String wrapped) {
     static DekJson of(final KeyBundle.Dek dek) {
-      return new DekJson(dek.provider(), dek.keyId(), dek.encryptionContext(), hex(dek.wrapped()));
+      return new DekJson(
+          dek.provider().id(), dek.keyId(), dek.encryptionContext(), hex(dek.wrapped()));
     }
 
     /** {@link KeyBundle.Dek} checks the values. */
     KeyBundle.Dek toDek() {
-      return new KeyBundle.Dek(provider, keyId, encryptionContext, unhex("dek.wrapped", wrapped));
+      return new KeyBundle.Dek(
+          KeyBundle.Provider.fromId(provider),
+          keyId,
+          encryptionContext,
+          unhex("dek.wrapped", wrapped));
     }
   }
 
@@ -193,7 +199,11 @@ public final class KeyBundleFile {
     }
   }
 
-  /** Writes the bundle file, replacing any existing one. */
+  /**
+   * Writes a new bundle file, replacing any existing one. Like any new file it gets the default
+   * permissions and the current user as owner, and a symlink at {@code file} is replaced rather
+   * than followed.
+   */
   public static void write(final KeyBundle bundle, final Path file) throws IOException {
     // synced beside it then renamed over it, so a crash leaves the old bundle or the new one
     final Path temp = file.resolveSibling(file.getFileName() + ".tmp-" + UUID.randomUUID());
@@ -202,6 +212,13 @@ public final class KeyBundleFile {
       Files.writeString(
           temp, toJson(bundle), StandardOpenOption.CREATE_NEW, StandardOpenOption.SYNC);
       Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE);
+    }
+    // so the rename survives a power loss; best effort, as Windows can't open a folder to sync it
+    try (FileChannel folder =
+        FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+      folder.force(true);
+    } catch (final IOException _) {
+      // the new bundle is in place; only whether the rename survives a crash is unknown
     }
   }
 }

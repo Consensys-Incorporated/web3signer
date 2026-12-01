@@ -51,7 +51,10 @@ public interface KeyReleaseBroker extends AutoCloseable {
       return dek;
     }
 
-    /** Overwrites the plaintext data key with zeros. */
+    /**
+     * Overwrites the plaintext data key with zeros. Best effort: copies left behind when the
+     * garbage collector moved the array are not reached.
+     */
     @Override
     public void close() {
       closed = true;
@@ -59,16 +62,16 @@ public interface KeyReleaseBroker extends AutoCloseable {
     }
   }
 
-  /** The bundle {@code provider} this broker wraps and releases data keys for. */
-  String provider();
+  /** The provider this broker wraps and releases data keys for. */
+  KeyBundle.Provider provider();
 
   /** Fails when {@code dek} was wrapped by another provider. */
   default void checkProvider(final KeyBundle.Dek dek) {
-    if (!provider().equals(dek.provider())) {
+    if (provider() != dek.provider()) {
       throw new IllegalArgumentException(
           String.format(
               "The bundle was sealed with provider %s, but the %s broker was given",
-              dek.provider(), provider()));
+              dek.provider().id(), provider().id()));
     }
   }
 
@@ -82,7 +85,7 @@ public interface KeyReleaseBroker extends AutoCloseable {
           String.format(
               "The %s broker releases data keys only to an enclave on platform %s, but the enclave"
                   + " runs %s",
-              provider(),
+              provider().id(),
               Protocol.platformName(expectedPlatform()),
               Protocol.platformName(platform)));
     }
@@ -97,7 +100,7 @@ public interface KeyReleaseBroker extends AutoCloseable {
       throw new IllegalArgumentException(
           String.format(
               "The %s broker accepts evidence type %d, but the enclave produced type %d",
-              provider(), expectedEvidenceType(), evidence.evidenceType()));
+              provider().id(), expectedEvidenceType(), evidence.evidenceType()));
     }
   }
 

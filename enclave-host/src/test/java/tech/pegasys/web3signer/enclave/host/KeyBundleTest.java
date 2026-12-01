@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 class KeyBundleTest {
   private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/0b9c";
   private static final KeyBundle.Dek DEK =
-      new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, KEY_ARN, Map.of("a", "b"), filled(20, 7));
+      new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, Map.of("a", "b"), filled(20, 7));
 
   private static byte[] filled(final int size, final int value) {
     final byte[] bytes = new byte[size];
@@ -64,32 +64,46 @@ class KeyBundleTest {
     assertThatThrownBy(() -> new KeyBundle.Dek(null, "dev", Map.of(), new byte[] {1}))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("provider");
-    assertThatThrownBy(() -> new KeyBundle.Dek("dev", null, Map.of(), new byte[] {1}))
+    assertThatThrownBy(
+            () -> new KeyBundle.Dek(KeyBundle.Provider.DEV, null, Map.of(), new byte[] {1}))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("keyId");
   }
 
   @Test
-  void dekRefusesAnUnknownProvider() {
-    assertThatThrownBy(() -> new KeyBundle.Dek("bogus", "dev", Map.of(), new byte[] {1}))
+  void providerIsFoundByItsNameInTheFile() {
+    assertThat(KeyBundle.Provider.fromId("aws-kms")).isEqualTo(KeyBundle.Provider.AWS_KMS);
+    assertThat(KeyBundle.Provider.fromId("dev")).isEqualTo(KeyBundle.Provider.DEV);
+  }
+
+  @Test
+  void providerRefusesAnUnknownName() {
+    assertThatThrownBy(() -> KeyBundle.Provider.fromId("bogus"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Unknown key bundle provider: bogus");
+    assertThatThrownBy(() -> KeyBundle.Provider.fromId("AWS_KMS"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
   void devDekNeedsTheDevKeyIdAndNoContext() {
-    assertThat(new KeyBundle.Dek("dev", "dev", Map.of(), new byte[] {1}).keyId()).isEqualTo("dev");
-    assertThatThrownBy(() -> new KeyBundle.Dek("dev", KEY_ARN, Map.of(), new byte[] {1}))
+    assertThat(new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[] {1}).keyId())
+        .isEqualTo("dev");
+    assertThatThrownBy(
+            () -> new KeyBundle.Dek(KeyBundle.Provider.DEV, KEY_ARN, Map.of(), new byte[] {1}))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("A dev data key needs keyId dev and an empty encryption context");
-    assertThatThrownBy(() -> new KeyBundle.Dek("dev", "dev", Map.of("a", "b"), new byte[] {1}))
+    assertThatThrownBy(
+            () ->
+                new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of("a", "b"), new byte[] {1}))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("A dev data key needs keyId dev and an empty encryption context");
   }
 
   @Test
   void dekRefusesAnEmptyWrappedKey() {
-    assertThatThrownBy(() -> new KeyBundle.Dek("dev", "dev", Map.of(), new byte[0]))
+    assertThatThrownBy(
+            () -> new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[0]))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("The wrapped data key is empty");
   }
@@ -119,7 +133,7 @@ class KeyBundleTest {
     final List<SealedKey> keys = new ArrayList<>(List.of(sealedKey(1)));
     final KeyBundle bundle =
         new KeyBundle(
-            new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, KEY_ARN, context, wrapped), keys);
+            new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, context, wrapped), keys);
 
     wrapped[0] = 0;
     context.put("c", "d");

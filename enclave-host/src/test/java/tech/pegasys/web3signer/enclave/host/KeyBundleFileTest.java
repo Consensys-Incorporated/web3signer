@@ -45,7 +45,7 @@ class KeyBundleFileTest {
   private static final KeyBundle BUNDLE =
       new KeyBundle(
           new KeyBundle.Dek(
-              KeyBundle.Dek.PROVIDER_AWS_KMS,
+              KeyBundle.Provider.AWS_KMS,
               "arn:aws:kms:us-east-1:111122223333:key/0b9c",
               Map.of("purpose", "web3signer-enclave-bls-keys"),
               filled(20, 7)),
@@ -162,7 +162,7 @@ class KeyBundleFileTest {
     final KeyBundle bundle =
         new KeyBundle(
             new KeyBundle.Dek(
-                KeyBundle.Dek.PROVIDER_AWS_KMS,
+                KeyBundle.Provider.AWS_KMS,
                 "arn:aws:kms:us-east-1:111122223333:key/0b9c",
                 Map.of("d", "4", "b", "2", "e", "5", "a", "1", "c", "3"),
                 filled(20, 7)),

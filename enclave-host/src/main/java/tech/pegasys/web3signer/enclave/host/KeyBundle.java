@@ -45,30 +45,48 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
     }
   }
 
+  /** Who wraps and releases a bundle's data key. */
+  public enum Provider {
+    AWS_KMS("aws-kms"),
+    DEV("dev");
+
+    private final String id;
+
+    Provider(final String id) {
+      this.id = id;
+    }
+
+    /** The name in the bundle file. */
+    public String id() {
+      return id;
+    }
+
+    static Provider fromId(final String id) {
+      return Arrays.stream(values())
+          .filter(provider -> provider.id.equals(id))
+          .findFirst()
+          .orElseThrow(() -> new IllegalArgumentException("Unknown key bundle provider: " + id));
+    }
+  }
+
   /**
    * The wrapped data key.
    *
-   * @param provider {@link #PROVIDER_AWS_KMS} or {@link #PROVIDER_DEV}
+   * @param provider who wrapped it
    * @param keyId the KMS key ARN, or {@link #DEV_KEY_ID}
    * @param encryptionContext KMS encryption context; empty for dev
    * @param wrapped the wrapped data key; copied in and out
    */
   @SuppressWarnings("ArrayRecordComponent")
   public record Dek(
-      String provider, String keyId, Map<String, String> encryptionContext, byte[] wrapped) {
-    public static final String PROVIDER_AWS_KMS = "aws-kms";
-    public static final String PROVIDER_DEV = "dev";
+      Provider provider, String keyId, Map<String, String> encryptionContext, byte[] wrapped) {
     public static final String DEV_KEY_ID = "dev";
 
     public Dek {
       Objects.requireNonNull(provider, "provider");
       Objects.requireNonNull(keyId, "keyId");
-      if (!provider.equals(PROVIDER_AWS_KMS) && !provider.equals(PROVIDER_DEV)) {
-        throw new IllegalArgumentException("Unknown key bundle provider: " + provider);
-      }
       // the dev broker binds neither, so anything else would only look meaningful
-      if (provider.equals(PROVIDER_DEV)
-          && (!keyId.equals(DEV_KEY_ID) || !encryptionContext.isEmpty())) {
+      if (provider == Provider.DEV && (!keyId.equals(DEV_KEY_ID) || !encryptionContext.isEmpty())) {
         throw new IllegalArgumentException(
             "A dev data key needs keyId dev and an empty encryption context");
       }
@@ -88,7 +106,7 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
     @Override
     public boolean equals(final Object other) {
       return other instanceof Dek that
-          && provider.equals(that.provider)
+          && provider == that.provider
           && keyId.equals(that.keyId)
           && encryptionContext.equals(that.encryptionContext)
           && Arrays.equals(wrapped, that.wrapped);

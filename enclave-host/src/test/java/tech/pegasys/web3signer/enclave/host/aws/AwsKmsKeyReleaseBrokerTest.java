@@ -79,7 +79,7 @@ class AwsKmsKeyReleaseBrokerTest {
   private static final Map<String, String> CONTEXT =
       Map.of("purpose", "web3signer-enclave-bls-keys");
   private static final KeyBundle.Dek DEK =
-      new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, KEY_ARN, CONTEXT, new byte[] {1, 2, 3});
+      new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, CONTEXT, new byte[] {1, 2, 3});
 
   private static final String SESSION_ARN =
       "arn:aws:sts::111122223333:assumed-role/signer-host/i-0abc";
@@ -142,7 +142,7 @@ class AwsKmsKeyReleaseBrokerTest {
                 .build());
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
       assertThat(dataKey.plaintext()).isEqualTo(filled32());
-      assertThat(dataKey.dek().provider()).isEqualTo("aws-kms");
+      assertThat(dataKey.dek().provider()).isEqualTo(KeyBundle.Provider.AWS_KMS);
       assertThat(dataKey.dek().keyId()).isEqualTo(KEY_ARN);
       assertThat(dataKey.dek().wrapped()).containsExactly(9, 9);
       assertThat(dataKey.dek().encryptionContext()).isEqualTo(CONTEXT);
@@ -523,7 +523,7 @@ class AwsKmsKeyReleaseBrokerTest {
   void forReleaseBuildsClientsInTheRegionOfTheKeyArn() {
     final KeyBundle.Dek euDek =
         new KeyBundle.Dek(
-            KeyBundle.Dek.PROVIDER_AWS_KMS,
+            KeyBundle.Provider.AWS_KMS,
             "arn:aws:kms:eu-west-1:111122223333:key/test",
             CONTEXT,
             new byte[] {1});
@@ -545,7 +545,7 @@ class AwsKmsKeyReleaseBrokerTest {
   @Test
   void forReleaseRefusesADevBundleByItsProvider() {
     final KeyBundle.Dek devDek =
-        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), new byte[60]);
+        new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[60]);
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.forRelease(devDek))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("The bundle was sealed with provider dev, but the aws-kms broker was given");
@@ -562,7 +562,7 @@ class AwsKmsKeyReleaseBrokerTest {
   @Test
   void policyCheckRefusesAKeyIdThatIsNotAnArnBeforeCallingKms() {
     final KeyBundle.Dek aliasDek =
-        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_AWS_KMS, "alias/test", CONTEXT, new byte[] {1});
+        new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, "alias/test", CONTEXT, new byte[] {1});
     assertThatThrownBy(() -> broker.assertEvidenceRequired(aliasDek))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Not a KMS key ARN: alias/test");
@@ -572,7 +572,7 @@ class AwsKmsKeyReleaseBrokerTest {
   @Test
   void refusesADataKeyFromAnotherProvider() {
     final KeyBundle.Dek devDek =
-        new KeyBundle.Dek(KeyBundle.Dek.PROVIDER_DEV, "dev", Map.of(), new byte[60]);
+        new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[60]);
     assertThatThrownBy(() -> broker.release(devDek, evidence(new byte[] {7})))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("The bundle was sealed with provider dev, but the aws-kms broker was given");
@@ -659,6 +659,20 @@ class AwsKmsKeyReleaseBrokerTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test
+  void aBundleKeyIdMustBeAKeyArnNotAnAlias() {
+    final String aliasArn = "arn:aws:kms:us-east-1:111122223333:alias/test";
+    final KeyBundle.Dek aliasDek =
+        new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, aliasArn, CONTEXT, new byte[] {1});
+    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.forRelease(aliasDek))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Not a KMS key ARN: " + aliasArn);
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(aliasDek))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Not a KMS key ARN: " + aliasArn);
+    verifyNoInteractions(kms, sts);
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
@@ -671,6 +685,9 @@ class AwsKmsKeyReleaseBrokerTest {
       })
   void refusesAnArnWithoutAPartitionOrAKeyOrAlias(final String arn) {
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.regionOf(arn))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Not a KMS key ARN: " + arn);
+    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.accountRootOf(arn))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Not a KMS key ARN: " + arn);
   }
