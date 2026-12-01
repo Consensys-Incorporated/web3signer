@@ -26,6 +26,8 @@ import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
+import java.security.Provider;
+import java.security.Security;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Arrays;
@@ -150,6 +152,24 @@ class KmsDekUnwrapperTest {
     final byte[] other =
         UNWRAPPER.unwrap(rsa.getPrivate(), withContentKey(TestEnvelopes.randomBytes(32)));
     assertThat(other).hasSize(32).isNotEqualTo(dek);
+  }
+
+  /**
+   * A runtime without a cipher would make every provisioning fail, and the operator would look at
+   * the KMS key policy: it must not look like a blob that did not open.
+   */
+  @Test
+  void aCipherThatTheRuntimeLacksIsAFaultOfTheSignerNotOfTheBlob() {
+    final Provider sunJce = Security.getProvider("SunJCE");
+    final int position = Arrays.asList(Security.getProviders()).indexOf(sunJce) + 1;
+    Security.removeProvider("SunJCE");
+    try {
+      assertThatThrownBy(() -> UNWRAPPER.unwrap(rsa.getPrivate(), ber))
+          .isExactlyInstanceOf(IllegalStateException.class)
+          .hasMessage("RSA/ECB/OAEPPadding is not available");
+    } finally {
+      Security.insertProviderAt(sunJce, position);
+    }
   }
 
   private static void assertUnwrapFails(final byte[] blob) {

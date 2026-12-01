@@ -33,7 +33,9 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>The content is AES-256-CBC, the only cipher KMS uses, so the RSA-wrapped content key must be
  * 32 bytes. The content is 48 bytes: the 32-byte data key and a block of PKCS#7 padding. Only the
  * first two blocks are decrypted, with {@code AES/CBC/NoPadding}, so the padding is never checked
- * and cannot act as an oracle. Every failure is the same {@link UnwrapException} without detail.
+ * and cannot act as an oracle. Every failure that depends on the blob is the same {@link
+ * UnwrapException} without detail. A cipher that the runtime lacks is a fault of the signer, not of
+ * the blob, and ends the request as an internal error.
  */
 public final class KmsDekUnwrapper implements DekUnwrapper {
   private static final int CONTENT_SIZE = 48;
@@ -53,33 +55,72 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
    */
   @Override
   public byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
-    byte[] contentKey = null;
-    byte[] iv = null;
-    Cipher aes = null;
+    final CmsEnvelopedData envelope = parse(blob);
+    if (envelope.encryptedContent().length != CONTENT_SIZE) {
+      throw new UnwrapException();
+    }
+    final byte[] contentKey = decryptContentKey(rsaKey, envelope.encryptedKey());
     try {
-      final CmsEnvelopedData envelope = CmsEnvelopedData.parse(blob);
-      if (envelope.encryptedContent().length != CONTENT_SIZE) {
-        throw new UnwrapException();
-      }
-      final Cipher oaep = Cipher.getInstance("RSA/ECB/OAEPPadding");
+      return decryptDataKey(contentKey, envelope);
+    } finally {
+      Arrays.fill(contentKey, (byte) 0);
+    }
+  }
+
+  private static CmsEnvelopedData parse(final byte[] blob) throws UnwrapException {
+    try {
+      return CmsEnvelopedData.parse(blob);
+    } catch (final CmsEnvelopedData.FormatException | RuntimeException e) {
+      throw new UnwrapException();
+    }
+  }
+
+  /** The AES key of the content, which the RSA key opens. */
+  private static byte[] decryptContentKey(final PrivateKey rsaKey, final byte[] encryptedKey)
+      throws UnwrapException {
+    final Cipher oaep = oaepCipher();
+    try {
       oaep.init(Cipher.DECRYPT_MODE, rsaKey, OAEP);
-      contentKey = oaep.doFinal(envelope.encryptedKey());
+      final byte[] contentKey = oaep.doFinal(encryptedKey);
       if (contentKey.length != CONTENT_KEY_SIZE) {
+        Arrays.fill(contentKey, (byte) 0);
         throw new UnwrapException();
       }
-      aes = Cipher.getInstance("AES/CBC/NoPadding");
-      iv = envelope.iv();
-      aes.init(Cipher.DECRYPT_MODE, new BorrowedAesKey(contentKey), new IvParameterSpec(iv));
+      return contentKey;
+    } catch (final GeneralSecurityException | RuntimeException e) {
+      throw new UnwrapException();
+    }
+  }
+
+  /** The first two blocks of the content: the data key. */
+  private static byte[] decryptDataKey(final byte[] contentKey, final CmsEnvelopedData envelope)
+      throws UnwrapException {
+    final Cipher aes = aesCbcCipher();
+    try {
+      aes.init(
+          Cipher.DECRYPT_MODE, new BorrowedAesKey(contentKey), new IvParameterSpec(envelope.iv()));
       return aes.doFinal(envelope.encryptedContent(), 0, Protocol.DEK_SIZE);
-    } catch (final Exception e) {
+    } catch (final GeneralSecurityException | RuntimeException e) {
       throw new UnwrapException();
     } finally {
-      if (contentKey != null) {
-        Arrays.fill(contentKey, (byte) 0);
-      }
-      if (aes != null) {
-        clear(aes, iv);
-      }
+      clear(aes, envelope.iv());
+    }
+  }
+
+  /** A cipher that the runtime lacks is a fault of the signer, not of the blob. */
+  private static Cipher oaepCipher() {
+    try {
+      return Cipher.getInstance("RSA/ECB/OAEPPadding");
+    } catch (final GeneralSecurityException e) {
+      throw new IllegalStateException("RSA/ECB/OAEPPadding is not available", e);
+    }
+  }
+
+  private static Cipher aesCbcCipher() {
+    try {
+      return Cipher.getInstance("AES/CBC/NoPadding");
+    } catch (final GeneralSecurityException e) {
+      throw new IllegalStateException("AES/CBC/NoPadding is not available", e);
     }
   }
 
