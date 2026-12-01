@@ -54,6 +54,6 @@ Using jblst's classes in the enclave would bring:
   image takes the one `libblst.so` it runs.
 
 The cost is a binding to maintain: the signatures in `Blst` must match the blst version that jblst
-ships. `BlstTest` checks the binding against Teku's `BLS.sign` for random keys and signing roots,
-and against the signatures of the Ethereum BLS test vectors, so a jblst upgrade that changes the C
-API fails that test.
+ships. `BlstTest` checks the binding against the signatures of the Ethereum BLS test vectors and
+one known public key, and `ProvisioningTest.provisionsKeysThatSign` against Teku's `BLS.sign` for
+random keys and signing roots, so a jblst upgrade that changes the C API fails those tests.

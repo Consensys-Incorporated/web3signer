@@ -31,6 +31,18 @@
       "matchManagers": ["gradle"],
       "minimumReleaseAge": "7 days",
       "groupName": "Renovatebot Gradle Updates"
+    },
+    {
+      "description": "The enclave image is what the KMS key policy trusts by its PCR0, and every base image digest changes it: its Dockerfile changes together with the key policy, by hand",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["docker/Dockerfile.enclave"],
+      "enabled": false
+    },
+    {
+      "description": "jblst ships the libblst.so of the enclave image, so a new version changes PCR0: it changes together with the key policy and the checksums in enclave-signer/build.gradle, by hand",
+      "matchManagers": ["gradle"],
+      "matchPackageNames": ["tech.pegasys:jblst"],
+      "enabled": false
     }
   ]
 }

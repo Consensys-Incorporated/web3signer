@@ -80,6 +80,14 @@ def enclaveNativeDirectory = providers.gradleProperty('enclaveArch')
     }
   }
 
+// SHA-256 of the libblst.so that the enclave image takes from the jblst jar (version in
+// gradle/versions.gradle). A jblst upgrade changes the library, and so the PCR0 that the KMS key
+// policy trusts: it fails here until these are changed on purpose, together with the key policy.
+def enclaveNativeSha256 = [
+  'Linux/amd64'  : '6a87d87cc982078dcf40f034f21959839d1fe20d45229d37de9c82c178f2a0ce',
+  'Linux/aarch64': 'b47e669bcd521a0cc3b5753beab0c9ddb5cc81988d5d555722de3149db75b52b',
+]
+
 // Contents of the enclave image: lib/ (this jar and enclave-protocol) and native/libblst.so
 tasks.register('enclaveImage', Sync) {
   description = 'Assembles the files of the enclave image in build/enclave-image.'
@@ -97,8 +105,16 @@ tasks.register('enclaveImage', Sync) {
   includeEmptyDirs = false
   def nativeLibrary = layout.buildDirectory.file('enclave-image/native/libblst.so')
   doLast {
-    if (!nativeLibrary.get().asFile.isFile()) {
+    def library = nativeLibrary.get().asFile
+    if (!library.isFile()) {
       throw new GradleException("libblst.so for ${enclaveNativeDirectory.get()} not found in the jblst jar")
+    }
+    def expected = enclaveNativeSha256[enclaveNativeDirectory.get()]
+    def actual = java.security.MessageDigest.getInstance('SHA-256').digest(library.bytes).encodeHex().toString()
+    if (actual != expected) {
+      throw new GradleException("libblst.so for ${enclaveNativeDirectory.get()} has SHA-256 ${actual}, expected ${expected}. " +
+        'It is the one native library that handles the keys: the jblst version, and with it these checksums ' +
+        'and the KMS key policy, change together, by hand.')
     }
   }
 }
@@ -125,6 +141,37 @@ def verifyEnclaveClasspath = tasks.register('verifyEnclaveClasspath') {
 tasks.named('check') { dependsOn verifyEnclaveClasspath }
 // The Docker build runs enclaveImage alone, so the image must not skip the guard either.
 tasks.named('enclaveImage') { dependsOn verifyEnclaveClasspath }
+
+// The version in STATUS comes from `git describe`, which does not see uncommitted changes, and the
+// PCR0 of the image is what the KMS key policy trusts. An image built from a tree that differs
+// from its commit would report a commit it does not match, so it is refused. For images that only
+// run locally (the Docker `dev` target): -PenclaveAllowDirty=true.
+def enclaveAllowDirty = providers.gradleProperty('enclaveAllowDirty').map { it == 'true' }.orElse(false)
+def enclaveTreeStatus = providers.exec {
+  commandLine 'git', '--no-optional-locks', 'status', '--porcelain'
+  workingDir = rootProject.projectDir
+  ignoreExitValue = true
+}
+tasks.register('verifyEnclaveTreeClean') {
+  description = 'Fails when the working tree differs from the commit that the image reports.'
+  group = 'verification'
+  doLast {
+    if (enclaveAllowDirty.get()) {
+      return
+    }
+    def status = enclaveTreeStatus.result.get().exitValue == 0 ? enclaveTreeStatus.standardOutput.asText.get().stripTrailing() : null
+    if (status == null) {
+      throw new GradleException('Cannot tell whether the working tree is clean: git status failed. ' +
+        'Build the enclave image from a git checkout, or pass -PenclaveAllowDirty=true for a local image.')
+    }
+    if (!status.isEmpty()) {
+      throw new GradleException("The working tree has changes that no commit holds, so the version of the enclave image " +
+        "would name a commit that it does not match. Commit or stash them (Docker: --build-arg ALLOW_DIRTY=true " +
+        "for a local `dev` image):\n${status}")
+    }
+  }
+}
+tasks.named('enclaveImage') { dependsOn 'verifyEnclaveTreeClean' }
 
 // Doclint as for the rest of the repository, except for missing comments.
 javadoc {
