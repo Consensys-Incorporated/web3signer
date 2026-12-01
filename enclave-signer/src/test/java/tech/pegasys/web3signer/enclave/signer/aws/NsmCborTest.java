@@ -33,6 +33,56 @@ class NsmCborTest {
             "a16b4174746573746174696f6ea369757365725f64617461420909656e6f6e6365f66a7075626c69635f6b65794107");
   }
 
+  /** The head of a byte string changes form at 24, 256 and 65,536 bytes. */
+  @ParameterizedTest
+  @CsvSource({
+    "0,40",
+    "23,57",
+    "24,5818",
+    "255,58ff",
+    "256,590100",
+    "65535,59ffff",
+    "65536,5a00010000"
+  })
+  void aByteStringHasTheShortestHeadForItsLength(final int length, final String head) {
+    // the nonce is the one value of the request that the host chooses
+    final byte[] request = NsmCbor.attestationRequest(null, new byte[length], new byte[1]);
+
+    assertThat(HEX.formatHex(request))
+        .contains("656e6f6e6365" + head + "00".repeat(length) + "6a7075626c69635f6b6579");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "0,40",
+    "23,57",
+    "24,5818",
+    "255,58ff",
+    "256,590100",
+    "65535,59ffff",
+    "65536,5a00010000"
+  })
+  void aDocumentIsReadWhateverTheFormOfItsHead(final int length, final String head)
+      throws Exception {
+    final byte[] response =
+        HEX.parseHex("a16b4174746573746174696f6ea168646f63756d656e74" + head + "07".repeat(length));
+    final byte[] document = new byte[length];
+    java.util.Arrays.fill(document, (byte) 7);
+
+    assertThat(NsmCbor.attestationDocument(response)).isEqualTo(document);
+  }
+
+  @Test
+  void aDocumentShorterThanItsHeadSaysIsTruncated() {
+    // 24 bytes announced in the one-byte form, 23 present
+    final byte[] response =
+        HEX.parseHex("a16b4174746573746174696f6ea168646f63756d656e74" + "5818" + "07".repeat(23));
+
+    assertThatThrownBy(() -> NsmCbor.attestationDocument(response))
+        .isInstanceOf(NsmCbor.NsmException.class)
+        .hasMessage("truncated NSM response");
+  }
+
   @Test
   void encodesTheRequestThisSignerSends() {
     assertThat(
