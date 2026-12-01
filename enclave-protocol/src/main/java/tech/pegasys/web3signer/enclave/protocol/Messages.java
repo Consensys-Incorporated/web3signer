@@ -98,6 +98,9 @@ public final class Messages {
   public record SealedKey(byte[] pubKey, byte[] nonce, byte[] ciphertext) {
 
     public SealedKey {
+      Objects.requireNonNull(pubKey, "pubKey");
+      Objects.requireNonNull(nonce, "nonce");
+      Objects.requireNonNull(ciphertext, "ciphertext");
       if (pubKey.length != PUBLIC_KEY_SIZE
           || nonce.length != SEALED_NONCE_SIZE
           || ciphertext.length != SEALED_CIPHERTEXT_SIZE) {

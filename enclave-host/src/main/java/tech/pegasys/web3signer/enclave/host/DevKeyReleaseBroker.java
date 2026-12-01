@@ -27,6 +27,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.interfaces.RSAPublicKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -55,6 +56,8 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
   private static final byte[] WRAP_AAD =
       "web3signer-enclave-dev-dek".getBytes(StandardCharsets.US_ASCII);
 
+  private static final int MIN_RELEASE_KEY_BITS = 2048;
+
   private final byte[] masterKey;
   private final SecureRandom random = new SecureRandom();
   // guarded by this, so close() can't zero the key while a call is using it
@@ -63,6 +66,10 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
   public DevKeyReleaseBroker(final byte[] masterKey) {
     if (masterKey.length != 32) {
       throw new IllegalArgumentException("The dev master key must be 32 bytes");
+    }
+    // AesGcm refuses it later anyway, with an error that would point at a closed key
+    if (Arrays.equals(masterKey, new byte[32])) {
+      throw new IllegalArgumentException("The dev master key is all zeros");
     }
     this.masterKey = masterKey.clone();
   }
@@ -123,11 +130,18 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
         new AesGcm.Sealed(
             Arrays.copyOfRange(wrapped, 0, AesGcm.NONCE_SIZE),
             Arrays.copyOfRange(wrapped, AesGcm.NONCE_SIZE, wrapped.length));
+    final byte[] dataKey;
     try (AesGcm gcm = new AesGcm(masterKey)) {
-      return gcm.open(WRAP_AAD, sealed);
+      dataKey = gcm.open(WRAP_AAD, sealed);
     } catch (final GeneralSecurityException e) {
       throw new IllegalArgumentException("The dev master key does not open this bundle's data key");
     }
+    if (dataKey.length != Protocol.DEK_SIZE) {
+      Arrays.fill(dataKey, (byte) 0);
+      throw new IllegalArgumentException(
+          "The wrapped data key holds " + dataKey.length + " bytes, not " + Protocol.DEK_SIZE);
+    }
+    return dataKey;
   }
 
   @Override
@@ -165,7 +179,14 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
 
   private PublicKey rsaPublicKey(final byte[] releaseKey) {
     try {
-      return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(releaseKey));
+      final PublicKey key =
+          KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(releaseKey));
+      // as KMS, which takes RSA_2048 and up
+      if (((RSAPublicKey) key).getModulus().bitLength() < MIN_RELEASE_KEY_BITS) {
+        throw new IllegalArgumentException(
+            "The release key must be RSA with at least " + MIN_RELEASE_KEY_BITS + " bits");
+      }
+      return key;
     } catch (final InvalidKeySpecException e) {
       throw new IllegalArgumentException("The release key is not an RSA public key", e);
     } catch (final NoSuchAlgorithmException e) {

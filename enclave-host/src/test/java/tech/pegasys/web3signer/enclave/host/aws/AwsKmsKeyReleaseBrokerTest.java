@@ -66,6 +66,7 @@ import software.amazon.awssdk.services.kms.model.DecryptResponse;
 import software.amazon.awssdk.services.kms.model.DryRunOperationException;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
+import software.amazon.awssdk.services.kms.model.GrantConstraints;
 import software.amazon.awssdk.services.kms.model.GrantOperation;
 import software.amazon.awssdk.services.kms.model.KeyEncryptionMechanism;
 import software.amazon.awssdk.services.kms.model.KmsException;
@@ -105,7 +106,10 @@ class AwsKmsKeyReleaseBrokerTest {
     final ArgumentCaptor<CreateGrantRequest> grants =
         ArgumentCaptor.forClass(CreateGrantRequest.class);
     verify(kms, atLeastOnce()).createGrant(grants.capture());
-    return grants.getAllValues().stream().map(CreateGrantRequest::granteePrincipal).toList();
+    return grants.getAllValues().stream()
+        .map(CreateGrantRequest::granteePrincipal)
+        .distinct()
+        .toList();
   }
 
   private static Evidence evidence(final byte[] document) {
@@ -388,15 +392,20 @@ class AwsKmsKeyReleaseBrokerTest {
 
     final ArgumentCaptor<CreateGrantRequest> grants =
         ArgumentCaptor.forClass(CreateGrantRequest.class);
-    verify(kms, times(3)).createGrant(grants.capture());
+    verify(kms, times(9)).createGrant(grants.capture());
     assertThat(grants.getAllValues())
         .allSatisfy(
             grant -> {
               assertThat(grant.dryRun()).isTrue();
               assertThat(grant.keyId()).isEqualTo(KEY_ARN);
               assertThat(grant.operations()).containsExactly(GrantOperation.DECRYPT);
-              assertThat(grant.constraints().encryptionContextEquals()).isEqualTo(CONTEXT);
             });
+    assertThat(grants.getAllValues().subList(0, 3))
+        .extracting(CreateGrantRequest::constraints)
+        .containsExactly(
+            null,
+            GrantConstraints.builder().encryptionContextEquals(CONTEXT).build(),
+            GrantConstraints.builder().encryptionContextSubset(CONTEXT).build());
     assertThat(grantees()).containsExactly(SESSION_ARN, ROLE_ARN, ROOT_ARN);
   }
 
@@ -416,6 +425,40 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("This principal can obtain the data key with CreateGrant");
+  }
+
+  @Test
+  void policyCheckFailsWhenOnlyASubsetConstrainedGrantWouldSucceed() {
+    denyAllDryRuns();
+    when(kms.createGrant(any(CreateGrantRequest.class)))
+        .thenAnswer(
+            call -> {
+              final CreateGrantRequest grant = call.getArgument(0);
+              if (grant.constraints() != null && grant.constraints().hasEncryptionContextSubset()) {
+                throw DryRunOperationException.builder().message("would succeed").build();
+              }
+              throw kmsError("AccessDeniedException");
+            });
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            "This principal can obtain the data key with CreateGrant to "
+                + SESSION_ARN
+                + " with EncryptionContextSubset without attestation; fix the KMS key policy");
+  }
+
+  @Test
+  void policyCheckRefusesAMultiRegionKeyBeforeCallingAws() {
+    final KeyBundle.Dek multiRegion =
+        new KeyBundle.Dek(
+            KeyBundle.Provider.AWS_KMS,
+            "arn:aws:kms:us-east-1:111122223333:key/mrk-1234abcd12ab34cd56ef1234567890ab",
+            CONTEXT,
+            new byte[] {1});
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(multiRegion))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("The bundle's KMS key is a multi-Region key");
+    verifyNoInteractions(kms, sts);
   }
 
   @Test
@@ -459,6 +502,7 @@ class AwsKmsKeyReleaseBrokerTest {
         .hasMessage(
             "This principal can obtain the data key with CreateGrant to "
                 + ROLE_ARN
+                + " with no constraint"
                 + " without attestation; fix the KMS key policy");
   }
 
@@ -525,7 +569,9 @@ class AwsKmsKeyReleaseBrokerTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
             "This principal can obtain the data key with "
-                + (operation.equals("CreateGrant") ? "CreateGrant to " + SESSION_ARN : operation)
+                + (operation.equals("CreateGrant")
+                    ? "CreateGrant to " + SESSION_ARN + " with no constraint"
+                    : operation)
                 + " without attestation; fix the KMS key policy");
   }
 
@@ -669,20 +715,11 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:sts::111122223333:assumed-role//s"))
         .isEmpty();
     assertThat(AwsKmsKeyReleaseBroker.roleOf("not-an-arn")).isEmpty();
-  }
-
-  @Test
-  void regionComesFromTheKeyArn() {
-    assertThat(AwsKmsKeyReleaseBroker.regionOf(KEY_ARN)).isEqualTo("us-east-1");
-    assertThat(AwsKmsKeyReleaseBroker.regionOf("arn:aws-cn:kms:cn-north-1:111122223333:key/x"))
-        .isEqualTo("cn-north-1");
-    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.regionOf("alias/test"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Not a KMS key ARN: alias/test");
-    assertThat(AwsKmsKeyReleaseBroker.regionOf("arn:aws:kms:eu-west-1:111122223333:alias/test"))
-        .isEqualTo("eu-west-1");
-    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.regionOf("arn:aws:s3:us-east-1:111:bucket/x"))
-        .isInstanceOf(IllegalArgumentException.class);
+    // each check on its own: an IAM ARN shaped like a session, an STS ARN that isn't one
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:iam::111122223333:assumed-role/x/s"))
+        .isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:sts::111122223333:federated-user/x/s"))
+        .isEmpty();
   }
 
   @Test
@@ -698,17 +735,19 @@ class AwsKmsKeyReleaseBrokerTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
-        "arn::kms:us-east-1:111122223333:key/x",
-        "arn:aws:kms:us-east-1:111122223333:",
+        "foo:aws:kms:us-east-1:111122223333:key/k",
+        "arn::kms:us-east-1:111122223333:key/k",
+        "arn:aws:s3:us-east-1:111122223333:key/k",
+        "arn:aws:kms::111122223333:key/k",
+        "arn:aws:kms:us east-1:111122223333:key/k",
+        "arn:aws:kms:us-east-1:1111:key/k",
+        "arn:aws:kms:us-east-1:111122223333:alias/k",
         "arn:aws:kms:us-east-1:111122223333:key/",
-        "arn:aws:kms:us-east-1:111122223333:alias/",
-        "arn:aws:kms:us-east-1:111122223333:grant/x",
-        "arn:aws:kms:us-east-1:111122223333:x"
+        "arn:aws:kms:us-east-1:111122223333:key/k\n",
+        "x arn:aws:kms:us-east-1:111122223333:key/k",
+        "arn:aws:kms:us-east-1:111122223333:key/k x"
       })
-  void refusesAnArnWithoutAPartitionOrAKeyOrAlias(final String arn) {
-    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.regionOf(arn))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Not a KMS key ARN: " + arn);
+  void refusesAnythingButAKeyArn(final String arn) {
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.accountRootOf(arn))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Not a KMS key ARN: " + arn);

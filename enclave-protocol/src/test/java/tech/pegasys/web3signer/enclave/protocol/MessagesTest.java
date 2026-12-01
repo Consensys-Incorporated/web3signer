@@ -564,4 +564,17 @@ class MessagesTest {
     otherNonce[0] = 1;
     assertThat(new SealedKey(new byte[48], otherNonce, new byte[48])).isNotEqualTo(sealedKey());
   }
+
+  @Test
+  void sealedKeyNamesANullField() {
+    assertThatThrownBy(() -> new SealedKey(null, new byte[12], new byte[48]))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("pubKey");
+    assertThatThrownBy(() -> new SealedKey(new byte[48], null, new byte[48]))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("nonce");
+    assertThatThrownBy(() -> new SealedKey(new byte[48], new byte[12], null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("ciphertext");
+  }
 }

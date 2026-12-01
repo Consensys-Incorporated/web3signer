@@ -491,4 +491,16 @@ class KeyBundleFileTest {
     }
     assertThat(KeyBundleFile.read(file)).isEqualTo(bundle);
   }
+
+  @Test
+  void untrustedValuesInParseErrorsAreEscapedAndShort() {
+    final String longVersion = bundle("\"" + "9".repeat(1000) + "\"", "{}", "", "");
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(longVersion))
+        .hasMessage("Unsupported key bundle version: \"" + "9".repeat(63) + "...");
+    final String newlineKey =
+        bundle("1", dek("\"dev\"", "{\"a\\nINFO forged\":1}", "0x010203"), KEY, "");
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(newlineKey))
+        .hasMessageStartingWith(
+            "Key bundle is not valid at `dek.encryptionContext.a\\u000aINFO forged`:");
+  }
 }

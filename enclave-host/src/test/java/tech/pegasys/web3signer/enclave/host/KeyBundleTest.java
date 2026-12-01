@@ -171,16 +171,23 @@ class KeyBundleTest {
       strings = {
         "",
         "alias/test",
-        "arn:aws:kms:us-east-1:111122223333:alias/test",
+        "foo:aws:kms:us-east-1:111122223333:key/k",
+        "arn::kms:us-east-1:111122223333:key/k",
+        "arn:aws:s3:us-east-1:111122223333:key/k",
+        "arn:aws:kms::111122223333:key/k",
+        "arn:aws:kms:us east-1:111122223333:key/k",
+        "arn:aws:kms:us-east-1:1111:key/k",
+        "arn:aws:kms:us-east-1:111122223333:alias/k",
         "arn:aws:kms:us-east-1:111122223333:key/",
-        "arn::kms:us-east-1:111122223333:key/x",
-        "arn:aws:s3:us-east-1:111122223333:key/x"
+        "arn:aws:kms:us-east-1:111122223333:key/k\n",
+        "x arn:aws:kms:us-east-1:111122223333:key/k",
+        "arn:aws:kms:us-east-1:111122223333:key/k x"
       })
   void awsKmsDekNeedsAKeyArn(final String keyId) {
     assertThatThrownBy(
             () -> new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, keyId, Map.of(), new byte[] {1}))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("An aws-kms data key needs a KMS key ARN, not " + keyId);
+        .hasMessage("An aws-kms data key needs a KMS key ARN, not " + KeyBundle.shown(keyId));
   }
 
   @Test
@@ -188,5 +195,40 @@ class KeyBundleTest {
     assertThat(new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, Map.of(), new byte[] {1, 2}))
         .hasToString(
             "Dek[provider=aws-kms, keyId=" + KEY_ARN + ", encryptionContext={}, wrapped=0x0102]");
+  }
+
+  @Test
+  void nullFieldsAreNamed() {
+    assertThatThrownBy(() -> new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", null, new byte[] {1}))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("encryptionContext");
+    assertThatThrownBy(() -> new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("wrapped");
+    assertThatThrownBy(() -> new KeyBundle(DEK, null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("keys");
+    assertThatThrownBy(() -> new KeyReleaseBroker.DataKey(null, DEK))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("plaintext");
+  }
+
+  @Test
+  void shownEscapesAndShortens() {
+    assertThat(KeyBundle.shown("arn:aws:kms:x")).isEqualTo("arn:aws:kms:x");
+    assertThat(KeyBundle.shown("a\nFAKE\u2028b\u00e9")).isEqualTo("a\\u000aFAKE\\u2028b\\u00e9");
+    assertThat(KeyBundle.shown("x".repeat(100))).isEqualTo("x".repeat(64) + "...");
+    assertThat(KeyBundle.shown("x".repeat(64))).isEqualTo("x".repeat(64));
+  }
+
+  @Test
+  void untrustedValuesInErrorsAreEscaped() {
+    assertThatThrownBy(() -> KeyBundle.Provider.fromId("dev\nINFO forged"))
+        .hasMessage("Unknown key bundle provider: dev\\u000aINFO forged");
+    assertThatThrownBy(
+            () ->
+                new KeyBundle.Dek(
+                    KeyBundle.Provider.AWS_KMS, "k".repeat(1000), Map.of(), new byte[] {1}))
+        .hasMessage("An aws-kms data key needs a KMS key ARN, not " + "k".repeat(64) + "...");
   }
 }

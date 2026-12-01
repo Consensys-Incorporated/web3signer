@@ -35,7 +35,7 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
 
   public KeyBundle {
     Objects.requireNonNull(dek, "dek");
-    keys = List.copyOf(keys);
+    keys = List.copyOf(Objects.requireNonNull(keys, "keys"));
     final Set<String> pubKeys = new HashSet<>();
     for (final SealedKey key : keys) {
       final String pubKey = HexFormat.of().formatHex(key.pubKey());
@@ -66,8 +66,33 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
       return Arrays.stream(values())
           .filter(provider -> provider.id.equals(id))
           .findFirst()
-          .orElseThrow(() -> new IllegalArgumentException("Unknown key bundle provider: " + id));
+          .orElseThrow(
+              () -> new IllegalArgumentException("Unknown key bundle provider: " + shown(id)));
     }
+  }
+
+  private static final int SHOWN_LENGTH = 64;
+
+  /**
+   * {@code value} made safe to put in an error message: escaped to printable ASCII so it can't
+   * break a log line, and cut short so a large file can't make a large message.
+   */
+  static String shown(final String value) {
+    final StringBuilder shown = new StringBuilder();
+    value
+        .codePoints()
+        .limit(SHOWN_LENGTH)
+        .forEach(
+            c -> {
+              if (c >= 0x20 && c < 0x7f) {
+                shown.appendCodePoint(c);
+              } else {
+                shown.append(String.format("\\u%04x", c));
+              }
+            });
+    return value.codePointCount(0, value.length()) > SHOWN_LENGTH
+        ? shown + "..."
+        : shown.toString();
   }
 
   /**
@@ -82,19 +107,26 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
   public record Dek(
       Provider provider, String keyId, Map<String, String> encryptionContext, byte[] wrapped) {
     public static final String DEV_KEY_ID = "dev";
-    // the key ARN GenerateDataKey returns, never an alias
-    private static final Pattern KMS_KEY_ARN = Pattern.compile("arn:[^:]+:kms:[^:]+:[^:]+:key/.+");
+
+    /** A KMS key ARN, as GenerateDataKey returns it; never an alias. */
+    public static final Pattern KMS_KEY_ARN =
+        Pattern.compile(
+            "arn:(?<partition>[a-z0-9-]+):kms:(?<region>[a-z0-9-]+):(?<account>\\d{12})"
+                + ":key/(?<keyId>[A-Za-z0-9-]+)");
 
     public Dek {
       Objects.requireNonNull(provider, "provider");
       Objects.requireNonNull(keyId, "keyId");
+      Objects.requireNonNull(encryptionContext, "encryptionContext");
+      Objects.requireNonNull(wrapped, "wrapped");
       // the dev broker binds neither, so anything else would only look meaningful
       if (provider == Provider.DEV && (!keyId.equals(DEV_KEY_ID) || !encryptionContext.isEmpty())) {
         throw new IllegalArgumentException(
             "A dev data key needs keyId dev and an empty encryption context");
       }
       if (provider == Provider.AWS_KMS && !KMS_KEY_ARN.matcher(keyId).matches()) {
-        throw new IllegalArgumentException("An aws-kms data key needs a KMS key ARN, not " + keyId);
+        throw new IllegalArgumentException(
+            "An aws-kms data key needs a KMS key ARN, not " + shown(keyId));
       }
       if (wrapped.length == 0) {
         throw new IllegalArgumentException("The wrapped data key is empty");

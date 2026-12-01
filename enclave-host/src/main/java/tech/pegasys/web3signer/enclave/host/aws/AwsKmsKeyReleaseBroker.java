@@ -17,12 +17,14 @@ import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -35,7 +37,6 @@ import software.amazon.awssdk.services.kms.model.DecryptResponse;
 import software.amazon.awssdk.services.kms.model.DryRunOperationException;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
-import software.amazon.awssdk.services.kms.model.GrantConstraints;
 import software.amazon.awssdk.services.kms.model.GrantConstraints;
 import software.amazon.awssdk.services.kms.model.GrantOperation;
 import software.amazon.awssdk.services.kms.model.KeyEncryptionMechanism;
@@ -93,40 +94,22 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
               "The bundle was sealed with provider %s, but the %s broker was given",
               dek.provider().id(), KeyBundle.Provider.AWS_KMS.id()));
     }
-    return create(keyArnParts(dek.keyId())[3], null);
-  }
-
-  /**
-   * The region of a KMS key or alias ARN, {@code arn:<partition>:kms:<region>:<account>:key/<id>}
-   * or {@code ...:alias/<name>}.
-   */
-  static String regionOf(final String keyOrAliasArn) {
-    return arnParts(keyOrAliasArn, "(key|alias)/.+")[3];
+    return create(keyArn(dek.keyId()).group("region"), null);
   }
 
   /** The root principal of the account that owns a KMS key ARN. */
   static String accountRootOf(final String keyArn) {
-    final String[] parts = keyArnParts(keyArn);
-    return "arn:" + parts[1] + ":iam::" + parts[4] + ":root";
+    final Matcher arn = keyArn(keyArn);
+    return "arn:" + arn.group("partition") + ":iam::" + arn.group("account") + ":root";
   }
 
-  // a bundle's key id is the key ARN GenerateDataKey returned, so an alias means a hand-edited file
-  private static String[] keyArnParts(final String keyArn) {
-    return arnParts(keyArn, "key/.+");
-  }
-
-  private static String[] arnParts(final String keyArn, final String resource) {
-    final String[] parts = keyArn.split(":", 6);
-    if (parts.length != 6
-        || !parts[0].equals("arn")
-        || parts[1].isEmpty()
-        || !parts[2].equals("kms")
-        || parts[3].isEmpty()
-        || parts[4].isEmpty()
-        || !parts[5].matches(resource)) {
+  // Dek already refuses anything else; checked again as the key id decides where we call
+  private static Matcher keyArn(final String keyArn) {
+    final Matcher arn = KeyBundle.Dek.KMS_KEY_ARN.matcher(keyArn);
+    if (!arn.matches()) {
       throw new IllegalArgumentException("Not a KMS key ARN: " + keyArn);
     }
-    return parts;
+    return arn;
   }
 
   /** The regions the clients were built for. */
@@ -162,7 +145,7 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
                 .keySpec(DataKeySpec.AES_256)
                 .encryptionContext(ENCRYPTION_CONTEXT)
                 .build());
-    // the SDK's own array, so that closing the data key also wipes it
+    // the array the SDK hands back, so that closing the data key also wipes it
     final byte[] plaintext = response.plaintext().asByteArrayUnsafe();
     try {
       if (plaintext.length != Protocol.DEK_SIZE) {
@@ -240,11 +223,20 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     checkProvider(dek);
     // before any AWS call, so a key id that is not an ARN fails first
     final String accountRoot = accountRootOf(dek.keyId());
+    // a replica in another region decrypts the same ciphertext under its own key policy
+    if (keyArn(dek.keyId()).group("keyId").startsWith("mrk-")) {
+      throw new IllegalStateException(
+          "The bundle's KMS key is a multi-Region key, and its replicas have key policies this"
+              + " check can't see; seal with a single-Region key");
+    }
     assertDenied("Decrypt", () -> kms.decrypt(decryptRequest(dek).dryRun(true).build()));
     assertDenied("ReEncrypt", () -> kms.reEncrypt(reEncryptDryRun(dek)));
     for (final String grantee : grantees(accountRoot)) {
-      assertDenied(
-          "CreateGrant to " + grantee, () -> kms.createGrant(createGrantDryRun(dek, grantee)));
+      for (final GrantConstraints constraints : grantConstraints(dek)) {
+        assertDenied(
+            "CreateGrant to " + grantee + " with " + describe(constraints),
+            () -> kms.createGrant(createGrantDryRun(dek, grantee, constraints)));
+      }
     }
   }
 
@@ -322,25 +314,44 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   /**
-   * A grant of {@code Decrypt}, since grants carry no attestation condition. It is constrained to
-   * the bundle's encryption context, so a policy that only allows grants under that context is
-   * caught. A policy that only allows grants to some other grantee, or only grants of other
-   * operations such as {@code ReEncryptFrom}, is not caught.
+   * A grant of {@code Decrypt}, since grants carry no attestation condition. A policy that only
+   * allows grants to some other grantee, or only grants of other operations such as {@code
+   * ReEncryptFrom}, is not caught.
    */
   private static CreateGrantRequest createGrantDryRun(
-      final KeyBundle.Dek dek, final String grantee) {
-    final CreateGrantRequest.Builder request =
-        CreateGrantRequest.builder()
-            .keyId(dek.keyId())
-            .granteePrincipal(grantee)
-            .operations(GrantOperation.DECRYPT)
-            .dryRun(true);
-    // with no context there is nothing to constrain the grant to
+      final KeyBundle.Dek dek, final String grantee, final GrantConstraints constraints) {
+    return CreateGrantRequest.builder()
+        .keyId(dek.keyId())
+        .granteePrincipal(grantee)
+        .operations(GrantOperation.DECRYPT)
+        .constraints(constraints)
+        .dryRun(true)
+        .build();
+  }
+
+  /**
+   * Each form a grant's constraint can take, null for none, since a policy may allow only one of
+   * them. With no context there is nothing to constrain a grant to.
+   */
+  private static List<GrantConstraints> grantConstraints(final KeyBundle.Dek dek) {
+    final List<GrantConstraints> forms = new ArrayList<>();
+    forms.add(null);
     if (!dek.encryptionContext().isEmpty()) {
-      request.constraints(
+      forms.add(
           GrantConstraints.builder().encryptionContextEquals(dek.encryptionContext()).build());
+      forms.add(
+          GrantConstraints.builder().encryptionContextSubset(dek.encryptionContext()).build());
     }
-    return request.build();
+    return forms;
+  }
+
+  private static String describe(final GrantConstraints constraints) {
+    if (constraints == null) {
+      return "no constraint";
+    }
+    return constraints.hasEncryptionContextEquals()
+        ? "EncryptionContextEquals"
+        : "EncryptionContextSubset";
   }
 
   /** The part of the release request the dry run must share, so it checks the same thing. */

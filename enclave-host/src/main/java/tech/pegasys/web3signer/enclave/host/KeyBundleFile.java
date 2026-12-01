@@ -135,7 +135,8 @@ public final class KeyBundleFile {
       final JsonNode version = tree.path("version");
       if (!version.isInt() || version.intValue() != VERSION) {
         throw new IllegalArgumentException(
-            "Unsupported key bundle version: " + (version.isMissingNode() ? "none" : version));
+            "Unsupported key bundle version: "
+                + (version.isMissingNode() ? "none" : KeyBundle.shown(version.toString())));
       }
       file = MAPPER.treeToValue(tree, FileJson.class);
     } catch (final JsonProcessingException e) {
@@ -160,7 +161,11 @@ public final class KeyBundleFile {
   private static String where(final JsonProcessingException e) {
     if (e instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
       return mapping.getPath().stream()
-          .map(r -> r.getFieldName() != null ? r.getFieldName() : String.valueOf(r.getIndex()))
+          .map(
+              r ->
+                  r.getFieldName() != null
+                      ? KeyBundle.shown(r.getFieldName())
+                      : String.valueOf(r.getIndex()))
           .collect(Collectors.joining(".", " at `", "`"));
     }
     final JsonLocation location = e.getLocation();

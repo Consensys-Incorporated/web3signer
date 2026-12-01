@@ -20,11 +20,14 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
@@ -35,6 +38,7 @@ import org.bouncycastle.asn1.pkcs.RSAESOAEPparams;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cms.CMSAlgorithm;
 import org.bouncycastle.cms.CMSEnvelopedData;
+import org.bouncycastle.cms.KeyTransRecipientId;
 import org.bouncycastle.cms.RecipientInformation;
 import org.bouncycastle.cms.jcajce.JceKeyTransEnvelopedRecipient;
 import org.junit.jupiter.api.BeforeAll;
@@ -95,6 +99,9 @@ class DevKeyReleaseBrokerTest {
           envelope.getRecipientInfos().getRecipients().iterator().next();
 
       assertThat(envelope.getEncryptionAlgOID()).isEqualTo(CMSAlgorithm.AES256_CBC.getId());
+      assertThat(((KeyTransRecipientId) recipient.getRID()).getSubjectKeyIdentifier())
+          .isEqualTo(
+              MessageDigest.getInstance("SHA-256").digest(releaseKey.getPublic().getEncoded()));
       assertThat(recipient.getKeyEncryptionAlgOID())
           .isEqualTo(PKCSObjectIdentifiers.id_RSAES_OAEP.getId());
       final RSAESOAEPparams oaep =
@@ -295,6 +302,47 @@ class DevKeyReleaseBrokerTest {
             .isInstanceOf(IllegalStateException.class)
             .hasMessage("The AES-GCM key is all zeros; was it closed?");
       }
+    }
+  }
+
+  @Test
+  void refusesAReleaseKeyUnder2048Bits() throws Exception {
+    final KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+    generator.initialize(1024);
+    final byte[] spki = generator.generateKeyPair().getPublic().getEncoded();
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1));
+        DataKey dataKey = broker.newDataKey()) {
+      assertThatThrownBy(
+              () -> broker.release(dataKey.dek(), new Evidence(Protocol.EVIDENCE_DEV, spki, spki)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("The release key must be RSA with at least 2048 bits");
+    }
+  }
+
+  @Test
+  void refusesAnAllZeroMasterKey() {
+    assertThatThrownBy(() -> new DevKeyReleaseBroker(new byte[32]))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("The dev master key is all zeros");
+  }
+
+  @Test
+  void refusesAWrappedKeyThatIsNot32Bytes() throws Exception {
+    final byte[] wrapped;
+    try (AesGcm gcm = new AesGcm(masterKey(1))) {
+      final AesGcm.Sealed sealed =
+          gcm.seal("web3signer-enclave-dev-dek".getBytes(StandardCharsets.US_ASCII), new byte[5]);
+      wrapped =
+          ByteBuffer.allocate(sealed.nonce().length + sealed.ciphertext().length)
+              .put(sealed.nonce())
+              .put(sealed.ciphertext())
+              .array();
+    }
+    final KeyBundle.Dek dek = new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), wrapped);
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
+      assertThatThrownBy(() -> broker.release(dek, devEvidence()))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("The wrapped data key holds 5 bytes, not 32");
     }
   }
 
