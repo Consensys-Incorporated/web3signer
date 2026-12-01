@@ -57,7 +57,6 @@ final class CmsEnvelopedData {
   private static final int MAX_DEPTH = 12;
   private static final int SEQUENCE = 0x30;
   private static final int SET = 0x31;
-  private static final int INTEGER = 0x02;
   private static final int OCTET_STRING = 0x04;
   private static final int OID = 0x06;
   private static final int CONTEXT_0_CONSTRUCTED = 0xa0;
@@ -154,7 +153,7 @@ final class CmsEnvelopedData {
     require(contentInfo.next(OID).contentEquals(OID_ENVELOPED_DATA), "not an EnvelopedData");
     final Cursor envelopedData =
         contentInfo.next(CONTEXT_0_CONSTRUCTED).children().next(SEQUENCE).children();
-    envelopedData.next(INTEGER); // version
+    envelopedData.next(); // version
     Element recipientInfos = envelopedData.next();
     if (recipientInfos.tag() == CONTEXT_0_CONSTRUCTED) { // originatorInfo
       recipientInfos = envelopedData.next();
@@ -162,14 +161,14 @@ final class CmsEnvelopedData {
     require(recipientInfos.tag() == SET, "unexpected tag");
 
     final Cursor recipient = recipientInfos.children().next(SEQUENCE).children();
-    recipient.next(INTEGER); // version
+    recipient.next(); // version
     recipient.next(); // rid
     final Cursor keyAlgorithm = recipient.next(SEQUENCE).children();
     require(keyAlgorithm.next(OID).contentEquals(OID_RSAES_OAEP), "key encryption is not RSA-OAEP");
     final Element encryptedKey = recipient.next(OCTET_STRING);
 
     final Cursor encryptedContentInfo = envelopedData.next(SEQUENCE).children();
-    encryptedContentInfo.next(OID); // contentType
+    encryptedContentInfo.next(); // contentType
     final Cursor contentAlgorithm = encryptedContentInfo.next(SEQUENCE).children();
     require(
         contentAlgorithm.next(OID).contentEquals(OID_AES256_CBC),

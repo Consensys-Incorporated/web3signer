@@ -24,10 +24,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -62,15 +65,20 @@ class CmsEnvelopedDataTest {
    * The message as KMS sends it, with each part replaceable. Lengths are indefinite or definite.
    */
   private static final class Envelope {
+    int contentInfoTag = SEQUENCE;
     byte[] contentType = oid(ENVELOPED_DATA);
+    int explicitTag = CONTEXT_0;
+    int envelopedTag = SEQUENCE;
     byte[] version = integer(2);
     byte[] originatorInfo = {};
     int recipientInfosTag = SET;
+    int recipientTag = SEQUENCE;
     byte[] recipientVersion = integer(2);
     byte[] rid = tlv(CONTEXT_0_PRIMITIVE, filled(32, 9));
     byte[] keyAlgorithm = tlv(SEQUENCE, oid(RSAES_OAEP), tlv(SEQUENCE));
     byte[] encryptedKey = tlv(OCTET_STRING, KEY);
     byte[] moreRecipients = {};
+    int encryptedContentInfoTag = SEQUENCE;
     byte[] innerContentType = oid(DATA);
     byte[] contentAlgorithm = tlv(SEQUENCE, oid(AES256_CBC), tlv(OCTET_STRING, IV));
     byte[] content; // default: the form that matches the lengths
@@ -78,7 +86,7 @@ class CmsEnvelopedDataTest {
     byte[] afterContentInfo = {};
 
     byte[] build(final boolean indefinite) {
-      final byte[] recipient = tlv(SEQUENCE, recipientVersion, rid, keyAlgorithm, encryptedKey);
+      final byte[] recipient = tlv(recipientTag, recipientVersion, rid, keyAlgorithm, encryptedKey);
       final byte[] encryptedContent =
           content != null
               ? content
@@ -86,18 +94,27 @@ class CmsEnvelopedDataTest {
                   ? container(true, CONTEXT_0, tlv(OCTET_STRING, CONTENT))
                   : tlv(CONTEXT_0_PRIMITIVE, CONTENT);
       final byte[] encrypted =
-          container(indefinite, SEQUENCE, innerContentType, contentAlgorithm, encryptedContent);
+          container(
+              indefinite,
+              encryptedContentInfoTag,
+              innerContentType,
+              contentAlgorithm,
+              encryptedContent);
       final byte[] enveloped =
           container(
               indefinite,
-              SEQUENCE,
+              envelopedTag,
               version,
               originatorInfo,
               tlv(recipientInfosTag, recipient, moreRecipients),
               encrypted,
               afterEncryptedContentInfo);
       return cat(
-          container(indefinite, SEQUENCE, contentType, container(indefinite, CONTEXT_0, enveloped)),
+          container(
+              indefinite,
+              contentInfoTag,
+              contentType,
+              container(indefinite, explicitTag, enveloped)),
           afterContentInfo);
     }
   }
@@ -275,6 +292,55 @@ class CmsEnvelopedDataTest {
   @Test
   void recipientInfosThatAreNotASetAreRefused() {
     assertRefused(build(true, e -> e.recipientInfosTag = SEQUENCE), "unexpected tag");
+  }
+
+  private static Stream<Arguments> elementsWithAWrongTag() {
+    final byte[] integer = tlv(INTEGER, new byte[] {1});
+    return Stream.of(
+        change("the ContentInfo", e -> e.contentInfoTag = SET),
+        change("the content type", e -> e.contentType = integer),
+        change("the explicit [0]", e -> e.explicitTag = SEQUENCE),
+        change("the EnvelopedData", e -> e.envelopedTag = SET),
+        change("the recipient", e -> e.recipientTag = SET),
+        change("the key encryption algorithm", e -> e.keyAlgorithm = tlv(SET, oid(RSAES_OAEP))),
+        change("the key encryption OID", e -> e.keyAlgorithm = tlv(SEQUENCE, integer)),
+        change("the encrypted key", e -> e.encryptedKey = tlv(CONTEXT_0_PRIMITIVE, KEY)),
+        change("the EncryptedContentInfo", e -> e.encryptedContentInfoTag = SET),
+        change(
+            "the content encryption algorithm",
+            e -> e.contentAlgorithm = tlv(SET, oid(AES256_CBC), tlv(OCTET_STRING, IV))),
+        change(
+            "the content cipher OID",
+            e -> e.contentAlgorithm = tlv(SEQUENCE, integer, tlv(OCTET_STRING, IV))),
+        change(
+            "the IV",
+            e ->
+                e.contentAlgorithm = tlv(SEQUENCE, oid(AES256_CBC), tlv(CONTEXT_0_PRIMITIVE, IV))));
+  }
+
+  private static Arguments change(final String element, final Consumer<Envelope> change) {
+    return Arguments.of(element, change);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("elementsWithAWrongTag")
+  void anElementWithAWrongTagIsRefused(final String element, final Consumer<Envelope> change) {
+    assertRefused(build(true, change), "unexpected tag");
+  }
+
+  /** Their values are not read, so the tags of the versions and the inner content type are not. */
+  @Test
+  void theVersionsAndTheInnerContentTypeCanBeAnyElement() throws Exception {
+    final byte[] bytes =
+        build(
+            true,
+            e -> {
+              e.version = tlv(OCTET_STRING, new byte[] {1});
+              e.recipientVersion = tlv(NULL);
+              e.innerContentType = tlv(INTEGER, new byte[] {7});
+            });
+
+    assertThat(CmsEnvelopedData.parse(bytes).encryptedKey()).isEqualTo(KEY);
   }
 
   /** What the reader does not need to decrypt is not looked at: see the class comment. */
