@@ -54,6 +54,7 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
   @Override
   public byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
     byte[] contentKey = null;
+    byte[] iv = null;
     Cipher aes = null;
     try {
       final CmsEnvelopedData envelope = CmsEnvelopedData.parse(blob);
@@ -67,8 +68,8 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
         throw new UnwrapException();
       }
       aes = Cipher.getInstance("AES/CBC/NoPadding");
-      aes.init(
-          Cipher.DECRYPT_MODE, new BorrowedAesKey(contentKey), new IvParameterSpec(envelope.iv()));
+      iv = envelope.iv();
+      aes.init(Cipher.DECRYPT_MODE, new BorrowedAesKey(contentKey), new IvParameterSpec(iv));
       return aes.doFinal(envelope.encryptedContent(), 0, Protocol.DEK_SIZE);
     } catch (final Exception e) {
       throw new UnwrapException();
@@ -77,17 +78,18 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
         Arrays.fill(contentKey, (byte) 0);
       }
       if (aes != null) {
-        clear(aes);
+        clear(aes, iv);
       }
     }
   }
 
-  private static void clear(final Cipher aes) {
+  /** The cipher gets the IV it had: it decrypts only and is not used again. */
+  private static void clear(final Cipher aes, final byte[] iv) {
     try {
       aes.init(
           Cipher.DECRYPT_MODE,
           new SecretKeySpec(new byte[CONTENT_KEY_SIZE], "AES"),
-          new IvParameterSpec(new byte[16]));
+          new IvParameterSpec(iv));
     } catch (final GeneralSecurityException | RuntimeException e) {
       Log.warn("could not clear the cipher state");
     }

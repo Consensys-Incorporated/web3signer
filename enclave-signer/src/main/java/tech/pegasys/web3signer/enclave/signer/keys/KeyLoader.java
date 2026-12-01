@@ -15,7 +15,6 @@ package tech.pegasys.web3signer.enclave.signer.keys;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.DEK_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEXT_SIZE;
-import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SECRET_KEY_SIZE;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
@@ -64,6 +63,9 @@ public final class KeyLoader {
   private final BorrowedAesKey dek;
   private final Cipher gcm;
   private final byte[] secret = new byte[SECRET_KEY_SIZE];
+
+  /** The nonce of the last entry that went into the cipher; null while it never held the key. */
+  private byte[] lastNonce;
 
   public KeyLoader(
       final Blst blst, final Blst.Scratch scratch, final KeyTable keys, final byte[] dek) {
@@ -129,13 +131,18 @@ public final class KeyLoader {
   /**
    * Replaces the data key in the cipher by a zero key. The JDK's AES code keeps the last key and
    * its expanded schedule, and overwrites both with zeros when it is initialised with another key.
+   * The cipher gets the nonce it had: it decrypts only and is not used again. A cipher that never
+   * held the key (every entry was a duplicate) has nothing to clear.
    */
   private void wipe() {
+    if (lastNonce == null) {
+      return;
+    }
     try {
       gcm.init(
           Cipher.DECRYPT_MODE,
           new SecretKeySpec(new byte[DEK_SIZE], "AES"),
-          new GCMParameterSpec(128, new byte[SEALED_NONCE_SIZE]));
+          new GCMParameterSpec(128, lastNonce));
     } catch (final GeneralSecurityException | RuntimeException e) {
       Log.warn("could not clear the cipher state");
     }
@@ -149,7 +156,8 @@ public final class KeyLoader {
   private boolean open(final SealedKey key, final MemorySegment scalar) {
     boolean opened = false;
     try {
-      gcm.init(Cipher.DECRYPT_MODE, dek, new GCMParameterSpec(128, key.nonce()));
+      lastNonce = key.nonce();
+      gcm.init(Cipher.DECRYPT_MODE, dek, new GCMParameterSpec(128, lastNonce));
       gcm.updateAAD(key.pubKey());
       // 32 bytes of ciphertext and the tag give exactly 32 bytes, or an exception
       gcm.doFinal(key.ciphertext(), 0, SEALED_CIPHERTEXT_SIZE, secret, 0);
