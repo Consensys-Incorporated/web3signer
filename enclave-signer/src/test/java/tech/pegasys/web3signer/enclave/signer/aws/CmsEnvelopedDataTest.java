@@ -26,6 +26,7 @@ import java.util.HexFormat;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -319,12 +320,12 @@ class CmsEnvelopedDataTest {
   }
 
   private static Arguments change(final String element, final Consumer<Envelope> change) {
-    return Arguments.of(element, change);
+    return Arguments.of(Named.of(element, change));
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("elementsWithAWrongTag")
-  void anElementWithAWrongTagIsRefused(final String element, final Consumer<Envelope> change) {
+  void anElementWithAWrongTagIsRefused(final Consumer<Envelope> change) {
     assertRefused(build(true, change), "unexpected tag");
   }
 
