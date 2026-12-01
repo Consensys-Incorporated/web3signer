@@ -12,12 +12,17 @@
  */
 package tech.pegasys.web3signer.enclave.signer.keys;
 
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import tech.pegasys.web3signer.enclave.signer.BlstTestLibrary;
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
 import java.util.HexFormat;
 
 import org.junit.jupiter.api.Test;
@@ -38,6 +43,22 @@ class BlstTest {
           .isEqualTo(
               "a99a76ed7796f7be22d5b7e85deeb7c5677e88e511e0b337618f8c4eb61349b4bf2d153f649f7b53359fe8b94a38e44c");
     }
+  }
+
+  /** The scratch buffers are sized by these constants, and blst writes whole structs into them. */
+  @Test
+  void theScratchSizesAreThoseOfTheLibrary() throws Throwable {
+    final SymbolLookup lookup = SymbolLookup.libraryLookup(BlstTestLibrary.path(), Arena.global());
+
+    assertThat(sizeof(lookup, "blst_p1_sizeof")).isEqualTo(Blst.P1_SIZE);
+    assertThat(sizeof(lookup, "blst_p2_sizeof")).isEqualTo(Blst.P2_SIZE);
+  }
+
+  private static long sizeof(final SymbolLookup lookup, final String function) throws Throwable {
+    final MethodHandle handle =
+        Linker.nativeLinker()
+            .downcallHandle(lookup.find(function).orElseThrow(), FunctionDescriptor.of(JAVA_LONG));
+    return (long) handle.invokeExact();
   }
 
   /**

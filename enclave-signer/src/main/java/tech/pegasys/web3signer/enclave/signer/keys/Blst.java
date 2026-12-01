@@ -74,6 +74,8 @@ public final class Blst {
     p2Compress = bind(lookup, "blst_p2_compress", FunctionDescriptor.ofVoid(ADDRESS, ADDRESS));
     dst = Arena.global().allocate(DST_BYTES.length, ALIGNMENT);
     MemorySegment.copy(DST_BYTES, 0, dst, JAVA_BYTE, 0, DST_BYTES.length);
+    requireSize(lookup, "blst_p1_sizeof", P1_SIZE);
+    requireSize(lookup, "blst_p2_sizeof", P2_SIZE);
   }
 
   private static MethodHandle bind(
@@ -88,6 +90,24 @@ public final class Blst {
                 .orElseThrow(() -> new IllegalStateException("blst symbol missing: " + name)),
             descriptor,
             options);
+  }
+
+  /**
+   * The scratch buffers have the sizes of the constants above. A library with other struct sizes
+   * would have blst write past them, so it is refused here.
+   */
+  private static void requireSize(
+      final SymbolLookup lookup, final String function, final int expected) {
+    final MethodHandle sizeof = bind(lookup, function, FunctionDescriptor.of(JAVA_LONG));
+    final long actual;
+    try {
+      actual = (long) sizeof.invokeExact();
+    } catch (final Throwable t) {
+      throw new IllegalStateException(function + " failed", t);
+    }
+    if (actual != expected) {
+      throw new IllegalStateException(function + " is " + actual + ", not " + expected);
+    }
   }
 
   /** Native scratch memory of one thread. */
