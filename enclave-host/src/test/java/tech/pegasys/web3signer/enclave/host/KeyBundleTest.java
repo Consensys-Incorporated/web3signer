@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class KeyBundleTest {
   private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/0b9c";
@@ -162,5 +164,29 @@ class KeyBundleTest {
   void bundlesWithTheSameContentAreEqual() {
     assertThat(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))))
         .isEqualTo(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "alias/test",
+        "arn:aws:kms:us-east-1:111122223333:alias/test",
+        "arn:aws:kms:us-east-1:111122223333:key/",
+        "arn::kms:us-east-1:111122223333:key/x",
+        "arn:aws:s3:us-east-1:111122223333:key/x"
+      })
+  void awsKmsDekNeedsAKeyArn(final String keyId) {
+    assertThatThrownBy(
+            () -> new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, keyId, Map.of(), new byte[] {1}))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("An aws-kms data key needs a KMS key ARN, not " + keyId);
+  }
+
+  @Test
+  void dekToStringShowsTheWrappedKeyAsHex() {
+    assertThat(new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, Map.of(), new byte[] {1, 2}))
+        .hasToString(
+            "Dek[provider=aws-kms, keyId=" + KEY_ARN + ", encryptionContext={}, wrapped=0x0102]");
   }
 }

@@ -472,4 +472,23 @@ class KeyBundleFileTest {
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith(prefix);
   }
+
+  @Test
+  void writesAsciiSoAnyStringReadsBack(@TempDir final Path dir) throws Exception {
+    final KeyBundle bundle =
+        new KeyBundle(
+            new KeyBundle.Dek(
+                KeyBundle.Provider.AWS_KMS,
+                "arn:aws:kms:us-east-1:111122223333:key/0b9c",
+                Map.of("note", "caf\u00e9", "lone", "x\ud800y"),
+                filled(20, 7)),
+            BUNDLE.keys());
+    final Path file = dir.resolve("keys.bundle.json");
+    KeyBundleFile.write(bundle, file);
+    final byte[] written = Files.readAllBytes(file);
+    for (final byte b : written) {
+      assertThat(b & 0xff).isLessThan(0x80);
+    }
+    assertThat(KeyBundleFile.read(file)).isEqualTo(bundle);
+  }
 }

@@ -286,6 +286,19 @@ class DevKeyReleaseBrokerTest {
   }
 
   @Test
+  void anAesGcmOverAClosedDataKeyRefusesToSeal() {
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
+      final DataKey dataKey = broker.newDataKey();
+      try (AesGcm gcm = new AesGcm(dataKey.plaintext())) {
+        dataKey.close();
+        assertThatThrownBy(() -> gcm.seal(new byte[48], new byte[32]))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage("The AES-GCM key is all zeros; was it closed?");
+      }
+    }
+  }
+
+  @Test
   void masterKeyMustBe32Bytes() {
     assertThatThrownBy(() -> new DevKeyReleaseBroker(new byte[31]))
         .isInstanceOf(IllegalArgumentException.class)

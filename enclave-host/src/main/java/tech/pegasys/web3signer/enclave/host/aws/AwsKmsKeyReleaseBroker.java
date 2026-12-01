@@ -35,12 +35,15 @@ import software.amazon.awssdk.services.kms.model.DecryptResponse;
 import software.amazon.awssdk.services.kms.model.DryRunOperationException;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyRequest;
 import software.amazon.awssdk.services.kms.model.GenerateDataKeyResponse;
+import software.amazon.awssdk.services.kms.model.GrantConstraints;
+import software.amazon.awssdk.services.kms.model.GrantConstraints;
 import software.amazon.awssdk.services.kms.model.GrantOperation;
 import software.amazon.awssdk.services.kms.model.KeyEncryptionMechanism;
 import software.amazon.awssdk.services.kms.model.KmsException;
 import software.amazon.awssdk.services.kms.model.ReEncryptRequest;
 import software.amazon.awssdk.services.kms.model.RecipientInfo;
 import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 
 /**
  * AWS KMS: {@code GenerateDataKey} for sealing, {@code Decrypt} with a Nitro Enclaves attestation
@@ -229,7 +232,8 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   /**
    * Dry runs {@code Decrypt}, {@code ReEncrypt} and {@code CreateGrant} as this principal, without
    * attestation, and fails unless KMS refuses each one. Other principals, and a principal that can
-   * change the key policy, are not checked.
+   * change the key policy, are not checked. It checks the key the bundle names, not that this is
+   * the key the operator expects.
    */
   @Override
   public void assertEvidenceRequired(final KeyBundle.Dek dek) {
@@ -246,20 +250,22 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
 
   /**
    * Who a grant could go to. This principal first, since a grant to itself is the likely
-   * escalation, then the key's account root. For an assumed role both the session and the role,
-   * since a policy may name either.
+   * escalation. For an assumed role both the session and the role, since a policy may name either.
+   * Then the caller's account root, whose IAM policies can pass a grant on to the caller, and the
+   * key's account root when the key is in another account.
    */
-  private Set<String> grantees(final String accountRoot) {
-    final String caller;
+  private Set<String> grantees(final String keyAccountRoot) {
+    final GetCallerIdentityResponse caller;
     try {
-      caller = sts.getCallerIdentity().arn();
+      caller = sts.getCallerIdentity();
     } catch (final SdkException e) {
       throw new IllegalStateException("Cannot identify the caller with STS: " + e.getMessage(), e);
     }
     final Set<String> grantees = new LinkedHashSet<>();
-    grantees.add(caller);
-    roleOf(caller).ifPresent(grantees::add);
-    grantees.add(accountRoot);
+    grantees.add(caller.arn());
+    roleOf(caller.arn()).ifPresent(grantees::add);
+    grantees.add("arn:" + caller.arn().split(":", 3)[1] + ":iam::" + caller.account() + ":root");
+    grantees.add(keyAccountRoot);
     return grantees;
   }
 
@@ -316,17 +322,25 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   /**
-   * A grant of {@code Decrypt}, since grants carry no attestation condition. A policy that only
-   * allows grants to some other grantee is not caught.
+   * A grant of {@code Decrypt}, since grants carry no attestation condition. It is constrained to
+   * the bundle's encryption context, so a policy that only allows grants under that context is
+   * caught. A policy that only allows grants to some other grantee, or only grants of other
+   * operations such as {@code ReEncryptFrom}, is not caught.
    */
   private static CreateGrantRequest createGrantDryRun(
       final KeyBundle.Dek dek, final String grantee) {
-    return CreateGrantRequest.builder()
-        .keyId(dek.keyId())
-        .granteePrincipal(grantee)
-        .operations(GrantOperation.DECRYPT)
-        .dryRun(true)
-        .build();
+    final CreateGrantRequest.Builder request =
+        CreateGrantRequest.builder()
+            .keyId(dek.keyId())
+            .granteePrincipal(grantee)
+            .operations(GrantOperation.DECRYPT)
+            .dryRun(true);
+    // with no context there is nothing to constrain the grant to
+    if (!dek.encryptionContext().isEmpty()) {
+      request.constraints(
+          GrantConstraints.builder().encryptionContextEquals(dek.encryptionContext()).build());
+    }
+    return request.build();
   }
 
   /** The part of the release request the dry run must share, so it checks the same thing. */

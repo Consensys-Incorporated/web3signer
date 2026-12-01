@@ -17,6 +17,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 
@@ -39,6 +40,7 @@ final class AesGcm implements AutoCloseable {
   @SuppressWarnings("ArrayRecordComponent")
   record Sealed(byte[] nonce, byte[] ciphertext) {}
 
+  private final byte[] keyBytes;
   private final BorrowedAesKey key;
   private final Cipher gcm;
   private boolean closed;
@@ -48,6 +50,7 @@ final class AesGcm implements AutoCloseable {
     if (key.length != KEY_SIZE) {
       throw new IllegalArgumentException("AES-256 needs a 32-byte key, not " + key.length);
     }
+    this.keyBytes = key;
     this.key = new BorrowedAesKey(key);
     try {
       this.gcm = Cipher.getInstance("AES/GCM/NoPadding");
@@ -81,6 +84,10 @@ final class AesGcm implements AutoCloseable {
       throws GeneralSecurityException {
     if (closed) {
       throw new IllegalStateException("AES-GCM is closed");
+    }
+    // the borrowed key was zeroed, e.g. its DataKey closed; sealing would be as good as plaintext
+    if (Arrays.equals(keyBytes, new byte[KEY_SIZE])) {
+      throw new IllegalStateException("The AES-GCM key is all zeros; was it closed?");
     }
     gcm.init(mode, key, new GCMParameterSpec(TAG_BITS, nonce));
     gcm.updateAAD(aad);

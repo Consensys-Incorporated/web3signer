@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.security.GeneralSecurityException;
+import java.util.Arrays;
 import java.util.HexFormat;
 
 import org.junit.jupiter.api.AfterEach;
@@ -25,6 +26,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class AesGcmTest {
   private static final byte[] KEY = new byte[32];
+
+  static {
+    Arrays.fill(KEY, (byte) 0x42);
+  }
+
   private static final byte[] AAD = {1, 2, 3};
   private static final byte[] PLAINTEXT = {4, 5, 6, 7};
 
@@ -92,6 +98,29 @@ class AesGcmTest {
     try (AesGcm otherGcm = new AesGcm(other)) {
       assertThatThrownBy(() -> otherGcm.open(AAD, sealed))
           .isInstanceOf(GeneralSecurityException.class);
+    }
+  }
+
+  @Test
+  void refusesAnAllZeroKey() {
+    final AesGcm.Sealed sealed = gcm.seal(AAD, PLAINTEXT);
+    try (AesGcm zero = new AesGcm(new byte[32])) {
+      assertThatThrownBy(() -> zero.seal(AAD, PLAINTEXT))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("The AES-GCM key is all zeros; was it closed?");
+      assertThatThrownBy(() -> zero.open(AAD, sealed)).isInstanceOf(IllegalStateException.class);
+    }
+  }
+
+  @Test
+  void refusesToSealOnceTheBorrowedKeyIsZeroed() {
+    final byte[] key = KEY.clone();
+    try (AesGcm borrowing = new AesGcm(key)) {
+      borrowing.seal(AAD, PLAINTEXT);
+      Arrays.fill(key, (byte) 0);
+      assertThatThrownBy(() -> borrowing.seal(AAD, PLAINTEXT))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage("The AES-GCM key is all zeros; was it closed?");
     }
   }
 

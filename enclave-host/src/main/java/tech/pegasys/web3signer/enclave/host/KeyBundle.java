@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * A sealed key bundle: BLS secrets encrypted under one data key, and the data key wrapped by a key
@@ -81,6 +82,8 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
   public record Dek(
       Provider provider, String keyId, Map<String, String> encryptionContext, byte[] wrapped) {
     public static final String DEV_KEY_ID = "dev";
+    // the key ARN GenerateDataKey returns, never an alias
+    private static final Pattern KMS_KEY_ARN = Pattern.compile("arn:[^:]+:kms:[^:]+:[^:]+:key/.+");
 
     public Dek {
       Objects.requireNonNull(provider, "provider");
@@ -89,6 +92,9 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
       if (provider == Provider.DEV && (!keyId.equals(DEV_KEY_ID) || !encryptionContext.isEmpty())) {
         throw new IllegalArgumentException(
             "A dev data key needs keyId dev and an empty encryption context");
+      }
+      if (provider == Provider.AWS_KMS && !KMS_KEY_ARN.matcher(keyId).matches()) {
+        throw new IllegalArgumentException("An aws-kms data key needs a KMS key ARN, not " + keyId);
       }
       if (wrapped.length == 0) {
         throw new IllegalArgumentException("The wrapped data key is empty");
@@ -115,6 +121,13 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
     @Override
     public int hashCode() {
       return Objects.hash(provider, keyId, encryptionContext, Arrays.hashCode(wrapped));
+    }
+
+    @Override
+    public String toString() {
+      return String.format(
+          "Dek[provider=%s, keyId=%s, encryptionContext=%s, wrapped=0x%s]",
+          provider.id(), keyId, encryptionContext, HexFormat.of().formatHex(wrapped));
     }
   }
 }

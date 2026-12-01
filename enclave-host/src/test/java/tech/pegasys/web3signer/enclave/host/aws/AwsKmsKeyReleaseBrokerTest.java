@@ -96,7 +96,9 @@ class AwsKmsKeyReleaseBrokerTest {
   }
 
   private void callerIs(final String arn) {
-    when(sts.getCallerIdentity()).thenReturn(GetCallerIdentityResponse.builder().arn(arn).build());
+    when(sts.getCallerIdentity())
+        .thenReturn(
+            GetCallerIdentityResponse.builder().arn(arn).account(arn.split(":", 6)[4]).build());
   }
 
   private List<String> grantees() {
@@ -393,8 +395,52 @@ class AwsKmsKeyReleaseBrokerTest {
               assertThat(grant.dryRun()).isTrue();
               assertThat(grant.keyId()).isEqualTo(KEY_ARN);
               assertThat(grant.operations()).containsExactly(GrantOperation.DECRYPT);
+              assertThat(grant.constraints().encryptionContextEquals()).isEqualTo(CONTEXT);
             });
     assertThat(grantees()).containsExactly(SESSION_ARN, ROLE_ARN, ROOT_ARN);
+  }
+
+  @Test
+  void policyCheckFailsWhenOnlyAGrantUnderTheBundlesContextWouldSucceed() {
+    denyAllDryRuns();
+    when(kms.createGrant(any(CreateGrantRequest.class)))
+        .thenAnswer(
+            call -> {
+              final CreateGrantRequest grant = call.getArgument(0);
+              if (grant.constraints() != null
+                  && CONTEXT.equals(grant.constraints().encryptionContextEquals())) {
+                throw DryRunOperationException.builder().message("would succeed").build();
+              }
+              throw kmsError("AccessDeniedException");
+            });
+    assertThatThrownBy(() -> broker.assertEvidenceRequired(DEK))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("This principal can obtain the data key with CreateGrant");
+  }
+
+  @Test
+  void policyCheckGrantsWithoutAConstraintWhenTheBundleHasNoContext() {
+    final KeyBundle.Dek noContext =
+        new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, Map.of(), new byte[] {1});
+    denyAllDryRuns();
+    broker.assertEvidenceRequired(noContext);
+    final ArgumentCaptor<CreateGrantRequest> grants =
+        ArgumentCaptor.forClass(CreateGrantRequest.class);
+    verify(kms, times(3)).createGrant(grants.capture());
+    assertThat(grants.getAllValues()).allSatisfy(grant -> assertThat(grant.constraints()).isNull());
+  }
+
+  @Test
+  void policyCheckGrantsToBothAccountRootsForAKeyInAnotherAccount() {
+    callerIs("arn:aws:sts::444455556666:assumed-role/signer-host/i-0abc");
+    denyAllDryRuns();
+    broker.assertEvidenceRequired(DEK);
+    assertThat(grantees())
+        .containsExactly(
+            "arn:aws:sts::444455556666:assumed-role/signer-host/i-0abc",
+            "arn:aws:iam::444455556666:role/signer-host",
+            "arn:aws:iam::444455556666:root",
+            ROOT_ARN);
   }
 
   @Test
@@ -560,16 +606,6 @@ class AwsKmsKeyReleaseBrokerTest {
   }
 
   @Test
-  void policyCheckRefusesAKeyIdThatIsNotAnArnBeforeCallingKms() {
-    final KeyBundle.Dek aliasDek =
-        new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, "alias/test", CONTEXT, new byte[] {1});
-    assertThatThrownBy(() -> broker.assertEvidenceRequired(aliasDek))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Not a KMS key ARN: alias/test");
-    verifyNoInteractions(kms, sts);
-  }
-
-  @Test
   void refusesADataKeyFromAnotherProvider() {
     final KeyBundle.Dek devDek =
         new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[60]);
@@ -657,20 +693,6 @@ class AwsKmsKeyReleaseBrokerTest {
         .isEqualTo("arn:aws-cn:iam::444455556666:root");
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.accountRootOf("arn:aws:kms:us-east-1::key/x"))
         .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  @Test
-  void aBundleKeyIdMustBeAKeyArnNotAnAlias() {
-    final String aliasArn = "arn:aws:kms:us-east-1:111122223333:alias/test";
-    final KeyBundle.Dek aliasDek =
-        new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, aliasArn, CONTEXT, new byte[] {1});
-    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.forRelease(aliasDek))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Not a KMS key ARN: " + aliasArn);
-    assertThatThrownBy(() -> broker.assertEvidenceRequired(aliasDek))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Not a KMS key ARN: " + aliasArn);
-    verifyNoInteractions(kms, sts);
   }
 
   @ParameterizedTest
