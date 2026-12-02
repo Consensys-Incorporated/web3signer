@@ -145,14 +145,50 @@ class KeyTableTest {
     assertThat(table.contains(publicKey(1))).isFalse();
   }
 
+  /**
+   * A map that fails on its {@code failingPut}th put (never, for 0) after it has stored that entry.
+   * It keeps the segments that the rollback offers to {@code remove}, in the order of the batch:
+   * they are the copies of the table, which a test cannot reach otherwise.
+   */
+  @SuppressWarnings("serial")
+  private static final class FailingMap extends ConcurrentHashMap<ByteBuffer, MemorySegment> {
+    private final int failingPut;
+    private final List<MemorySegment> offered = new ArrayList<>();
+    private int puts;
+
+    FailingMap(final int failingPut) {
+      this.failingPut = failingPut;
+    }
+
+    @Override
+    public MemorySegment put(final ByteBuffer key, final MemorySegment value) {
+      final MemorySegment previous = super.put(key, value);
+      if (++puts == failingPut) {
+        throw new IllegalStateException("failed after storing the entry");
+      }
+      return previous;
+    }
+
+    @Override
+    public boolean remove(final Object key, final Object value) {
+      offered.add((MemorySegment) value);
+      return super.remove(key, value);
+    }
+  }
+
+  private static boolean isZero(final MemorySegment secret) {
+    return secret.mismatch(MemorySegment.ofArray(new byte[(int) secret.byteSize()])) == -1;
+  }
+
   @Test
-  void aFailureWhileCopyingTakesTheBatchBack() throws Exception {
-    final KeyTable table = new KeyTable();
+  void aFailureWhileCopyingTakesTheBatchBackAndZeroesTheCopy() throws Exception {
+    final FailingMap secrets = new FailingMap(0);
+    final KeyTable table = new KeyTable(secrets);
     final Arena closed = Arena.ofConfined();
     final MemorySegment gone = closed.allocate(32, 8);
     closed.close();
     try (Arena arena = Arena.ofConfined()) {
-      final OpenedKey first = new OpenedKey(publicKey(1), arena.allocate(32, 8));
+      final OpenedKey first = new OpenedKey(publicKey(1), arena.allocate(32, 8).fill((byte) 0x55));
       // the copy of the second scalar fails after the first one was copied
       assertThatThrownBy(() -> table.addAll(List.of(first, new OpenedKey(publicKey(2), gone))))
           .isInstanceOf(IllegalStateException.class);
@@ -160,41 +196,36 @@ class KeyTableTest {
     assertThat(table.size()).isZero();
     assertThat(table.contains(publicKey(1))).isFalse();
     assertThat(table.page(0, 10)).isEmpty();
+    // the copy was never visible, so nothing can be using it
+    assertThat(secrets.offered).hasSize(1);
+    assertThat(isZero(secrets.offered.get(0))).isTrue();
     // the table is intact
     assertThat(add(table, 1, 2)).isEqualTo(2);
     assertThat(scalarId(table.lookup(publicKey(2)))).isEqualTo(2);
   }
 
-  /** The map fails on its second put, after it has stored that entry. */
-  @SuppressWarnings("serial")
-  private static final class FailingMap extends ConcurrentHashMap<ByteBuffer, MemorySegment> {
-    private int puts;
-
-    @Override
-    public MemorySegment put(final ByteBuffer key, final MemorySegment value) {
-      final MemorySegment previous = super.put(key, value);
-      if (++puts == 2) {
-        throw new IllegalStateException("failed after storing the entry");
-      }
-      return previous;
-    }
-  }
-
   @Test
-  void aFailureWhilePublishingTakesTheBatchBackIncludingTheEntryThatThrew() throws Exception {
-    final FailingMap secrets = new FailingMap();
+  void aFailureWhilePublishingTakesTheBatchBackAndZeroesOnlyTheSecretsThatWereNeverVisible()
+      throws Exception {
+    final FailingMap secrets = new FailingMap(2);
     final KeyTable table = new KeyTable(secrets);
 
-    assertThatThrownBy(() -> add(table, 0, 3)).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> add(table, 1, 3)).isInstanceOf(IllegalStateException.class);
 
     assertThat(secrets).isEmpty();
     assertThat(table.size()).isZero();
-    for (int id = 0; id < 3; id++) {
+    for (int id = 1; id <= 3; id++) {
       assertThat(table.lookup(publicKey(id))).isNull();
     }
     assertThat(table.page(0, 10)).isEmpty();
+    // The first two were visible, the second one through the put that threw, and a SIGN may be
+    // using them: they keep their scalars. The third never was visible and is zeroed.
+    assertThat(secrets.offered).hasSize(3);
+    assertThat(isZero(secrets.offered.get(0))).isFalse();
+    assertThat(isZero(secrets.offered.get(1))).isFalse();
+    assertThat(isZero(secrets.offered.get(2))).isTrue();
     // the table is intact
-    assertThat(add(table, 0, 3)).isEqualTo(3);
+    assertThat(add(table, 1, 3)).isEqualTo(3);
     assertThat(table.page(0, 10)).hasSize(3);
   }
 
