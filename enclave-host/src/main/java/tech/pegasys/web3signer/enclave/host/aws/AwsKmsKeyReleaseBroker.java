@@ -135,6 +135,11 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     return arn;
   }
 
+  /** Whether the key of {@code keyArn} is a multi-Region key, primary or replica. */
+  private static boolean isMultiRegion(final String keyArn) {
+    return keyArn(keyArn).group("keyId").startsWith("mrk-");
+  }
+
   /** The regions the clients were built for. */
   List<Region> regions() {
     return List.of(
@@ -175,13 +180,23 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
         throw new IllegalStateException(
             "KMS returned a data key of " + plaintext.length + " bytes");
       }
-      return new DataKey(
-          plaintext,
+      final KeyBundle.Dek dek =
           new KeyBundle.Dek(
               KeyBundle.Provider.AWS_KMS,
               response.keyId(),
               ENCRYPTION_CONTEXT,
-              response.ciphertextBlob().asByteArray()));
+              response.ciphertextBlob().asByteArray());
+      // By the key ARN that KMS returns, so that an alias or a bare key id is covered too. Refused
+      // here and not only by assertEvidenceRequired, which runs on the enclave host, after the
+      // sealing was done.
+      if (isMultiRegion(dek.keyId())) {
+        throw new IllegalStateException(
+            "KMS key "
+                + dek.keyId()
+                + " is a multi-Region key, and its replicas have key policies the key policy"
+                + " check of provisioning can't see; seal with a single-Region key");
+      }
+      return new DataKey(plaintext, dek);
     } catch (final RuntimeException e) {
       Arrays.fill(plaintext, (byte) 0);
       throw e;
@@ -247,7 +262,7 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     // before any AWS call, so a key id that is not an ARN fails first
     final String accountRoot = accountRootOf(dek.keyId());
     // a replica in another region decrypts the same ciphertext under its own key policy
-    if (keyArn(dek.keyId()).group("keyId").startsWith("mrk-")) {
+    if (isMultiRegion(dek.keyId())) {
       throw new IllegalStateException(
           "The bundle's KMS key is a multi-Region key, and its replicas have key policies this"
               + " check can't see; seal with a single-Region key");
