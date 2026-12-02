@@ -88,10 +88,61 @@ def enclaveNativeSha256 = [
   'Linux/aarch64': 'b47e669bcd521a0cc3b5753beab0c9ddb5cc81988d5d555722de3149db75b52b',
 ]
 
-// Contents of the enclave image: lib/ (this jar and enclave-protocol) and native/libblst.so
+// Trusted code inventory: the enclave's runtime classpath is enclave-protocol and nothing else.
+def verifyEnclaveClasspath = tasks.register('verifyEnclaveClasspath') {
+  description = 'Fails when runtimeClasspath holds anything but the enclave-protocol project.'
+  group = 'verification'
+  def runtime = configurations.runtimeClasspath
+  def selfPath = project.path
+  doLast {
+    def others = runtime.incoming.resolutionResult.allComponents
+      .collect { it.id }
+      .findAll { !(it instanceof ProjectComponentIdentifier && it.projectPath == selfPath) }
+      .collect { it instanceof ProjectComponentIdentifier ? it.projectPath : it.displayName }
+    if (others != [':enclave-protocol']) {
+      throw new GradleException(
+        "enclave-signer runtimeClasspath must contain :enclave-protocol only, found: ${others}")
+    }
+  }
+}
+tasks.named('check') { dependsOn verifyEnclaveClasspath }
+
+// The version in STATUS comes from `git describe`, which does not see uncommitted changes, and the
+// PCR0 of the image is what the KMS key policy trusts. An image built from a tree that differs
+// from its commit would report a commit it does not match, so it is refused. For images that only
+// run locally (the Docker `dev` target): -PenclaveAllowDirty=true.
+def enclaveAllowDirty = providers.gradleProperty('enclaveAllowDirty').map { it == 'true' }.orElse(false)
+def enclaveTreeStatus = providers.exec {
+  commandLine 'git', '--no-optional-locks', 'status', '--porcelain'
+  workingDir = rootProject.projectDir
+  ignoreExitValue = true
+}
+def verifyEnclaveTreeClean = tasks.register('verifyEnclaveTreeClean') {
+  description = 'Fails when the working tree differs from the commit that the image reports.'
+  group = 'verification'
+  doLast {
+    if (enclaveAllowDirty.get()) {
+      return
+    }
+    if (enclaveTreeStatus.result.get().exitValue != 0) {
+      throw new GradleException('Cannot tell whether the working tree is clean: git status failed. ' +
+        'Build the enclave image from a git checkout, or pass -PenclaveAllowDirty=true for a local image.')
+    }
+    def status = enclaveTreeStatus.standardOutput.asText.get().stripTrailing()
+    if (!status.isEmpty()) {
+      throw new GradleException("The working tree has changes that no commit holds, so the version of the enclave image " +
+        "would name a commit that it does not match. Commit or stash them (Docker: --build-arg ALLOW_DIRTY=true " +
+        "for a local `dev` image):\n${status}")
+    }
+  }
+}
+
+// Contents of the enclave image: lib/ (this jar and enclave-protocol) and native/libblst.so. The
+// Docker build runs this task alone, so it carries both guards itself.
 tasks.register('enclaveImage', Sync) {
   description = 'Assembles the files of the enclave image in build/enclave-image.'
   group = 'build'
+  dependsOn verifyEnclaveClasspath, verifyEnclaveTreeClean
   into layout.buildDirectory.dir('enclave-image')
   into('lib') {
     from tasks.named('jar')
@@ -118,60 +169,6 @@ tasks.register('enclaveImage', Sync) {
     }
   }
 }
-
-// Trusted code inventory: the enclave's runtime classpath is enclave-protocol and nothing else.
-def verifyEnclaveClasspath = tasks.register('verifyEnclaveClasspath') {
-  description = 'Fails when runtimeClasspath holds anything but the enclave-protocol project.'
-  group = 'verification'
-  def runtime = configurations.runtimeClasspath
-  def selfPath = project.path
-  doLast {
-    def components = runtime.incoming.resolutionResult.allComponents
-      .collect { it.id }
-      .findAll { !(it instanceof ProjectComponentIdentifier && it.projectPath == selfPath) }
-    def unexpected = components.findAll {
-      !(it instanceof ProjectComponentIdentifier && it.projectPath == ':enclave-protocol')
-    }
-    if (components.size() != 1 || !unexpected.isEmpty()) {
-      throw new GradleException(
-        "enclave-signer runtimeClasspath must contain :enclave-protocol only, found: ${components*.displayName}")
-    }
-  }
-}
-tasks.named('check') { dependsOn verifyEnclaveClasspath }
-// The Docker build runs enclaveImage alone, so the image must not skip the guard either.
-tasks.named('enclaveImage') { dependsOn verifyEnclaveClasspath }
-
-// The version in STATUS comes from `git describe`, which does not see uncommitted changes, and the
-// PCR0 of the image is what the KMS key policy trusts. An image built from a tree that differs
-// from its commit would report a commit it does not match, so it is refused. For images that only
-// run locally (the Docker `dev` target): -PenclaveAllowDirty=true.
-def enclaveAllowDirty = providers.gradleProperty('enclaveAllowDirty').map { it == 'true' }.orElse(false)
-def enclaveTreeStatus = providers.exec {
-  commandLine 'git', '--no-optional-locks', 'status', '--porcelain'
-  workingDir = rootProject.projectDir
-  ignoreExitValue = true
-}
-tasks.register('verifyEnclaveTreeClean') {
-  description = 'Fails when the working tree differs from the commit that the image reports.'
-  group = 'verification'
-  doLast {
-    if (enclaveAllowDirty.get()) {
-      return
-    }
-    def status = enclaveTreeStatus.result.get().exitValue == 0 ? enclaveTreeStatus.standardOutput.asText.get().stripTrailing() : null
-    if (status == null) {
-      throw new GradleException('Cannot tell whether the working tree is clean: git status failed. ' +
-        'Build the enclave image from a git checkout, or pass -PenclaveAllowDirty=true for a local image.')
-    }
-    if (!status.isEmpty()) {
-      throw new GradleException("The working tree has changes that no commit holds, so the version of the enclave image " +
-        "would name a commit that it does not match. Commit or stash them (Docker: --build-arg ALLOW_DIRTY=true " +
-        "for a local `dev` image):\n${status}")
-    }
-  }
-}
-tasks.named('enclaveImage') { dependsOn 'verifyEnclaveTreeClean' }
 
 // Doclint as for the rest of the repository, except for missing comments.
 javadoc {
