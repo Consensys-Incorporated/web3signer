@@ -232,7 +232,31 @@ class EnclaveClientTest {
           .isInstanceOf(IllegalArgumentException.class);
       assertThatThrownBy(() -> new EnclaveClient.Options(1, timeout))
           .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> new EnclaveClient.Options(1, Duration.ofSeconds(1), timeout))
+          .isInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  @Test
+  void connectsWithTheConnectTimeoutAndReadsWithTheRequestOrResponseTimeout() throws Exception {
+    final ScriptedTcpServer server = answeringServer(0);
+    final List<int[]> timeouts = new CopyOnWriteArrayList<>();
+    final EnclaveClient client =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              timeouts.add(new int[] {connectTimeout, ioTimeout});
+              return server.address().connect(connectTimeout, ioTimeout);
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(7), Duration.ofMillis(1500)));
+    client.sign(PUBLIC_KEY, root(1));
+    client.openProvisioningSession(Duration.ofSeconds(30)).close();
+    assertThat(timeouts).containsExactly(new int[] {1500, 7000}, new int[] {1500, 30_000});
+  }
+
+  @Test
+  void oneTimeoutServesForConnectAndRequests() {
+    assertThat(new EnclaveClient.Options(1, Duration.ofSeconds(3)).connectTimeout())
+        .isEqualTo(Duration.ofSeconds(3));
   }
 
   // ------------------------------------------------------------------ closing

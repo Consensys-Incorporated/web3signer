@@ -164,12 +164,24 @@ public class CommandlineParser {
         new YamlConfigFileDefaultProvider(commandLine, configFile.get()));
   }
 
+  /** Whether {@code commandLine} is the enclave command or one of its subcommands. */
+  private static boolean isEnclaveTool(final CommandLine commandLine) {
+    for (CommandLine current = commandLine; current != null; current = current.getParent()) {
+      if (current.getCommandSpec().userObject() instanceof EnclaveSubCommand) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private int handleParseException(final ParameterException ex, final String[] args) {
     errorWriter.println("Error parsing parameters: " + ex.getMessage());
 
+    // the enclave tools keep stdout for their results
+    final PrintWriter usageWriter = isEnclaveTool(ex.getCommandLine()) ? errorWriter : outputWriter;
     if (!(ex instanceof CommandLine.MutuallyExclusiveArgsException)
-        && !CommandLine.UnmatchedArgumentException.printSuggestions(ex, outputWriter)) {
-      ex.getCommandLine().usage(outputWriter, Ansi.AUTO);
+        && !CommandLine.UnmatchedArgumentException.printSuggestions(ex, usageWriter)) {
+      ex.getCommandLine().usage(usageWriter, Ansi.AUTO);
     }
 
     return ex.getCommandLine().getCommandSpec().exitCodeOnInvalidInput();
@@ -179,8 +191,13 @@ public class CommandlineParser {
       final Exception ex,
       final CommandLine commandLine,
       final CommandLine.ParseResult parseResult) {
-    errorWriter.println("Failed to initialize Web3Signer");
-    errorWriter.println("Cause: " + ex.getMessage());
+    if (isEnclaveTool(commandLine)) {
+      // a tool, not the signer starting up
+      errorWriter.println("Error: " + ex.getMessage());
+    } else {
+      errorWriter.println("Failed to initialize Web3Signer");
+      errorWriter.println("Cause: " + ex.getMessage());
+    }
 
     if (LOG.isDebugEnabled()) {
       ex.printStackTrace(errorWriter);

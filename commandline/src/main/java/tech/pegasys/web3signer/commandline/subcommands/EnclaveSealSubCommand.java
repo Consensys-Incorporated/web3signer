@@ -111,10 +111,17 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
   }
 
   private KeyReleaseBroker broker(final int target) throws IOException {
+    // an option of the other platform is refused, so that a leftover one cannot change the key
     return switch (target) {
-      case Protocol.PLATFORM_AWS_NITRO ->
-          awsBroker(require(awsKmsKeyId, "--aws-kms-key-id", "for --platform=aws-nitro"));
-      case Protocol.PLATFORM_DEV -> devBroker(devMasterKeyFile, "for --platform=dev");
+      case Protocol.PLATFORM_AWS_NITRO -> {
+        rejectIfGiven(devMasterKeyFile, "--dev-master-key-file", "with --platform=aws-nitro");
+        yield awsBroker(require(awsKmsKeyId, "--aws-kms-key-id", "for --platform=aws-nitro"));
+      }
+      case Protocol.PLATFORM_DEV -> {
+        rejectIfGiven(awsKmsKeyId, "--aws-kms-key-id", "with --platform=dev");
+        rejectIfGiven(awsRegion, "--aws-region", "with --platform=dev");
+        yield devBroker(devMasterKeyFile, "for --platform=dev");
+      }
       default -> throw new IllegalStateException("No broker for platform " + target);
     };
   }

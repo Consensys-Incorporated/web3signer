@@ -131,9 +131,12 @@ public final class KeyProvisioner {
   }
 
   private void checkCounts(final KeyLoadCounts counts, final int expected) {
-    if (counts.rejected() == expected) {
+    // entries already held count as duplicates, so a wrong data key can still leave some in
+    if (counts.loaded() == 0 && counts.rejected() > 0) {
       throw new EnclaveHostException(
-          "The enclave rejected every entry: the data key does not match this bundle ("
+          "The enclave loaded no key and rejected "
+              + counts.rejected()
+              + ": the data key most likely does not match this bundle ("
               + summary(counts, expected)
               + ")");
     }
@@ -164,11 +167,16 @@ public final class KeyProvisioner {
     }
   }
 
-  /** Opens a provisioning session, retrying until the enclave answers or the wait expires. */
+  /**
+   * Opens a provisioning session, retrying until the enclave answers or the wait expires. Each
+   * attempt first asks for the status on a pooled connection, whose short request timeout keeps the
+   * wait close to {@code connectWait}; the session's response timeout can be much longer.
+   */
   private Connected connect() {
     final long deadline = System.nanoTime() + options.connectWait().toNanos();
     while (true) {
       try {
+        client.status();
         return open();
       } catch (final EnclaveUnavailableException e) {
         final long remaining = deadline - System.nanoTime();
