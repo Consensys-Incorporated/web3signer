@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -364,6 +365,16 @@ class CommandlineParserEnclaveTest {
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString())
         .contains("Error: the enclave holds 0 keys, expected at least 1");
+  }
+
+  @RepeatedTest(3)
+  void statusReportsTheLastAnswerWhenTheWaitEnds() {
+    final int result =
+        parser.parseCommandLine("enclave", "status", address(), "--min-keys=1", "--wait-seconds=1");
+    assertThat(result).isEqualTo(1);
+    // not "did not answer STATUS": the enclave answered, it just holds too few keys
+    assertThat(commandError.toString())
+        .isEqualToNormalizingNewlines("Error: the enclave holds 0 keys, expected at least 1\n");
   }
 
   @Test

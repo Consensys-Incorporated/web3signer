@@ -127,14 +127,19 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
         }
       }
       final long remaining = deadline - System.nanoTime();
-      if (remaining <= 0) {
+      if (remaining > 0) {
+        TimeUnit.NANOSECONDS.sleep(
+            Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
+      }
+      // No request once the wait is over: the watchdog closes the client then, and the last answer
+      // says more than a request it cut short.
+      if (deadline - System.nanoTime() <= 0) {
         err().println("Error: " + problem);
         if (failure != null) {
           printStackTraceAtDebug(failure);
         }
         return 1;
       }
-      TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
     }
   }
 
