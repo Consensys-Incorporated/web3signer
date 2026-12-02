@@ -211,6 +211,9 @@ public final class KeyBundleFile {
    * Writes a new bundle file, replacing any existing one. Like any new file it gets the default
    * permissions and the current user as owner, and a symlink at {@code file} is replaced rather
    * than followed.
+   *
+   * @throws IOException if the bundle can't be written, or if it was written but syncing its folder
+   *     failed, so it may not survive a crash
    */
   public static void write(final KeyBundle bundle, final Path file) throws IOException {
     // synced beside it then renamed over it, so a crash leaves the old bundle or the new one
@@ -221,12 +224,12 @@ public final class KeyBundleFile {
           temp, toJson(bundle), StandardOpenOption.CREATE_NEW, StandardOpenOption.SYNC);
       Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE);
     }
-    // so the rename survives a power loss; best effort, as Windows can't open a folder to sync it
-    try (FileChannel folder =
-        FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
-      folder.force(true);
-    } catch (final IOException _) {
-      // the new bundle is in place; only whether the rename survives a crash is unknown
+    // so the rename survives a power loss; Windows can't open a folder to sync it
+    if (!System.getProperty("os.name", "").startsWith("Windows")) {
+      try (FileChannel folder =
+          FileChannel.open(file.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+        folder.force(true);
+      }
     }
   }
 }
