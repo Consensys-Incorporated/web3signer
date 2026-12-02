@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.signing.config.metadata.SignerOrigin;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -30,6 +31,8 @@ import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class EnclaveBlsArtifactSignerTest {
   private final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
@@ -99,17 +102,19 @@ class EnclaveBlsArtifactSignerTest {
     }
   }
 
-  @Test
-  void otherRefusalsAreNotReportedAsUnavailable() {
+  // INTERNAL_ERROR too: the enclave signer sends it for a bug, not for an outage
+  @ParameterizedTest
+  @ValueSource(ints = {Protocol.BAD_REQUEST, Protocol.INTERNAL_ERROR})
+  void otherRefusalsAreNotReportedAsUnavailable(final int result) {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
-      enclave.refuse(Protocol.SIGN, Protocol.BAD_REQUEST);
+      enclave.refuse(Protocol.SIGN, result);
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
       assertThatThrownBy(() -> signer.sign(root))
           .isExactlyInstanceOf(EnclaveException.class)
-          .hasMessageStartingWith("Enclave signer refused SIGN: BAD_REQUEST");
+          .hasMessageStartingWith("Enclave signer refused SIGN: " + Protocol.resultName(result));
     }
   }
 
@@ -117,6 +122,27 @@ class EnclaveBlsArtifactSignerTest {
   void keyIsNotDeletable() {
     try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
       assertThat(new EnclaveBlsArtifactSigner(client, publicKey).isDeletable()).isFalse();
+    }
+  }
+
+  @Test
+  void signersAreEqualByKeyOnly() {
+    try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000);
+        EnclaveClient otherClient = client(EnclaveAddress.tcp("127.0.0.1", 2), 2000)) {
+      final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
+
+      final EnclaveBlsArtifactSigner sameKey =
+          new EnclaveBlsArtifactSigner(otherClient, publicKey.clone());
+      assertThat(sameKey).isEqualTo(signer).hasSameHashCodeAs(signer);
+
+      final byte[] otherKey =
+          FakeEnclaveSigner.randomKeys(1).get(0).getPublicKey().toBytesCompressed().toArray();
+      assertThat(new EnclaveBlsArtifactSigner(client, otherKey)).isNotEqualTo(signer);
+
+      // a key held in Web3Signer is another signer, whichever side compares
+      final BlsArtifactSigner fileSigner = new BlsArtifactSigner(key, SignerOrigin.FILE_KEYSTORE);
+      assertThat(signer).isNotEqualTo(fileSigner);
+      assertThat(fileSigner).isNotEqualTo(signer);
     }
   }
 

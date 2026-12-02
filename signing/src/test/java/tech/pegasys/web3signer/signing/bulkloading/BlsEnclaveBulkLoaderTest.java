@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
@@ -40,6 +41,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -341,6 +343,49 @@ class BlsEnclaveBulkLoaderTest {
   }
 
   @Test
+  void statusReportsARestartDuringALoad() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      // the load is told the boot id, then lists the keys of the next boot
+      final List<BLSKeyPair> newKeys = FakeEnclaveSigner.randomKeys(2);
+      enclave.afterNextStatusAnswer(() -> enclave.restart(newKeys));
+
+      final MappedResults<ArtifactSigner> result = loader.load();
+      assertThat(result.getErrorCount()).isZero();
+      assertThat(result.getValues())
+          .extracting(ArtifactSigner::getIdentifier)
+          .containsExactlyInAnyOrderElementsOf(
+              newKeys.stream().map(key -> key.getPublicKey().toString()).toList());
+
+      // signers of the new boot, recorded under the old one: at worst a needless reload
+      assertThat(loader.status())
+          .isEqualTo(new EnclaveSignerStatus(2, enclave.bootId(), LoadedSigners.RESTARTED));
+    }
+  }
+
+  @Test
+  void aReloadDuringStatusIsNotReportedAsARestart() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      loader.load();
+
+      // the enclave has answered with 2 keys when a third is added and loaded
+      final AtomicReference<MappedResults<ArtifactSigner>> reload = new AtomicReference<>();
+      enclave.beforeNextStatusAnswer(
+          () -> {
+            enclave.load(FakeEnclaveSigner.randomKeys(1));
+            reload.set(loader.load());
+          });
+
+      assertThat(loader.status())
+          .isEqualTo(new EnclaveSignerStatus(2, enclave.bootId(), LoadedSigners.CURRENT));
+      assertThat(reload.get().getValues()).hasSize(3);
+    }
+  }
+
+  @Test
   void statusIsUnavailableOnceTheEnclaveIsStopped() {
     final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
     try (BlsEnclaveBulkLoader loader = loader(enclave)) {
@@ -482,6 +527,48 @@ class BlsEnclaveBulkLoaderTest {
                     new Parameters("tcp:127.0.0.1:1", Protocol.MAX_CONNECTIONS)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("at most " + (Protocol.MAX_CONNECTIONS - 1));
+  }
+
+  @Test
+  void theMostMaxConnectionsLeaveOneConnectionForProvisioning() throws Exception {
+    final int maxConnections = Protocol.MAX_CONNECTIONS - 1;
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader =
+            new BlsEnclaveBulkLoader(
+                new Parameters(enclave.address().toString(), maxConnections))) {
+      enclave.load(FakeEnclaveSigner.randomKeys(1));
+      final ArtifactSigner signer = loader.load().getValues().iterator().next();
+      enclave.holdSigning();
+
+      final int signingConnections = maxConnections - 1;
+      final ExecutorService executor = Executors.newFixedThreadPool(signingConnections);
+      try {
+        final List<Future<?>> signing =
+            IntStream.range(0, signingConnections)
+                .<Future<?>>mapToObj(i -> executor.submit(() -> signer.sign(Bytes.random(32))))
+                .toList();
+        for (int i = 0; i < signingConnections; i++) {
+          enclave.awaitHeldSign();
+        }
+
+        // every signing connection is busy, and status takes the last one
+        assertThat(loader.status().keyCount()).isEqualTo(1);
+        // the host can still connect to provision the enclave signer
+        try (EnclaveClient host =
+            EnclaveClient.create(
+                enclave.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)))) {
+          assertThat(host.status().keyCount()).isEqualTo(1);
+        }
+        assertThat(enclave.peakConnections()).isEqualTo(Protocol.MAX_CONNECTIONS);
+
+        enclave.releaseSigning();
+        for (final Future<?> sign : signing) {
+          assertThat(sign.get(5, TimeUnit.SECONDS)).isNotNull();
+        }
+      } finally {
+        executor.shutdownNow();
+      }
+    }
   }
 
   @Test

@@ -131,13 +131,16 @@ public class BlsEnclaveBulkLoader implements Closeable {
    *     answer, speaks another protocol version, or this loader is closed
    */
   public EnclaveSignerStatus status() {
+    // read before asking: keys are only added within a boot, so the answer can only hold as many
+    // keys as this load or more, while a reload that finished meanwhile could hold more
+    final Load load = lastLoad;
     final Status status;
     try {
       status = statusClient.status();
     } catch (final RuntimeException e) {
       throw new SignerUnavailableException(e);
     }
-    return new EnclaveSignerStatus(status.keyCount(), status.bootId(), compare(lastLoad, status));
+    return new EnclaveSignerStatus(status.keyCount(), status.bootId(), compare(load, status));
   }
 
   private static LoadedSigners compare(final Load load, final Status status) {

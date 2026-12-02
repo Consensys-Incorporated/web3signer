@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
@@ -22,7 +23,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Accept loop of the enclave signer. One platform thread per connection, up to a maximum. */
 public final class SignerServer implements AutoCloseable {
-  public static final int MAX_CONNECTIONS = 64;
   private static final long MIN_ACCEPT_BACKOFF_MILLIS = 100;
   private static final long MAX_ACCEPT_BACKOFF_MILLIS = 1000;
 
@@ -85,8 +85,8 @@ public final class SignerServer implements AutoCloseable {
    * or that arrives while it closes, or for which there is no thread, is closed.
    */
   private void startServing(final Connection connection) {
-    if (active.size() >= MAX_CONNECTIONS) {
-      Log.warn("refused connection: " + MAX_CONNECTIONS + " connections open");
+    if (active.size() >= Protocol.MAX_CONNECTIONS) {
+      Log.warn("refused connection: " + Protocol.MAX_CONNECTIONS + " connections open");
       connection.close();
       return;
     }

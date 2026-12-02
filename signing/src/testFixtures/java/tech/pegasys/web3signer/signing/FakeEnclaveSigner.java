@@ -39,6 +39,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -47,8 +48,7 @@ import org.apache.tuweni.bytes.Bytes;
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
  * GET_PUBLIC_KEYS} and {@code SIGN} with Teku BLS. Keys are added with {@link #load}, without
  * provisioning. Not initialized until the first load, like a signer that has just started. Like the
- * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}, answers {@code
- * BAD_REQUEST} to a request it cannot decode and {@code INTERNAL_ERROR} to one it fails on.
+ * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -68,6 +68,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private volatile int protocolVersion = Protocol.VERSION;
   private volatile CountDownLatch signingRelease;
   private final Semaphore heldSigns = new Semaphore(0);
+  private final AtomicReference<Runnable> beforeStatusAnswer = new AtomicReference<>();
+  private final AtomicReference<Runnable> afterStatusAnswer = new AtomicReference<>();
 
   public FakeEnclaveSigner() {
     try {
@@ -138,6 +140,22 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
   }
 
+  /**
+   * Runs {@code action} once, on the thread serving the next {@code STATUS}, after its answer is
+   * taken and before it is sent. Other connections are served meanwhile.
+   */
+  public void beforeNextStatusAnswer(final Runnable action) {
+    beforeStatusAnswer.set(action);
+  }
+
+  /**
+   * Runs {@code action} once, on the thread serving the next {@code STATUS}, after its answer is
+   * sent and before the next request on that connection is read.
+   */
+  public void afterNextStatusAnswer(final Runnable action) {
+    afterStatusAnswer.set(action);
+  }
+
   /** Answers every later {@code STATUS} as a signer speaking {@code version} of the protocol. */
   public void speakProtocolVersion(final int version) {
     protocolVersion = version;
@@ -165,11 +183,25 @@ public final class FakeEnclaveSigner implements AutoCloseable {
    * on the same address and is not provisioned yet.
    */
   public synchronized void restart() {
+    startNewBoot();
+    connections.forEach(Connection::close);
+  }
+
+  /**
+   * Like {@link #restart()} followed by {@link #load}, except that the open connections are only
+   * dropped once {@code newKeys} are loaded, so that a client which reconnects finds them.
+   */
+  public synchronized void restart(final List<BLSKeyPair> newKeys) {
+    startNewBoot();
+    load(newKeys);
+    connections.forEach(Connection::close);
+  }
+
+  private void startNewBoot() {
     keys.clear();
     byPublicKey.clear();
     initialized = false;
     bootId = newBootId();
-    connections.forEach(Connection::close);
   }
 
   private void acceptLoop() {
@@ -195,7 +227,15 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     try (connection) {
       while (true) {
         final Frame request = Frames.readRequest(connection);
-        Frames.write(connection, answerOrRefuse(request));
+        final Frame answer = answer(request);
+        final boolean status = request.kind() == Protocol.STATUS;
+        if (status) {
+          runOnce(beforeStatusAnswer);
+        }
+        Frames.write(connection, answer);
+        if (status) {
+          runOnce(afterStatusAnswer);
+        }
       }
     } catch (final IOException e) {
       // peer gone, or closed by close()
@@ -204,16 +244,10 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
   }
 
-  /** Like the real signer, refuses a request it cannot decode or fails on, and stays connected. */
-  private Frame answerOrRefuse(final Frame request) throws InterruptedIOException {
-    try {
-      return answer(request);
-    } catch (final InterruptedIOException e) {
-      throw e; // a held SIGN interrupted, not a malformed request
-    } catch (final IOException malformed) {
-      return error(request, Protocol.BAD_REQUEST, String.valueOf(malformed.getMessage()));
-    } catch (final RuntimeException e) {
-      return error(request, Protocol.INTERNAL_ERROR, "internal error");
+  private static void runOnce(final AtomicReference<Runnable> hook) {
+    final Runnable action = hook.getAndSet(null);
+    if (action != null) {
+      action.run();
     }
   }
 
