@@ -28,7 +28,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.OptionalLong;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -174,22 +176,32 @@ public final class KeyProvisioner {
   /** Opens a provisioning session, retrying until the enclave answers or the wait expires. */
   private Connected connect() {
     final long deadline = System.nanoTime() + options.connectWait().toNanos();
-    while (true) {
-      try {
-        return open(deadline);
-      } catch (final EnclaveUnavailableException e) {
-        final long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-          throw e;
-        }
+    // Removes a watchdog when it is cancelled: otherwise each failed attempt would keep its
+    // session and connection until the rest of the wait has passed.
+    final ScheduledThreadPoolExecutor watchdogs =
+        new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
+    watchdogs.setRemoveOnCancelPolicy(true);
+    try {
+      while (true) {
         try {
-          TimeUnit.NANOSECONDS.sleep(
-              Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
-        } catch (final InterruptedException ie) {
-          Thread.currentThread().interrupt();
-          throw new EnclaveHostException("Interrupted while waiting for the enclave", ie);
+          return open(deadline, watchdogs);
+        } catch (final EnclaveUnavailableException e) {
+          final long remaining = deadline - System.nanoTime();
+          if (remaining <= 0) {
+            throw e;
+          }
+          try {
+            TimeUnit.NANOSECONDS.sleep(
+                Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
+          } catch (final InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new EnclaveHostException("Interrupted while waiting for the enclave", ie);
+          }
         }
       }
+    } finally {
+      watchdogs.shutdownNow();
     }
   }
 
@@ -200,18 +212,19 @@ public final class KeyProvisioner {
    * #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try); the retry loop then gives up or
    * tries again.
    */
-  private Connected open(final long deadline) {
+  private Connected open(final long deadline, final ScheduledExecutorService watchdogs) {
     final ProvisioningSession session = client.openProvisioningSession(options.responseTimeout());
     final AtomicBoolean waiting = new AtomicBoolean(true);
     final long bound = Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos());
-    final CompletableFuture<Void> watchdog =
-        CompletableFuture.runAsync(
+    final ScheduledFuture<?> watchdog =
+        watchdogs.schedule(
             () -> {
               if (waiting.compareAndSet(true, false)) {
                 session.close();
               }
             },
-            CompletableFuture.delayedExecutor(bound, TimeUnit.NANOSECONDS));
+            bound,
+            TimeUnit.NANOSECONDS);
     try {
       final Status status = session.status();
       if (!waiting.compareAndSet(true, false)) {
