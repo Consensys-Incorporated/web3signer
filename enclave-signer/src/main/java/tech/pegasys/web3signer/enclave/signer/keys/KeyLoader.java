@@ -52,7 +52,6 @@ import javax.crypto.spec.SecretKeySpec;
  */
 public final class KeyLoader {
   private final Blst blst;
-  private final Blst.Scratch scratch;
   private final KeyTable keys;
   private final BorrowedAesKey dek;
   private final Cipher gcm;
@@ -61,10 +60,8 @@ public final class KeyLoader {
   /** The nonce of the last entry that went into the cipher; null while it never held the key. */
   private byte[] lastNonce;
 
-  public KeyLoader(
-      final Blst blst, final Blst.Scratch scratch, final KeyTable keys, final byte[] dek) {
+  public KeyLoader(final Blst blst, final KeyTable keys, final byte[] dek) {
     this.blst = blst;
-    this.scratch = scratch;
     this.keys = keys;
     this.dek = new BorrowedAesKey(dek);
     try {
@@ -160,7 +157,7 @@ public final class KeyLoader {
       gcm.doFinal(key.ciphertext(), 0, SEALED_CIPHERTEXT_SIZE, secret, 0);
       blst.scalarFromBigEndian(secret, scalar);
       if (blst.isValidSecretKey(scalar)) {
-        opened = Arrays.equals(blst.publicKey(scratch, scalar), key.pubKey());
+        opened = Arrays.equals(blst.publicKey(scalar), key.pubKey());
       }
       return opened;
     } catch (final GeneralSecurityException e) {

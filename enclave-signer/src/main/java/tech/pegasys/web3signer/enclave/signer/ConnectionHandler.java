@@ -28,14 +28,12 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.EOFException;
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -75,7 +73,6 @@ final class ConnectionHandler {
 
   private final Connection connection;
   private final SignerContext context;
-  private final Blst.Scratch scratch;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -83,10 +80,9 @@ final class ConnectionHandler {
   /** The data key. Non-null in DekHeld. */
   private byte[] dek;
 
-  ConnectionHandler(final Connection connection, final SignerContext context, final Arena arena) {
+  ConnectionHandler(final Connection connection, final SignerContext context) {
     this.connection = connection;
     this.context = context;
-    this.scratch = new Blst.Scratch(arena);
   }
 
   /** A new RSA-2048 release key; only provisioning connections need one. */
@@ -151,8 +147,7 @@ final class ConnectionHandler {
     if (secret == null) {
       return UNKNOWN_KEY;
     }
-    return Reply.ok(
-        Messages.encodeSignature(context.blst().sign(scratch, secret, request.signingRoot())));
+    return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, request.signingRoot())));
   }
 
   private Reply status(final byte[] body) throws IOException {
@@ -236,7 +231,7 @@ final class ConnectionHandler {
     final List<SealedKey> entries = Messages.decodeSealedKeys(body);
     final KeyLoadCounts counts;
     try {
-      counts = new KeyLoader(context.blst(), scratch, context.keys(), dek).load(entries);
+      counts = new KeyLoader(context.blst(), context.keys(), dek).load(entries);
     } catch (final KeyTable.LimitReachedException e) {
       // nothing was added; the connection stays in DekHeld
       Log.warn("load keys refused: the signer would hold more than " + Protocol.MAX_KEYS);

@@ -30,8 +30,10 @@ import java.nio.file.Path;
 
 /**
  * BLS12-381 through the blst C API (FFM). Proof-of-possession ciphersuite, public keys in G1. The
- * arguments are native segments, scratch segments belong to one thread ({@link Scratch}); only the
- * secret of {@link #scalarFromBigEndian} may be a heap array.
+ * arguments are native segments; only the secret of {@link #scalarFromBigEndian} may be a heap
+ * array. Each call allocates its scratch memory in a confined arena, so one instance serves every
+ * thread. The scratch holds public values only: the root, the hashed point, the signature and the
+ * public key.
  */
 public final class Blst {
   public static final int SCALAR_SIZE = 32;
@@ -110,25 +112,6 @@ public final class Blst {
     }
   }
 
-  /** Native scratch memory of one thread. */
-  public static final class Scratch {
-    final MemorySegment message;
-    final MemorySegment hash;
-    final MemorySegment signature;
-    final MemorySegment compressedSignature;
-    final MemorySegment p1;
-    final MemorySegment compressedPublicKey;
-
-    public Scratch(final Arena arena) {
-      message = arena.allocate(Protocol.SIGNING_ROOT_SIZE, ALIGNMENT);
-      hash = arena.allocate(P2_SIZE, ALIGNMENT);
-      signature = arena.allocate(P2_SIZE, ALIGNMENT);
-      compressedSignature = arena.allocate(Protocol.SIGNATURE_SIZE, ALIGNMENT);
-      p1 = arena.allocate(P1_SIZE, ALIGNMENT);
-      compressedPublicKey = arena.allocate(Protocol.PUBLIC_KEY_SIZE, ALIGNMENT);
-    }
-  }
-
   public static MemorySegment allocateScalar(final Arena arena) {
     return arena.allocate(SCALAR_SIZE, ALIGNMENT);
   }
@@ -155,33 +138,43 @@ public final class Blst {
   }
 
   /** The 48-byte compressed public key of {@code scalar}. */
-  public byte[] publicKey(final Scratch scratch, final MemorySegment scalar) {
-    try {
-      skToPkInG1.invokeExact(scratch.p1, scalar);
-      p1Compress.invokeExact(scratch.compressedPublicKey, scratch.p1);
-    } catch (final Throwable t) {
-      throw new IllegalStateException("blst public key derivation failed", t);
+  public byte[] publicKey(final MemorySegment scalar) {
+    try (Arena arena = Arena.ofConfined()) {
+      final MemorySegment point = arena.allocate(P1_SIZE, ALIGNMENT);
+      final MemorySegment compressed = arena.allocate(Protocol.PUBLIC_KEY_SIZE, ALIGNMENT);
+      try {
+        skToPkInG1.invokeExact(point, scalar);
+        p1Compress.invokeExact(compressed, point);
+      } catch (final Throwable t) {
+        throw new IllegalStateException("blst public key derivation failed", t);
+      }
+      return compressed.toArray(JAVA_BYTE);
     }
-    return scratch.compressedPublicKey.toArray(JAVA_BYTE);
   }
 
   /** The 96-byte compressed signature of the 32-byte signing {@code root}. */
-  public byte[] sign(final Scratch scratch, final MemorySegment scalar, final byte[] root) {
-    MemorySegment.copy(root, 0, scratch.message, JAVA_BYTE, 0, Protocol.SIGNING_ROOT_SIZE);
-    try {
-      hashToG2.invokeExact(
-          scratch.hash,
-          scratch.message,
-          (long) Protocol.SIGNING_ROOT_SIZE,
-          dst,
-          (long) DST_BYTES.length,
-          MemorySegment.NULL,
-          0L);
-      signPkInG1.invokeExact(scratch.signature, scratch.hash, scalar);
-      p2Compress.invokeExact(scratch.compressedSignature, scratch.signature);
-    } catch (final Throwable t) {
-      throw new IllegalStateException("blst signing failed", t);
+  public byte[] sign(final MemorySegment scalar, final byte[] root) {
+    try (Arena arena = Arena.ofConfined()) {
+      final MemorySegment message = arena.allocate(Protocol.SIGNING_ROOT_SIZE, ALIGNMENT);
+      MemorySegment.copy(root, 0, message, JAVA_BYTE, 0, Protocol.SIGNING_ROOT_SIZE);
+      final MemorySegment hash = arena.allocate(P2_SIZE, ALIGNMENT);
+      final MemorySegment signature = arena.allocate(P2_SIZE, ALIGNMENT);
+      final MemorySegment compressed = arena.allocate(Protocol.SIGNATURE_SIZE, ALIGNMENT);
+      try {
+        hashToG2.invokeExact(
+            hash,
+            message,
+            (long) Protocol.SIGNING_ROOT_SIZE,
+            dst,
+            (long) DST_BYTES.length,
+            MemorySegment.NULL,
+            0L);
+        signPkInG1.invokeExact(signature, hash, scalar);
+        p2Compress.invokeExact(compressed, signature);
+      } catch (final Throwable t) {
+        throw new IllegalStateException("blst signing failed", t);
+      }
+      return compressed.toArray(JAVA_BYTE);
     }
-    return scratch.compressedSignature.toArray(JAVA_BYTE);
   }
 }

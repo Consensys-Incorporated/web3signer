@@ -17,7 +17,6 @@ import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -112,8 +111,8 @@ public final class SignerServer implements AutoCloseable {
   }
 
   private void serve(final Connection connection) {
-    try (Arena arena = Arena.ofConfined()) {
-      new ConnectionHandler(connection, context, arena).run();
+    try {
+      new ConnectionHandler(connection, context).run();
     } catch (final IOException e) {
       if (!closed) {
         // peer-triggerable; these messages are fixed text and numbers

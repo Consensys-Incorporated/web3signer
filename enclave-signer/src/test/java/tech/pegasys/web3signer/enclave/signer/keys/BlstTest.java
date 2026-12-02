@@ -23,7 +23,14 @@ import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
@@ -38,16 +45,16 @@ class BlstTest {
       BLST.scalarFromBigEndian(
           HEX.parseHex("25295f0d1d592a90b333e26e85149708208e9f8e8bc18f6c77bd62f8ad7a6866"), scalar);
       assertThat(BLST.isValidSecretKey(scalar)).isTrue();
-      final byte[] publicKey = BLST.publicKey(new Blst.Scratch(arena), scalar);
+      final byte[] publicKey = BLST.publicKey(scalar);
       assertThat(HEX.formatHex(publicKey))
           .isEqualTo(
               "a99a76ed7796f7be22d5b7e85deeb7c5677e88e511e0b337618f8c4eb61349b4bf2d153f649f7b53359fe8b94a38e44c");
     }
   }
 
-  /** The scratch buffers are sized by these constants, and blst writes whole structs into them. */
+  /** The scratch memory is sized by these constants, and blst writes whole structs into it. */
   @Test
-  void theScratchSizesAreThoseOfTheLibrary() throws Throwable {
+  void theStructSizesAreThoseOfTheLibrary() throws Throwable {
     final SymbolLookup lookup = SymbolLookup.libraryLookup(BlstTestLibrary.path(), Arena.global());
 
     assertThat(sizeof(lookup, "blst_p1_sizeof")).isEqualTo(Blst.P1_SIZE);
@@ -85,12 +92,41 @@ class BlstTest {
       }
     };
     try (Arena arena = Arena.ofConfined()) {
-      final Blst.Scratch scratch = new Blst.Scratch(arena);
       final MemorySegment scalar = Blst.allocateScalar(arena);
       BLST.scalarFromBigEndian(secret, scalar);
       for (final String[] testCase : cases) {
-        final byte[] signature = BLST.sign(scratch, scalar, HEX.parseHex(testCase[0]));
+        final byte[] signature = BLST.sign(scalar, HEX.parseHex(testCase[0]));
         assertThat(HEX.formatHex(signature)).isEqualTo(testCase[1]);
+      }
+    }
+  }
+
+  /** Every connection signs through one {@code Blst}, with scratch memory of its own call. */
+  @Test
+  void oneInstanceSignsFromSeveralThreadsWithoutMixingTheResults() throws Exception {
+    final byte[] secret =
+        HEX.parseHex("263dbd792f5b1be47ed85f8938c0f29586af0d3ac7b977f21c278fe1462040e3");
+    final int threads = 8;
+    try (Arena arena = Arena.ofShared();
+        ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+      final MemorySegment scalar = Blst.allocateScalar(arena);
+      BLST.scalarFromBigEndian(secret, scalar);
+      final List<Future<?>> results = new ArrayList<>();
+      for (int t = 0; t < threads; t++) {
+        final byte[] root = new byte[32];
+        Arrays.fill(root, (byte) t);
+        final byte[] expected = BLST.sign(scalar, root);
+        results.add(
+            pool.submit(
+                () -> {
+                  for (int i = 0; i < 200; i++) {
+                    assertThat(BLST.sign(scalar, root)).isEqualTo(expected);
+                  }
+                  return null;
+                }));
+      }
+      for (final Future<?> result : results) {
+        result.get(60, TimeUnit.SECONDS);
       }
     }
   }
