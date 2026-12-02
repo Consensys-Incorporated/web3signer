@@ -14,11 +14,14 @@ ARG JDK_IMAGE=eclipse-temurin:25-jdk@sha256:884a2f8692cc1e2c7e21f95914adf0ae0eaf
 FROM --platform=$BUILDPLATFORM ${JDK_IMAGE} AS build
 ARG TARGETARCH
 ARG ALLOW_DIRTY=false
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# Git is told that /src is safe, as the bind mount of a Linux runner belongs to another user. The
+# setting is made here, where /src is not mounted yet: in a git worktree .git is a file that points
+# outside the build context, and `git config` would fail in the mounted step.
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/* && \
+    git config --global --add safe.directory /src
 WORKDIR /src
 RUN --mount=type=bind,target=/src,rw \
     --mount=type=cache,id=web3signer-gradle,target=/root/.gradle,sharing=locked \
-    git config --global --add safe.directory /src && \
     ./gradlew --no-daemon :enclave-signer:enclaveImage \
       -PenclaveArch=${TARGETARCH} -PenclaveAllowDirty=${ALLOW_DIRTY} && \
     cp -r enclave-signer/build/enclave-image /enclave
