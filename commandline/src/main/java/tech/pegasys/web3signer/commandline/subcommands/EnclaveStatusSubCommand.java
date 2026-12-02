@@ -17,7 +17,9 @@ import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -74,34 +76,65 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
     try (EnclaveClient client =
         EnclaveClient.create(
             address(address), new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
-      String problem;
-      EnclaveUnavailableException failure;
-      while (true) {
-        try {
-          final Status status = client.status();
-          if (status.keyCount() >= minKeys) {
-            print(status);
-            return 0;
-          }
+      // With a wait, the response timeout must not carry a request past the deadline: closing the
+      // client there fails the request in flight. Without one, the single request gets the whole
+      // response timeout.
+      final AtomicBoolean expired = new AtomicBoolean();
+      final CompletableFuture<Void> watchdog =
+          waitSeconds > 0
+              ? CompletableFuture.runAsync(
+                  () -> {
+                    expired.set(true);
+                    client.close();
+                  },
+                  CompletableFuture.delayedExecutor(waitSeconds, TimeUnit.SECONDS))
+              : null;
+      try {
+        return poll(client, deadline, expired);
+      } finally {
+        if (watchdog != null) {
+          watchdog.cancel(false);
+        }
+      }
+    }
+  }
+
+  private int poll(final EnclaveClient client, final long deadline, final AtomicBoolean expired)
+      throws InterruptedException {
+    String problem = null;
+    EnclaveUnavailableException failure = null;
+    while (true) {
+      try {
+        final Status status = client.status();
+        if (status.keyCount() >= minKeys) {
+          print(status);
+          return 0;
+        }
+        problem = "the enclave holds " + status.keyCount() + " keys, expected at least " + minKeys;
+        failure = null;
+      } catch (final EnclaveUnavailableException e) {
+        if (expired.get()) {
+          // failed by the watchdog, so the closed client is not the reason to report
           problem =
-              "the enclave holds " + status.keyCount() + " keys, expected at least " + minKeys;
-          failure = null;
-        } catch (final EnclaveUnavailableException e) {
+              "the enclave did not answer STATUS before the end of the "
+                  + waitSeconds
+                  + " second wait"
+                  + (problem == null ? "" : "; before that: " + problem);
+        } else {
           // with its causes: they say why, such as a refused connect or a missing vsock driver
           problem = describe(e);
           failure = e;
         }
-        final long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) {
-          err().println("Error: " + problem);
-          if (failure != null) {
-            printStackTraceAtDebug(failure);
-          }
-          return 1;
-        }
-        TimeUnit.NANOSECONDS.sleep(
-            Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
       }
+      final long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        err().println("Error: " + problem);
+        if (failure != null) {
+          printStackTraceAtDebug(failure);
+        }
+        return 1;
+      }
+      TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
     }
   }
 
