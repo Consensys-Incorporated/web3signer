@@ -75,6 +75,29 @@ public final class KeySealer {
       Path keystoresPasswordsPath,
       Path rawKeysFile) {
 
+    /**
+     * Fails when a source is not there, such as a mistyped path. Cheap, so that it can run before a
+     * data key is asked for.
+     */
+    void checkPresent() {
+      requireDirectory(keystoresPath, "Keystores directory");
+      requireFile(keystoresPasswordFile, "Keystores password file");
+      requireDirectory(keystoresPasswordsPath, "Keystores passwords directory");
+      requireFile(rawKeysFile, "Raw keys file");
+    }
+
+    private static void requireDirectory(final Path path, final String what) {
+      if (path != null && !Files.isDirectory(path)) {
+        throw new EnclaveHostException(what + " " + path + " does not exist or is not a directory");
+      }
+    }
+
+    private static void requireFile(final Path path, final String what) {
+      if (path != null && !Files.isRegularFile(path)) {
+        throw new EnclaveHostException(what + " " + path + " does not exist or is not a file");
+      }
+    }
+
     /** Reads the key pairs. Fails on zero keys and on a public key seen twice. */
     List<BLSKeyPair> readKeyPairs() {
       final List<BLSKeyPair> keys = new ArrayList<>();
@@ -278,8 +301,9 @@ public final class KeySealer {
    */
   public Result sealToFile(final Sources sources, final Path output) {
     final KeyBundle bundle;
-    // the output directory and the data key first, so that a wrong path or an inaccessible KMS key
-    // fails before the slow decrypts
+    // the paths and the data key first, so that a wrong path fails before the KMS call, and an
+    // inaccessible KMS key before the slow decrypts
+    sources.checkPresent();
     final Path directory = output.toAbsolutePath().getParent();
     if (directory == null || !Files.isDirectory(directory)) {
       throw new EnclaveHostException(

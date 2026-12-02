@@ -244,14 +244,43 @@ class KeySealerTest {
   }
 
   @Test
-  void getsTheDataKeyBeforeReadingAnyKeys() {
+  void getsTheDataKeyBeforeReadingAnyKeys() throws IOException {
     final DevKeyReleaseBroker closed = new DevKeyReleaseBroker(masterKey);
     closed.close();
-    final KeySealer.Sources missing =
-        new KeySealer.Sources(dir.resolve("no-such-directory"), dir.resolve("pw"), null, null);
-    assertThatThrownBy(() -> new KeySealer(closed).sealToFile(missing, dir.resolve("out.json")))
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "not a key\n");
+    final KeySealer.Sources unreadable = new KeySealer.Sources(null, null, null, raw);
+    assertThatThrownBy(() -> new KeySealer(closed).sealToFile(unreadable, dir.resolve("out.json")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("The dev key release broker is closed");
+  }
+
+  @Test
+  void checksThatTheSourcesExistBeforeTheDataKey() throws IOException {
+    final DevKeyReleaseBroker closed = new DevKeyReleaseBroker(masterKey);
+    closed.close();
+    final KeySealer sealer = new KeySealer(closed);
+    final Path output = dir.resolve("out.json");
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    final Path file = Files.writeString(dir.resolve("file.txt"), "x");
+    final Path missing = dir.resolve("typo");
+
+    assertThatThrownBy(
+            () -> sealer.sealToFile(new KeySealer.Sources(missing, file, null, null), output))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystores directory " + missing + " does not exist or is not a directory");
+    assertThatThrownBy(
+            () -> sealer.sealToFile(new KeySealer.Sources(keystores, missing, null, null), output))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystores password file " + missing + " does not exist or is not a file");
+    assertThatThrownBy(
+            () -> sealer.sealToFile(new KeySealer.Sources(keystores, null, missing, null), output))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "Keystores passwords directory " + missing + " does not exist or is not a directory");
+    assertThatThrownBy(
+            () -> sealer.sealToFile(new KeySealer.Sources(null, null, null, missing), output))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Raw keys file " + missing + " does not exist or is not a file");
   }
 
   @Test
@@ -369,14 +398,15 @@ class KeySealerTest {
   }
 
   @Test
-  void sealToFileChecksTheOutputDirectoryBeforeTheDataKey() {
+  void sealToFileChecksTheOutputDirectoryBeforeTheDataKey() throws IOException {
     final DevKeyReleaseBroker closed = new DevKeyReleaseBroker(masterKey);
     closed.close();
     final Path output = dir.resolve("no-such-directory").resolve("out.json");
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "not a key\n");
     assertThatThrownBy(
             () ->
                 new KeySealer(closed)
-                    .sealToFile(new KeySealer.Sources(null, null, null, dir.resolve("k")), output))
+                    .sealToFile(new KeySealer.Sources(null, null, null, raw), output))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Cannot write bundle " + output + ": no such directory " + output.getParent());
   }

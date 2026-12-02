@@ -545,10 +545,10 @@ class CommandlineParserEnclaveTest {
             "seal",
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
-            "--raw-keys-file=" + dir.resolve("missing-keys.txt"),
+            "--raw-keys-file=" + Files.writeString(dir.resolve("bad-keys.txt"), "not a key\n"),
             "--output=" + output);
     assertThat(result).isEqualTo(1);
-    // not the missing keys file, which is only read afterwards
+    // not the bad keys file, which is only read afterwards
     assertThat(commandError.toString())
         .isEqualToNormalizingNewlines(
             "Error: Cannot write bundle "
@@ -556,6 +556,24 @@ class CommandlineParserEnclaveTest {
                 + ": no such directory "
                 + output.getParent()
                 + "\n");
+  }
+
+  @Test
+  void sealSaysWhichKeySourceIsMissing() throws IOException {
+    final Path typo = dir.resolve("keystorse");
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--platform=dev",
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--keystores-path=" + typo,
+            "--keystores-password-file=" + masterKeyFile(),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isEqualTo(1);
+    assertThat(commandError.toString())
+        .isEqualToNormalizingNewlines(
+            "Error: Keystores directory " + typo + " does not exist or is not a directory\n");
   }
 
   @Test
