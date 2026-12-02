@@ -40,6 +40,7 @@ import javax.crypto.spec.SecretKeySpec;
 public final class KmsDekUnwrapper implements DekUnwrapper {
   private static final int CONTENT_SIZE = 48;
   private static final int CONTENT_KEY_SIZE = 32;
+  private static final int AES_BLOCK_SIZE = 16;
   private static final OAEPParameterSpec OAEP =
       new OAEPParameterSpec(
           "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT);
@@ -48,10 +49,10 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
    * Returns the 32-byte data key.
    *
    * <p>Defence in depth: the content key is zeroed and not copied into a {@code SecretKeySpec}, and
-   * the AES cipher is re-initialised with a zero key, which makes the JDK overwrite its copy of the
-   * content key and the key schedule. The RSA release key cannot be zeroed (its {@code BigInteger}s
-   * are immutable) and the host keeps the blob, so this narrows, not closes, what leftover memory
-   * could reveal.
+   * the AES cipher is re-initialised with a zero key and made to decrypt one block of zeros, which
+   * makes the JDK overwrite its copy of the content key, the key schedule and the block that CBC
+   * keeps. The RSA release key cannot be zeroed (its {@code BigInteger}s are immutable) and the
+   * host keeps the blob, so this narrows, not closes, what leftover memory could reveal.
    */
   @Override
   public byte[] unwrap(final PrivateKey rsaKey, final byte[] blob) throws UnwrapException {
@@ -124,13 +125,19 @@ public final class KmsDekUnwrapper implements DekUnwrapper {
     }
   }
 
-  /** The cipher gets the IV it had: it decrypts only and is not used again. */
+  /**
+   * The re-init with a zero key overwrites the key and its schedule, but not the block that CBC
+   * decryption keeps: after the last block it holds the data key xor the ciphertext block before
+   * it, and the host has the ciphertext. Decrypting one block of zeros overwrites it. The cipher
+   * gets the IV it had: it decrypts only and is not used again.
+   */
   private static void clear(final Cipher aes, final byte[] iv) {
     try {
       aes.init(
           Cipher.DECRYPT_MODE,
           new SecretKeySpec(new byte[CONTENT_KEY_SIZE], "AES"),
           new IvParameterSpec(iv));
+      aes.doFinal(new byte[AES_BLOCK_SIZE]);
     } catch (final GeneralSecurityException | RuntimeException e) {
       Log.warn("could not clear the cipher state");
     }
