@@ -259,6 +259,24 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void configFileErrorsOfTheEnclaveToolsKeepStdoutEmpty() throws IOException {
+    final int missing =
+        parser.parseCommandLine(
+            "--config-file=" + dir.resolve("missing.yaml"), "enclave", "status", address());
+    assertThat(missing).isNotZero();
+    assertThat(commandOutput.toString()).isEmpty();
+    assertThat(commandError.toString()).contains("File not found").contains("Usage:");
+
+    final Path typo =
+        Files.writeString(dir.resolve("typo.yaml"), "enclave.status.adress: \"tcp:h:1\"\n");
+    final int unknownKey =
+        parser.parseCommandLine("--config-file=" + typo, "enclave", "status", address());
+    assertThat(unknownKey).isNotZero();
+    assertThat(commandOutput.toString()).isEmpty();
+    assertThat(commandError.toString()).contains("enclave.status.adress");
+  }
+
+  @Test
   void refusesATimeoutTheClientCannotTakeBeforeDoingAnyWork() throws IOException {
     final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
     final int result =

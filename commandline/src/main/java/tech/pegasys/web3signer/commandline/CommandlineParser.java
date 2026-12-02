@@ -177,8 +177,12 @@ public class CommandlineParser {
   private int handleParseException(final ParameterException ex, final String[] args) {
     errorWriter.println("Error parsing parameters: " + ex.getMessage());
 
-    // the enclave tools keep stdout for their results
-    final PrintWriter usageWriter = isEnclaveTool(ex.getCommandLine()) ? errorWriter : outputWriter;
+    // The enclave tools keep stdout for their results. A config file error names the root command,
+    // whatever the subcommand, so the arguments decide as well.
+    final boolean enclaveTool =
+        isEnclaveTool(ex.getCommandLine())
+            || Arrays.asList(args).contains(EnclaveSubCommand.COMMAND_NAME);
+    final PrintWriter usageWriter = enclaveTool ? errorWriter : outputWriter;
     if (!(ex instanceof CommandLine.MutuallyExclusiveArgsException)
         && !CommandLine.UnmatchedArgumentException.printSuggestions(ex, usageWriter)) {
       ex.getCommandLine().usage(usageWriter, Ansi.AUTO);
