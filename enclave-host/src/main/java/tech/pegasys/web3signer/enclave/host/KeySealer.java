@@ -34,6 +34,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -183,8 +185,17 @@ public final class KeySealer {
           throw new EnclaveHostException("Keystore " + file + " is empty");
         }
         return root.isObject() && root.has("crypto");
-      } catch (final IOException e) {
-        throw new EnclaveHostException("Cannot parse " + file + " as JSON", e);
+      } catch (final JsonProcessingException e) {
+        // Jackson's message quotes the text it could not read, which can be a secret when a raw
+        // keys file sits among the keystores: drop the cause and say only where
+        final JsonLocation at = e.getLocation();
+        throw new EnclaveHostException(
+            "Cannot parse "
+                + file
+                + " as JSON"
+                + (at == null
+                    ? ""
+                    : " at line " + at.getLineNr() + ", column " + at.getColumnNr()));
       }
     }
 

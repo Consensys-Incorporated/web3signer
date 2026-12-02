@@ -28,6 +28,8 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -276,6 +278,30 @@ class KeySealerTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", "0x"})
+  void aRawKeysFileAmongTheKeystoresFailsWithoutPrintingTheSecret(final String prefix)
+      throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    // starts with a letter, so that Jackson reads the whole line as one token and quotes it
+    final String secret = "ab" + "12".repeat(31);
+    Files.writeString(keystores.resolve("keys.json"), prefix + secret + "\n");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "x");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessageStartingWith(
+            "Cannot parse " + keystores.resolve("keys.json") + " as JSON at line 1, column ")
+        .hasNoCause()
+        .satisfies(e -> assertThat(stackTraceOf(e)).doesNotContain("12".repeat(8)));
+  }
+
+  private static String stackTraceOf(final Throwable e) {
+    final StringWriter trace = new StringWriter();
+    e.printStackTrace(new PrintWriter(trace));
+    return trace.toString();
+  }
+
   @Test
   void failsOnMalformedJson() throws IOException {
     final Path keystores = Files.createDirectory(dir.resolve("keystores"));
@@ -284,7 +310,9 @@ class KeySealerTest {
     assertThatThrownBy(
             () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
         .isInstanceOf(EnclaveHostException.class)
-        .hasMessage("Cannot parse " + keystores.resolve("key.json") + " as JSON");
+        .hasMessageStartingWith(
+            "Cannot parse " + keystores.resolve("key.json") + " as JSON at line 1, column ")
+        .hasNoCause();
   }
 
   @ParameterizedTest
@@ -336,7 +364,9 @@ class KeySealerTest {
     assertThatThrownBy(
             () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
         .isInstanceOf(EnclaveHostException.class)
-        .hasMessage("Cannot parse " + keystores.resolve("key.json") + " as JSON");
+        .hasMessageStartingWith(
+            "Cannot parse " + keystores.resolve("key.json") + " as JSON at line 1, column ")
+        .hasNoCause();
   }
 
   @Test
