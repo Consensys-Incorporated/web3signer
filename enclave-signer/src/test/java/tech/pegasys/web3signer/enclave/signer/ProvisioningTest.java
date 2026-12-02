@@ -45,7 +45,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
@@ -218,56 +219,95 @@ class ProvisioningTest {
         .isEqualTo(Protocol.NOT_INITIALIZED);
   }
 
-  @Test
-  void aFailedEvidenceIsRefusedAndDropsTheProvisioningState() throws IOException {
-    final AtomicBoolean platformDown = new AtomicBoolean();
-    final AtomicBoolean oversized = new AtomicBoolean();
-    final EvidenceProvider flaky =
-        new EvidenceProvider() {
-          @Override
-          public int type() {
-            return Protocol.EVIDENCE_DEV;
-          }
-
-          @Override
-          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce)
-              throws EvidenceException {
-            if (platformDown.get()) {
-              throw new EvidenceException("the platform has no evidence");
-            }
-            return oversized.get()
-                ? new byte[Protocol.MAX_EVIDENCE_SIZE + 1]
-                : releaseKeySpki.clone();
-          }
-        };
-    final byte[] dek = TestEnvelopes.randomBytes(32);
-    try (InProcessEnclaveSigner flakySigner = new InProcessEnclaveSigner(flaky);
-        EnclaveClient flakyClient =
-            EnclaveClient.create(flakySigner.address(), new EnclaveClient.Options(1, TIMEOUT))) {
-      try (ProvisioningSession session = flakyClient.openProvisioningSession(TIMEOUT)) {
-        release(session, dek); // the connection holds the data key
-        platformDown.set(true);
-        assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.EVIDENCE_FAILED);
-        platformDown.set(false);
-        // a new GET_EVIDENCE starts over: the data key from before is gone
-        assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
-            .isEqualTo(Protocol.INVALID_STATE);
-        // nor does the release key of an earlier GET_EVIDENCE
-        final byte[] spki = releaseKey(session);
-        platformDown.set(true);
-        assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.EVIDENCE_FAILED);
-        platformDown.set(false);
-        final byte[] envelope = TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true);
-        assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, envelope)))
-            .isEqualTo(Protocol.INVALID_STATE);
-        // evidence that cannot be sent leaves no release key behind
-        oversized.set(true);
-        assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.INTERNAL_ERROR);
-        oversized.set(false);
-        assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10])))
-            .isEqualTo(Protocol.INVALID_STATE);
-      }
+  /** Dev evidence that fails only the call after {@link #failNext}, in the way that was asked. */
+  private static final class EvidenceThatFailsOnce implements EvidenceProvider {
+    enum Failure {
+      PLATFORM_DOWN,
+      OVERSIZED
     }
+
+    private final AtomicReference<Failure> next = new AtomicReference<>();
+
+    void failNext(final Failure failure) {
+      next.set(failure);
+    }
+
+    @Override
+    public int type() {
+      return Protocol.EVIDENCE_DEV;
+    }
+
+    @Override
+    public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce)
+        throws EvidenceException {
+      final Failure failure = next.getAndSet(null);
+      if (failure == Failure.PLATFORM_DOWN) {
+        throw new EvidenceException("the platform has no evidence");
+      }
+      return failure == Failure.OVERSIZED
+          ? new byte[Protocol.MAX_EVIDENCE_SIZE + 1]
+          : releaseKeySpki.clone();
+    }
+  }
+
+  /** Runs {@code test} on a provisioning session of a signer that has {@code evidence}. */
+  private static void provisionWith(
+      final EvidenceProvider evidence, final Consumer<ProvisioningSession> test) {
+    try (InProcessEnclaveSigner evidenceSigner = new InProcessEnclaveSigner(evidence);
+        EnclaveClient evidenceClient =
+            EnclaveClient.create(evidenceSigner.address(), new EnclaveClient.Options(1, TIMEOUT));
+        ProvisioningSession session = evidenceClient.openProvisioningSession(TIMEOUT)) {
+      test.accept(session);
+    }
+  }
+
+  @Test
+  void aFailedEvidenceIsRefusedAndDropsTheDataKeyHeldBefore() {
+    final EvidenceThatFailsOnce evidence = new EvidenceThatFailsOnce();
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    provisionWith(
+        evidence,
+        session -> {
+          release(session, dek); // the connection holds the data key
+          evidence.failNext(EvidenceThatFailsOnce.Failure.PLATFORM_DOWN);
+          assertThat(result(() -> session.evidence(new byte[0])))
+              .isEqualTo(Protocol.EVIDENCE_FAILED);
+          // a new GET_EVIDENCE starts over: the data key from before is gone
+          assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
+              .isEqualTo(Protocol.INVALID_STATE);
+        });
+  }
+
+  @Test
+  void aFailedEvidenceDropsTheReleaseKeyOfAnEarlierOne() {
+    final EvidenceThatFailsOnce evidence = new EvidenceThatFailsOnce();
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    provisionWith(
+        evidence,
+        session -> {
+          final byte[] spki = releaseKey(session);
+          evidence.failNext(EvidenceThatFailsOnce.Failure.PLATFORM_DOWN);
+          assertThat(result(() -> session.evidence(new byte[0])))
+              .isEqualTo(Protocol.EVIDENCE_FAILED);
+          final byte[] envelope =
+              TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true);
+          assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, envelope)))
+              .isEqualTo(Protocol.INVALID_STATE);
+        });
+  }
+
+  @Test
+  void evidenceThatCannotBeSentLeavesNoReleaseKeyBehind() {
+    final EvidenceThatFailsOnce evidence = new EvidenceThatFailsOnce();
+    provisionWith(
+        evidence,
+        session -> {
+          evidence.failNext(EvidenceThatFailsOnce.Failure.OVERSIZED);
+          assertThat(result(() -> session.evidence(new byte[0])))
+              .isEqualTo(Protocol.INTERNAL_ERROR);
+          assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10])))
+              .isEqualTo(Protocol.INVALID_STATE);
+        });
   }
 
   @Test
