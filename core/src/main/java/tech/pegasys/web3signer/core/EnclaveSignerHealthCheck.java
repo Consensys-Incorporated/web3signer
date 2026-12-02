@@ -15,6 +15,7 @@ package tech.pegasys.web3signer.core;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveSignerStatus;
+import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSigners;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
@@ -31,8 +32,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Asks the enclave signer for its status on every check: UP when it answers and holds keys. Checks
- * that arrive while one is running share its result, so a hung enclave occupies one thread.
+ * Asks the enclave signer for its status on every check: UP when it answers, holds keys and still
+ * holds the key of every loaded signer. Checks that arrive while one is running share its result,
+ * so a hung enclave occupies one thread.
  */
 public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
   private static final Logger LOG = LogManager.getLogger();
@@ -106,7 +108,14 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
             .put("keys", status.keyCount())
             .put("boot-id", status.bootId())
             .put("loaded-signers", status.loadedSigners().name());
-    return status.keyCount() > 0 ? Status.OK(data) : Status.KO(data);
+    return status.keyCount() > 0 && signs(status.loadedSigners())
+        ? Status.OK(data)
+        : Status.KO(data);
+  }
+
+  // added keys wait for a reload, but the loaded ones still sign
+  private boolean signs(final LoadedSigners loadedSigners) {
+    return loadedSigners == LoadedSigners.CURRENT || loadedSigners == LoadedSigners.KEYS_ADDED;
   }
 
   private Status down() {

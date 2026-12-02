@@ -148,7 +148,11 @@ public class Eth2Runner extends Runner {
 
   @Override
   public void populateRouter(final Context context) {
-    enclaveBulkLoader.ifPresent(loader -> registerEnclaveSignerHealthCheck(context, loader));
+    enclaveBulkLoader.ifPresent(
+        loader -> {
+          registerEnclaveSignerHealthCheck(context, loader);
+          scheduleEnclaveSignerReload(context, loader);
+        });
     new PublicKeysListRoute(context, "eth2").register();
     new Eth2SignRoute(context, eth2Spec, slashingProtectionContext).register();
     new ReloadRoute(context).register();
@@ -344,6 +348,16 @@ public class Eth2Runner extends Runner {
         ENCLAVE_SIGNER,
         EnclaveSignerHealthCheck.TIMEOUT_MILLIS,
         new EnclaveSignerHealthCheck(loader, executor));
+  }
+
+  private void scheduleEnclaveSignerReload(
+      final Context context, final BlsEnclaveBulkLoader loader) {
+    createSingleThreadScheduledExecutor("enclave-signer-reload")
+        .scheduleWithFixedDelay(
+            new EnclaveSignerReloader(loader, context.getArtifactSignerProviders()),
+            EnclaveSignerReloader.POLL_INTERVAL_MILLIS,
+            EnclaveSignerReloader.POLL_INTERVAL_MILLIS,
+            TimeUnit.MILLISECONDS);
   }
 
   private void scheduleDbHealthCheck(final SlashingProtectionContext protectionContext) {

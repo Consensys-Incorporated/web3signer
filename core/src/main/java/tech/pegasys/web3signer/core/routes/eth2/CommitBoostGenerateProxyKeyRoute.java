@@ -16,6 +16,7 @@ import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.Context;
 import tech.pegasys.web3signer.core.routes.Web3SignerRoute;
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.CommitBoostGenerateProxyKeyHandler;
+import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.config.DefaultArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
@@ -50,7 +51,10 @@ public class CommitBoostGenerateProxyKeyRoute implements Web3SignerRoute {
         .route(HttpMethod.POST, PATH)
         .blockingHandler(
             new CommitBoostGenerateProxyKeyHandler(
-                artifactSignerProvider, commitBoostParameters, eth2Spec),
+                artifactSignerProvider,
+                commitBoostParameters,
+                eth2Spec,
+                HttpApiMetrics.createSignerUnavailableCounter(context.getMetricsSystem())),
             false);
   }
 }

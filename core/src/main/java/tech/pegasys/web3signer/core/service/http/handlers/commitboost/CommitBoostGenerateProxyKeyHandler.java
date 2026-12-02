@@ -32,6 +32,8 @@ import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
@@ -40,6 +42,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.vertx.core.Handler;
 import io.vertx.ext.web.RoutingContext;
 import org.apache.tuweni.bytes.Bytes32;
+import org.hyperledger.besu.plugin.services.metrics.Counter;
 
 public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContext> {
   private static final ObjectMapper JSON_MAPPER = SigningObjectMapperFactory.createObjectMapper();
@@ -47,14 +50,17 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
   private final CommitBoostSignerProvider commitBoostSignerProvider;
   private final ProxyKeysGenerator proxyKeyGenerator;
   private final SigningRootGenerator signingRootGenerator;
+  private final Counter signerUnavailableCounter;
 
   public CommitBoostGenerateProxyKeyHandler(
       final ArtifactSignerProvider artifactSignerProvider,
       final KeystoresParameters commitBoostParameters,
-      final Spec eth2Spec) {
+      final Spec eth2Spec,
+      final Counter signerUnavailableCounter) {
     commitBoostSignerProvider = new CommitBoostSignerProvider(artifactSignerProvider);
     proxyKeyGenerator = new ProxyKeysGenerator(commitBoostParameters);
     signingRootGenerator = new SigningRootGenerator(eth2Spec);
+    this.signerUnavailableCounter = signerUnavailableCounter;
   }
 
   @Override
@@ -110,13 +116,18 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
       try {
         commitBoostSignerProvider.addProxySigner(proxyArtifactSigner, consensusPubKey);
       } catch (final RuntimeException e) {
-        // only once the provider is closed, at shutdown: a reload must not find the key either
-        keystoreFile.toFile().delete();
+        // only once the provider is closed, at shutdown: the next start must not load the key
+        try {
+          Files.deleteIfExists(keystoreFile);
+        } catch (final IOException | RuntimeException deleteFailure) {
+          e.addSuppressed(deleteFailure);
+        }
         throw e;
       }
 
       context.response().putHeader(CONTENT_TYPE, JSON_UTF_8).end(jsonEncoded);
     } catch (final SignerUnavailableException e) {
+      signerUnavailableCounter.inc();
       context.fail(e);
     } catch (final Exception e) {
       context.fail(HTTP_INTERNAL_ERROR, new ErrorResponseException("Internal Error", e));

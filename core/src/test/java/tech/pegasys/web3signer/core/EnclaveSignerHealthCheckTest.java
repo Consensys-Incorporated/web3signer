@@ -42,6 +42,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class EnclaveSignerHealthCheckTest {
   private final Vertx vertx = Vertx.vertx();
@@ -90,6 +92,19 @@ class EnclaveSignerHealthCheckTest {
       assertThat(status.isOk()).isFalse();
       assertThat(status.getData().getLong("keys")).isZero();
     }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"CURRENT,true", "KEYS_ADDED,true", "RESTARTED,false", "NOT_LOADED,false"})
+  void upOnlyWhileTheLoadedSignersStillSign(final LoadedSigners loadedSigners, final boolean up)
+      throws Exception {
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    when(loader.status()).thenReturn(new EnclaveSignerStatus(3, "00", loadedSigners));
+
+    final Status status = run(new EnclaveSignerHealthCheck(loader, executor));
+
+    assertThat(status.isOk()).isEqualTo(up);
+    assertThat(status.getData().getString("loaded-signers")).isEqualTo(loadedSigners.name());
   }
 
   @Test

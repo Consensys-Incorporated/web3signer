@@ -16,6 +16,7 @@ import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.Context;
 import tech.pegasys.web3signer.core.routes.Web3SignerRoute;
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.CommitBoostRequestSignatureHandler;
+import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.config.DefaultArtifactSignerProvider;
 
@@ -48,6 +49,10 @@ public class CommitBoostRequestSignatureRoute implements Web3SignerRoute {
         .getRouter()
         .route(HttpMethod.POST, PATH)
         .blockingHandler(
-            new CommitBoostRequestSignatureHandler(artifactSignerProvider, eth2Spec), false);
+            new CommitBoostRequestSignatureHandler(
+                artifactSignerProvider,
+                eth2Spec,
+                HttpApiMetrics.createSignerUnavailableCounter(context.getMetricsSystem())),
+            false);
   }
 }

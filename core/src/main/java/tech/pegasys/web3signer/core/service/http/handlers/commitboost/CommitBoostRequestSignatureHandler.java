@@ -33,17 +33,22 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.vertx.core.Handler;
 import io.vertx.ext.web.RoutingContext;
 import org.apache.tuweni.bytes.Bytes32;
+import org.hyperledger.besu.plugin.services.metrics.Counter;
 
 public class CommitBoostRequestSignatureHandler implements Handler<RoutingContext> {
   private static final ObjectMapper JSON_MAPPER = SigningObjectMapperFactory.createObjectMapper();
 
   private final CommitBoostSignerProvider commitBoostSigner;
   private final SigningRootGenerator signingRootGenerator;
+  private final Counter signerUnavailableCounter;
 
   public CommitBoostRequestSignatureHandler(
-      final ArtifactSignerProvider artifactSignerProvider, final Spec eth2Spec) {
+      final ArtifactSignerProvider artifactSignerProvider,
+      final Spec eth2Spec,
+      final Counter signerUnavailableCounter) {
     commitBoostSigner = new CommitBoostSignerProvider(artifactSignerProvider);
     signingRootGenerator = new SigningRootGenerator(eth2Spec);
+    this.signerUnavailableCounter = signerUnavailableCounter;
   }
 
   @Override
@@ -80,6 +85,7 @@ public class CommitBoostRequestSignatureHandler implements Handler<RoutingContex
       final String jsonEncoded = JSON_MAPPER.writeValueAsString(optionalSig.get());
       context.response().putHeader(CONTENT_TYPE, JSON_UTF_8).end(jsonEncoded);
     } catch (final SignerUnavailableException e) {
+      signerUnavailableCounter.inc();
       context.fail(e);
     } catch (final Exception e) {
       context.fail(HTTP_INTERNAL_ERROR, new ErrorResponseException("Internal Error", e));

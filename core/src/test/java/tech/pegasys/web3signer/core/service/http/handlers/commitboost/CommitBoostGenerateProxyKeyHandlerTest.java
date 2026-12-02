@@ -30,8 +30,10 @@ import tech.pegasys.web3signer.signing.BlsArtifactSigner;
 import tech.pegasys.web3signer.signing.config.TestCommitBoostParameters;
 import tech.pegasys.web3signer.signing.config.metadata.SignerOrigin;
 
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.util.Optional;
 import java.util.Set;
@@ -39,8 +41,10 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Stream;
 
 import io.vertx.ext.web.RoutingContext;
+import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 class CommitBoostGenerateProxyKeyHandlerTest {
   private final Spec spec =
@@ -63,12 +67,58 @@ class CommitBoostGenerateProxyKeyHandlerTest {
         .thenReturn("{\"pubkey\":\"" + consensus.getIdentifier() + "\",\"scheme\":\"ECDSA\"}");
 
     new CommitBoostGenerateProxyKeyHandler(
-            provider, new TestCommitBoostParameters(keystores, passwords), spec)
+            provider,
+            new TestCommitBoostParameters(keystores, passwords),
+            spec,
+            NoOpMetricsSystem.NO_OP_COUNTER)
         .handle(context);
 
     verify(context).fail(eq(500), any(ErrorResponseException.class));
     try (Stream<Path> files = Files.walk(keystores)) {
       assertThat(files.filter(Files::isRegularFile)).isEmpty();
     }
+  }
+
+  @Test
+  void aKeystoreThatCannotBeDeletedIsReportedWithTheFailure(
+      @TempDir final Path keystores, @TempDir final Path passwords) throws Exception {
+    final BlsArtifactSigner consensus =
+        new BlsArtifactSigner(BLSKeyPair.random(new SecureRandom()), SignerOrigin.FILE_KEYSTORE);
+    final ArtifactSignerProvider provider = mock(ArtifactSignerProvider.class);
+    when(provider.availableIdentifiers()).thenReturn(Set.of(consensus.getIdentifier()));
+    when(provider.getSigner(consensus.getIdentifier())).thenReturn(Optional.of(consensus));
+    final Path keystoreDir = keystores.resolve(consensus.getIdentifier()).resolve("SECP256K1");
+    when(provider.addProxySigner(any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Files.setPosixFilePermissions(
+                  keystoreDir, PosixFilePermissions.fromString("r-x------"));
+              throw new RejectedExecutionException();
+            });
+    final RoutingContext context = mock(RoutingContext.class, RETURNS_DEEP_STUBS);
+    when(context.body().asString())
+        .thenReturn("{\"pubkey\":\"" + consensus.getIdentifier() + "\",\"scheme\":\"ECDSA\"}");
+
+    try {
+      new CommitBoostGenerateProxyKeyHandler(
+              provider,
+              new TestCommitBoostParameters(keystores, passwords),
+              spec,
+              NoOpMetricsSystem.NO_OP_COUNTER)
+          .handle(context);
+    } finally {
+      Files.setPosixFilePermissions(keystoreDir, PosixFilePermissions.fromString("rwx------"));
+    }
+
+    final ArgumentCaptor<ErrorResponseException> failure =
+        ArgumentCaptor.forClass(ErrorResponseException.class);
+    verify(context).fail(eq(500), failure.capture());
+    assertThat(failure.getValue().getCause())
+        .isInstanceOf(RejectedExecutionException.class)
+        .satisfies(
+            e ->
+                assertThat(e.getSuppressed())
+                    .singleElement()
+                    .isInstanceOf(AccessDeniedException.class));
   }
 }

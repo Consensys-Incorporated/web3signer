@@ -178,7 +178,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   }
 
   @Test
-  void keysAddedToTheEnclaveSignOnlyAfterAReload() throws Exception {
+  void keysAddedToTheEnclaveAreLoadedWithoutAReloadRequest() throws Exception {
     startWeb3Signer();
     final BLSKeyPair addedKey = FakeEnclaveSigner.randomKeys(1).get(0);
     enclave.load(List.of(addedKey));
@@ -190,16 +190,14 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     final Eth2SigningRequestBody request = Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK);
     signer.eth2Sign(addedKey.getPublicKey().toString(), request, JSON).then().statusCode(404);
 
-    reloadAndAwait("completed");
-
-    assertSignsWith(addedKey, request);
+    awaitSignsWith(addedKey, request);
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealtcheckKeysLoaded(body, KEYS_CHECK)).isEqualTo(4);
     assertThat(enclaveCheck(body).get("data").get("loaded-signers").asText()).isEqualTo("CURRENT");
   }
 
   @Test
-  void anEnclaveThatRestartsIsUnavailableUntilItIsProvisionedAgain() throws Exception {
+  void anEnclaveThatRestartsIsUnavailableUntilItIsProvisionedAgainThenReloaded() throws Exception {
     startWeb3Signer();
     final String loadedBootId = enclave.bootId();
     final Eth2SigningRequestBody request = Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK);
@@ -208,22 +206,45 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     signer
         .eth2Sign(keys.get(0).getPublicKey().toString(), request, JSON)
         .then()
-        .statusCode(500)
+        .statusCode(503)
         .body("message", equalTo("Signer unavailable"));
     final JsonNode unprovisioned = enclaveCheck(signer.healthcheck().body().asString());
     assertThat(unprovisioned.get("status").asText()).isEqualTo("DOWN");
     assertThat(unprovisioned.get("data").get("keys").asLong()).isZero();
     assertThat(unprovisioned.get("data").get("loaded-signers").asText()).isEqualTo("RESTARTED");
 
-    enclave.load(keys);
+    final BLSKeyPair newKey = FakeEnclaveSigner.randomKeys(1).get(0);
+    enclave.load(List.of(keys.get(0), newKey));
 
     assertSignsWith(keys.get(0), request);
     final JsonNode provisioned = enclaveCheck(signer.healthcheck().body().asString());
-    assertThat(provisioned.get("status").asText()).isEqualTo("UP");
-    assertThat(provisioned.get("data").get("boot-id").asText())
+    assertThat(provisioned.get("status").asText()).isEqualTo("DOWN");
+    assertThat(provisioned.get("data").get("loaded-signers").asText()).isEqualTo("RESTARTED");
+
+    awaitSignsWith(newKey, request);
+    final JsonNode reloaded = enclaveCheck(signer.healthcheck().body().asString());
+    assertThat(reloaded.get("status").asText()).isEqualTo("UP");
+    assertThat(reloaded.get("data").get("boot-id").asText())
         .isEqualTo(enclave.bootId())
         .isNotEqualTo(loadedBootId);
-    assertThat(provisioned.get("data").get("loaded-signers").asText()).isEqualTo("RESTARTED");
+    assertThat(reloaded.get("data").get("loaded-signers").asText()).isEqualTo("CURRENT");
+    signer.eth2Sign(keys.get(1).getPublicKey().toString(), request, JSON).then().statusCode(404);
+  }
+
+  @Test
+  void anEnclaveThatIsNotProvisionedAtStartIsLoadedOnceItIs() throws Exception {
+    enclave.restart();
+    startWeb3Signer();
+    final JsonNode notLoaded = enclaveCheck(signer.healthcheck().body().asString());
+    assertThat(notLoaded.get("status").asText()).isEqualTo("DOWN");
+    assertThat(notLoaded.get("data").get("loaded-signers").asText()).isEqualTo("NOT_LOADED");
+
+    enclave.load(keys);
+
+    awaitSignsWith(keys.get(0), Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK));
+    final String body = signer.healthcheck().body().asString();
+    assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("UP");
+    assertThat(enclaveCheck(body).get("data").get("loaded-signers").asText()).isEqualTo("CURRENT");
   }
 
   @Test
@@ -250,16 +271,18 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     signer
         .eth2Sign(publicKey, Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK), JSON)
         .then()
-        .statusCode(500)
-        .body("code", equalTo(500))
+        .statusCode(503)
+        .body("code", equalTo(503))
         .body("message", equalTo("Signer unavailable"));
     assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
         .containsEntry(UNAVAILABLE_METRIC, "1.0");
     signer
         .callCommitBoostRequestForSignature("consensus", publicKey, Bytes32.ZERO)
         .then()
-        .statusCode(500)
+        .statusCode(503)
         .body("message", equalTo("Signer unavailable"));
+    assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
+        .containsEntry(UNAVAILABLE_METRIC, "2.0");
 
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("DOWN");
@@ -275,7 +298,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     signer
         .callCommitBoostGenerateProxyKey(publicKey, "ECDSA")
         .then()
-        .statusCode(500)
+        .statusCode(503)
         .body("message", equalTo("Signer unavailable"));
 
     signer
@@ -301,7 +324,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK),
             JSON)
         .then()
-        .statusCode(500)
+        .statusCode(503)
         .body("message", equalTo("Signer unavailable"));
 
     final String body = signer.healthcheck().body().asString();
@@ -315,6 +338,16 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     final Response response = signer.eth2Sign(key.getPublicKey().toString(), request, JSON);
     assertThat(verifyAndGetSignatureResponse(response, JSON))
         .isEqualTo(BLS.sign(key.getSecretKey(), request.signingRoot()).toBytesCompressed());
+  }
+
+  /**
+   * The enclave signer is polled every 5 s, and reloaded once its key count holds for two polls.
+   */
+  private void awaitSignsWith(final BLSKeyPair key, final Eth2SigningRequestBody request) {
+    Awaitility.await()
+        .atMost(30, TimeUnit.SECONDS)
+        .ignoreExceptions()
+        .untilAsserted(() -> assertSignsWith(key, request));
   }
 
   private void reloadAndAwait(final String status) {

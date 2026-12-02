@@ -33,17 +33,24 @@ import org.apache.logging.log4j.Logger;
  * phrase or ErrorResponseException message>"}}), instead of Vert.x's default plain text reason
  * phrase / HTML 404 page. Also records the failure in the log.
  *
- * <p>A {@link SignerUnavailableException} gets a fixed message: its cause is for the operator.
+ * <p>A {@link SignerUnavailableException} gets 503 and a fixed message: its cause is for the
+ * operator.
  */
 public class JsonErrorHandler implements Handler<RoutingContext> {
 
   private static final Logger LOG = LogManager.getLogger();
   private static final int DEFAULT_ERROR_STATUS_CODE = 500;
+  private static final int SIGNER_UNAVAILABLE_STATUS_CODE = 503;
 
   @Override
   public void handle(final RoutingContext context) {
-    final int statusCode =
-        context.statusCode() > 0 ? context.statusCode() : DEFAULT_ERROR_STATUS_CODE;
+    final Throwable failure = context.failure();
+    final int statusCode;
+    if (failure instanceof SignerUnavailableException) {
+      statusCode = SIGNER_UNAVAILABLE_STATUS_CODE;
+    } else {
+      statusCode = context.statusCode() > 0 ? context.statusCode() : DEFAULT_ERROR_STATUS_CODE;
+    }
     logFailure(context, statusCode);
 
     final HttpServerResponse response = context.response();
@@ -52,7 +59,6 @@ public class JsonErrorHandler implements Handler<RoutingContext> {
       return;
     }
 
-    final Throwable failure = context.failure();
     final String message;
     if (failure instanceof SignerUnavailableException) {
       message = SignerUnavailableException.MESSAGE;

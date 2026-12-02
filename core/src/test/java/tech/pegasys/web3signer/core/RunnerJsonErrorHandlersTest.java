@@ -110,11 +110,11 @@ class RunnerJsonErrorHandlersTest {
   }
 
   @Test
-  void signerUnavailableIsAServerErrorThatDoesNotTellTheCallerTheCause() throws Exception {
+  void signerUnavailableIsServiceUnavailableWithoutTellingTheCallerTheCause() throws Exception {
     final Reply reply = send(HttpMethod.GET, "/signer-unavailable", null, null);
 
-    assertThat(reply.status()).isEqualTo(500);
-    assertThat(reply.body()).isEqualTo("{\"code\":500,\"message\":\"Signer unavailable\"}");
+    assertThat(reply.status()).isEqualTo(503);
+    assertThat(reply.body()).isEqualTo("{\"code\":503,\"message\":\"Signer unavailable\"}");
   }
 
   @Test
@@ -143,7 +143,7 @@ class RunnerJsonErrorHandlersTest {
               assertThat(event.getMessage().getFormattedMessage())
                   .startsWith("Failed request: http://")
                   .endsWith(
-                      "/signer-unavailable (500): Signer unavailable: Enclave signer did not"
+                      "/signer-unavailable (503): Signer unavailable: Enclave signer did not"
                           + " answer within 2000 ms");
             });
   }
