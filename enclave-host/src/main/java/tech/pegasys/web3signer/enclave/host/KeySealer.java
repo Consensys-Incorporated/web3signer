@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.logging.log4j.LogManager;
@@ -47,7 +48,9 @@ import org.apache.tuweni.bytes.Bytes32;
  */
 public final class KeySealer {
   private static final Logger LOG = LogManager.getLogger();
-  private static final ObjectMapper JSON = new ObjectMapper();
+  // trailing content means a damaged file, not a second value to ignore
+  private static final ObjectMapper JSON =
+      new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
   private final KeyReleaseBroker broker;
 
@@ -167,13 +170,17 @@ public final class KeySealer {
 
     /**
      * Whether {@code file} is a JSON object with a {@code crypto} section, as every EIP-2335
-     * keystore is. Other JSON, such as a {@code deposit_data-*.json}, is skipped. Malformed JSON
-     * fails, so that a damaged keystore is never dropped silently.
+     * keystore is. Other JSON, such as a {@code deposit_data-*.json}, is skipped. Malformed JSON,
+     * an empty file and trailing content fail, so that a damaged keystore is never dropped
+     * silently.
      */
     private boolean looksLikeKeystore(final Path file, final String json) {
       try {
         final JsonNode root = JSON.readTree(json);
-        return root != null && root.isObject() && root.has("crypto");
+        if (root == null || root.isMissingNode()) {
+          throw new EnclaveHostException("Keystore " + file + " is empty");
+        }
+        return root.isObject() && root.has("crypto");
       } catch (final IOException e) {
         throw new EnclaveHostException("Cannot parse " + file + " as JSON", e);
       }
