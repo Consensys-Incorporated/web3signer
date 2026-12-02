@@ -21,6 +21,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -29,7 +30,6 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -105,11 +105,19 @@ public final class KeySealer {
     List<BLSKeyPair> readKeyPairs() {
       final List<BLSKeyPair> keys = new ArrayList<>();
       try {
-        if (keystoresPath != null) {
-          decryptKeystores(keys);
-        } else if (keystoresPasswordFile != null || keystoresPasswordsPath != null) {
+        if (keystoresPath == null
+            && (keystoresPasswordFile != null || keystoresPasswordsPath != null)) {
           throw new EnclaveHostException(
               "Keystore passwords were given without a keystores directory");
+        }
+        final Function<Path, String> passwordFor = keystoresPath != null ? passwordLookup() : null;
+        final List<Path> keystores = keystoresPath != null ? keystoreFiles() : List.of();
+        // Counted before any keystore is decrypted: each decrypt is slow, and the data key is in
+        // memory all the while.
+        checkKeyLimit(keystores.size() + rawKeyCount());
+        // one at a time: each scrypt decrypt can take hundreds of MB of heap
+        for (final Path keystore : keystores) {
+          keys.add(decryptKeystore(keystore, passwordFor));
         }
         if (rawKeysFile != null) {
           readRawKeys(keys);
@@ -132,9 +140,11 @@ public final class KeySealer {
       }
     }
 
-    /** Adds the key of each keystore to {@code keys}, which so holds them if a later one fails. */
-    private void decryptKeystores(final List<BLSKeyPair> keys) {
-      final Function<Path, String> passwordFor = passwordLookup();
+    /**
+     * The keystores in the directory, in file name order. Reads and parses every {@code *.json}
+     * entry, which is cheap next to decrypting one, to leave out those that are not keystores.
+     */
+    private List<Path> keystoreFiles() {
       final List<Path> files;
       try (Stream<Path> listing = Files.list(keystoresPath)) {
         // by name only: an entry that is not a readable file fails later, and is not left out
@@ -146,20 +156,32 @@ public final class KeySealer {
       } catch (final IOException e) {
         throw new EnclaveHostException("Cannot read keystores directory " + keystoresPath, e);
       }
-      // one at a time: each scrypt decrypt can take hundreds of MB of heap
+      final List<Path> keystores = new ArrayList<>();
       for (final Path file : files) {
-        decryptKeystore(file, passwordFor).ifPresent(keys::add);
+        if (looksLikeKeystore(file, readKeystoreFile(file))) {
+          keystores.add(file);
+        } else {
+          LOG.warn("Skipping {}: not an EIP-2335 keystore (no crypto section)", file);
+        }
+      }
+      return keystores;
+    }
+
+    /** Number of keys in the raw keys file, without keeping its lines; 0 without such a file. */
+    private int rawKeyCount() {
+      if (rawKeysFile == null) {
+        return 0;
+      }
+      try (Stream<String> lines = Files.lines(rawKeysFile)) {
+        return (int) Math.min(Integer.MAX_VALUE, lines.filter(line -> !line.isBlank()).count());
+      } catch (final IOException | UncheckedIOException e) {
+        throw new EnclaveHostException("Cannot read raw keys file " + rawKeysFile, e);
       }
     }
 
-    /** The key in {@code file}, or empty when it is JSON but not a keystore. */
-    private Optional<BLSKeyPair> decryptKeystore(
-        final Path file, final Function<Path, String> passwordFor) {
+    /** The key in the keystore {@code file}. */
+    private BLSKeyPair decryptKeystore(final Path file, final Function<Path, String> passwordFor) {
       final String json = readKeystoreFile(file);
-      if (!looksLikeKeystore(file, json)) {
-        LOG.warn("Skipping {}: not an EIP-2335 keystore (no crypto section)", file);
-        return Optional.empty();
-      }
       final String password = passwordFor.apply(file);
       final BLSKeyPair key;
       try {
@@ -177,7 +199,7 @@ public final class KeySealer {
       if (zero) {
         throw new EnclaveHostException("Keystore " + file + " holds the zero secret");
       }
-      return Optional.of(key);
+      return key;
     }
 
     /** The single password, read once, or a lookup of {@code <keystore name>.txt}. */
@@ -264,8 +286,6 @@ public final class KeySealer {
       } catch (final IOException e) {
         throw new EnclaveHostException("Cannot read raw keys file " + rawKeysFile, e);
       }
-      // counted before any line is parsed, which derives a public key each
-      checkKeyLimit((int) lines.stream().filter(line -> !line.isBlank()).count());
       for (int i = 0; i < lines.size(); i++) {
         final String line = lines.get(i).trim();
         if (line.isEmpty()) {

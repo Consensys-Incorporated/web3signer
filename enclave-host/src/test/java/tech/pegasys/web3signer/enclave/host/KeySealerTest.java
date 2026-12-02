@@ -421,6 +421,27 @@ class KeySealerTest {
   }
 
   @Test
+  void countsTheKeystoresBeforeDecryptingAny() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    writeKeystore(keystores, "a", FakeEnclaveSigner.randomKeys(1).get(0), "pw");
+    // not a keystore, so not counted
+    Files.writeString(keystores.resolve("deposit_data-1.json"), "[{\"pubkey\": \"ab\"}]");
+    final Path wrongPassword = Files.writeString(dir.resolve("password.txt"), "wrong");
+    final StringBuilder lines = new StringBuilder();
+    for (int i = 1; i <= Protocol.MAX_KEYS; i++) {
+      lines.append(String.format("%064x%n", i));
+    }
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), lines);
+    // the limit, and not the wrong password that decrypting the keystore would report
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, wrongPassword, null, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "131073 keys are more than the 131072 one enclave signer can hold; seal them into"
+                + " several bundles");
+  }
+
+  @Test
   void sealToFileChecksTheOutputDirectoryBeforeTheDataKey() throws IOException {
     final DevKeyReleaseBroker closed = new DevKeyReleaseBroker(masterKey);
     closed.close();
