@@ -51,7 +51,16 @@ public final class KeyTable {
    * caller owns: the table copies both.
    */
   @SuppressWarnings("ArrayRecordComponent")
-  public record OpenedKey(byte[] publicKey, MemorySegment scalar) {}
+  public record OpenedKey(byte[] publicKey, MemorySegment scalar) {
+    /**
+     * @throws IllegalArgumentException if the public key is not 48 bytes or the scalar not 32
+     */
+    public OpenedKey {
+      if (publicKey.length != PUBLIC_KEY_SIZE || scalar.byteSize() != Blst.SCALAR_SIZE) {
+        throw new IllegalArgumentException("a public key must be 48 bytes and a scalar 32");
+      }
+    }
+  }
 
   private static final int CHUNK_KEYS = 1024;
 
@@ -92,20 +101,10 @@ public final class KeyTable {
    *
    * @return the number of keys added
    * @throws LimitReachedException if the table would hold more than {@code MAX_KEYS} keys
-   * @throws IllegalArgumentException if a public key is not 48 bytes or a scalar not 32
    */
   public synchronized int addAll(final List<OpenedKey> opened) throws LimitReachedException {
-    final List<OpenedKey> fresh = new ArrayList<>(opened.size());
-    for (final OpenedKey key : opened) {
-      // before any secret is copied: a key of the wrong size must not fail the batch partway
-      if (key.publicKey().length != PUBLIC_KEY_SIZE
-          || key.scalar().byteSize() != Blst.SCALAR_SIZE) {
-        throw new IllegalArgumentException("a public key must be 48 bytes and a scalar 32");
-      }
-      if (!contains(key.publicKey())) {
-        fresh.add(key);
-      }
-    }
+    final List<OpenedKey> fresh =
+        opened.stream().filter(key -> !contains(key.publicKey())).toList();
     final int before = count;
     if (before + fresh.size() > MAX_KEYS) {
       throw new LimitReachedException();

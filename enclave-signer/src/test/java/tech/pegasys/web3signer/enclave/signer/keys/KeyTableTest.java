@@ -36,22 +36,11 @@ import org.junit.jupiter.api.Test;
 
 class KeyTableTest {
   /**
-   * A public key whose bytes derive from {@code id} (SplitMix64 of id and position); the scalar
-   * holds {@code id}.
+   * A public key that differs for each {@code id}; the table compares keys and never checks that
+   * one is a point of the curve. The scalar holds {@code id}.
    */
   private static byte[] publicKey(final int id) {
-    final byte[] key = new byte[48];
-    for (int i = 0; i < key.length; i += 8) {
-      long z = (((long) id << 8) | i) + 0x9E3779B97F4A7C15L;
-      z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
-      z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
-      z ^= z >>> 31;
-      for (int b = 0; b < 8; b++) {
-        key[i + b] = (byte) (z >>> (8 * b));
-      }
-    }
-    key[0] = (byte) 0x80; // compression flag, as in real keys
-    return key;
+    return ByteBuffer.allocate(48).putInt(id).array();
   }
 
   private static int add(final KeyTable table, final int from, final int count)
@@ -130,19 +119,18 @@ class KeyTableTest {
   }
 
   @Test
-  void aKeyOfTheWrongSizeIsRefusedAndNothingOfTheBatchIsAdded() throws Exception {
-    final KeyTable table = new KeyTable();
+  void anOpenedKeyOfTheWrongSizeIsRefusedWhenItIsCreated() {
     try (Arena arena = Arena.ofConfined()) {
       final MemorySegment scalar = arena.allocate(32, 8);
-      final OpenedKey good = new OpenedKey(publicKey(1), scalar);
-      assertThatThrownBy(() -> table.addAll(List.of(good, new OpenedKey(new byte[47], scalar))))
+      assertThatThrownBy(() -> new OpenedKey(new byte[47], scalar))
           .isInstanceOf(IllegalArgumentException.class);
-      assertThatThrownBy(
-              () -> table.addAll(List.of(good, new OpenedKey(publicKey(2), arena.allocate(31, 1)))))
+      assertThatThrownBy(() -> new OpenedKey(new byte[49], scalar))
+          .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> new OpenedKey(publicKey(1), arena.allocate(31, 1)))
+          .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> new OpenedKey(publicKey(1), arena.allocate(33, 1)))
           .isInstanceOf(IllegalArgumentException.class);
     }
-    assertThat(table.size()).isZero();
-    assertThat(table.contains(publicKey(1))).isFalse();
   }
 
   /**
