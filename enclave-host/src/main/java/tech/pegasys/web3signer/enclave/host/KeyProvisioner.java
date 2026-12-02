@@ -183,28 +183,39 @@ public final class KeyProvisioner {
             1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
     watchdogs.setRemoveOnCancelPolicy(true);
     try {
-      while (true) {
+      EnclaveUnavailableException failure;
+      // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
+      // as a missing vsock driver or a host name that does not resolve: that one is reported now.
+      do {
         try {
           return open(deadline, watchdogs);
         } catch (final EnclaveUnavailableException e) {
-          final long remaining = deadline - System.nanoTime();
-          // waiting cannot fix a permanent failure, such as a missing vsock driver or a host name
-          // that does not resolve: report it now and not after the whole wait
-          if (e.isPermanent() || remaining <= 0) {
-            throw e;
-          }
-          try {
-            TimeUnit.NANOSECONDS.sleep(
-                Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
-          } catch (final InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            throw new EnclaveHostException("Interrupted while waiting for the enclave", ie);
-          }
+          failure = e;
         }
-      }
+      } while (!failure.isPermanent() && pauseBeforeRetry(deadline));
+      throw failure;
     } finally {
       watchdogs.shutdownNow();
     }
+  }
+
+  /**
+   * Sleeps until the next attempt is due, or the wait ends if that is sooner.
+   *
+   * @return false, without sleeping, when the wait is already over
+   */
+  private static boolean pauseBeforeRetry(final long deadline) {
+    final long remaining = deadline - System.nanoTime();
+    if (remaining <= 0) {
+      return false;
+    }
+    try {
+      TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new EnclaveHostException("Interrupted while waiting for the enclave", e);
+    }
+    return true;
   }
 
   /**
