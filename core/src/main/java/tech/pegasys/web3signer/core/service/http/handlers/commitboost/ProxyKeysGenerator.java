@@ -38,6 +38,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.Function;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.logging.log4j.LogManager;
@@ -59,36 +60,32 @@ public class ProxyKeysGenerator {
     this.commitBoostParameters = commitBoostParameters;
   }
 
-  /**
-   * Generate a random K256 proxy key and encrypted keystore for the given consensus public key
-   *
-   * @param consensusPubKey the public key of the consensus signer for which the proxy key is being
-   *     generated
-   * @return an instance of K256ArtifactSigner representing the generated proxy key
-   */
-  public ArtifactSigner generateECProxyKey(final String consensusPubKey) {
-    final ECKeyPair ecKeyPair = ECKeyPair.create(EthPublicKeyUtils.generateK256KeyPair());
-    final Path ecWalletFile = createECWalletFile(ecKeyPair, consensusPubKey);
-    LOG.debug(
-        "Created proxy EC wallet file {} for consensus key: {}", ecWalletFile, consensusPubKey);
-    return new K256ArtifactSigner(ecKeyPair);
+  /** A proxy key made in memory. Its encrypted keystore is written only by {@link #save}. */
+  public record ProxyKey(ArtifactSigner signer, Function<String, Path> keystoreWriter) {
+
+    /** Writes the encrypted keystore under the given consensus public key. */
+    public Path save(final String consensusPubKey) {
+      final Path keystoreFile = keystoreWriter.apply(consensusPubKey);
+      LOG.debug(
+          "Created proxy keystore file {} for consensus key: {}", keystoreFile, consensusPubKey);
+      return keystoreFile;
+    }
   }
 
-  /**
-   * Generate a random BLS proxy key and encrypted keystore for the given consensus public key
-   *
-   * @param consensusPubKey the public key of the consensus signer for which the proxy key is being
-   *     generated
-   * @return as instance of BlsArtifactSigner representing the generated proxy key
-   */
-  public ArtifactSigner generateBLSProxyKey(final String consensusPubKey) {
+  /** A random K256 proxy key, not yet saved. */
+  public ProxyKey generateECProxyKey() {
+    final ECKeyPair ecKeyPair = ECKeyPair.create(EthPublicKeyUtils.generateK256KeyPair());
+    return new ProxyKey(
+        new K256ArtifactSigner(ecKeyPair),
+        consensusPubKey -> createECWalletFile(ecKeyPair, consensusPubKey));
+  }
+
+  /** A random BLS proxy key, not yet saved. */
+  public ProxyKey generateBLSProxyKey() {
     final BLSKeyPair blsKeyPair = BLSKeyPair.random(SecureRandomProvider.getSecureRandom());
-    final Path blsKeystoreFile = createBLSKeystoreFile(blsKeyPair, consensusPubKey);
-    LOG.debug(
-        "Created proxy BLS keystore file {} for consensus key: {}",
-        blsKeystoreFile,
-        consensusPubKey);
-    return new BlsArtifactSigner(blsKeyPair, SignerOrigin.FILE_KEYSTORE);
+    return new ProxyKey(
+        new BlsArtifactSigner(blsKeyPair, SignerOrigin.FILE_KEYSTORE),
+        consensusPubKey -> createBLSKeystoreFile(blsKeyPair, consensusPubKey));
   }
 
   private Path createBLSKeystoreFile(final BLSKeyPair keyPair, final String consensusPubKey) {

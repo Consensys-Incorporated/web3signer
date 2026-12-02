@@ -14,7 +14,7 @@ package tech.pegasys.web3signer.core.service.http.handlers.commitboost;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import tech.pegasys.web3signer.signing.ArtifactSigner;
+import tech.pegasys.web3signer.core.service.http.handlers.commitboost.ProxyKeysGenerator.ProxyKey;
 import tech.pegasys.web3signer.signing.KeyType;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
 import tech.pegasys.web3signer.signing.config.TestCommitBoostParameters;
@@ -40,24 +40,28 @@ class ProxyKeysGeneratorTest {
   }
 
   @Test
-  void generateBLSProxyKey() {
-    final ArtifactSigner artifactSigner = proxyKeysGenerator.generateBLSProxyKey("consensuspubkey");
-    assertThat(
-            commitBoostKeystoresPath
-                .resolve("consensuspubkey")
-                .resolve(KeyType.BLS.name())
-                .resolve(artifactSigner.getIdentifier() + ".json"))
-        .exists();
+  void generateBLSProxyKeyWritesItsKeystoreOnlyOnSave() {
+    final ProxyKey proxyKey = proxyKeysGenerator.generateBLSProxyKey();
+    final Path keystoreFile =
+        commitBoostKeystoresPath
+            .resolve("consensuspubkey")
+            .resolve(KeyType.BLS.name())
+            .resolve(proxyKey.signer().getIdentifier() + ".json");
+    assertThat(keystoreFile).doesNotExist();
+
+    assertThat(proxyKey.save("consensuspubkey")).isEqualTo(keystoreFile).exists();
   }
 
   @Test
-  void generateECProxyKey() {
-    final ArtifactSigner artifactSigner = proxyKeysGenerator.generateECProxyKey("consensuspubkey");
-    assertThat(
-            commitBoostKeystoresPath
-                .resolve("consensuspubkey")
-                .resolve(KeyType.SECP256K1.name())
-                .resolve(artifactSigner.getIdentifier() + ".json"))
-        .exists();
+  void generateECProxyKeyWritesItsKeystoreOnlyOnSave() {
+    final ProxyKey proxyKey = proxyKeysGenerator.generateECProxyKey();
+    final Path keystoreFile =
+        commitBoostKeystoresPath
+            .resolve("consensuspubkey")
+            .resolve(KeyType.SECP256K1.name())
+            .resolve(proxyKey.signer().getIdentifier() + ".json");
+    assertThat(keystoreFile).doesNotExist();
+
+    assertThat(proxyKey.save("consensuspubkey")).isEqualTo(keystoreFile).exists();
   }
 }

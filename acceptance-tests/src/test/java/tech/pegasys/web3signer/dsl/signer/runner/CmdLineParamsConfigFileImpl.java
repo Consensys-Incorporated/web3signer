@@ -37,6 +37,7 @@ import static tech.pegasys.web3signer.signing.config.KeystoresParameters.KEYSTOR
 import static tech.pegasys.web3signer.signing.config.KeystoresParameters.KEYSTORES_PASSWORD_FILE;
 import static tech.pegasys.web3signer.signing.config.KeystoresParameters.KEYSTORES_PATH;
 
+import tech.pegasys.web3signer.commandline.config.PicoCliEnclaveSignerParameters;
 import tech.pegasys.web3signer.commandline.valueprovider.PrefixUtil;
 import tech.pegasys.web3signer.core.config.ClientAuthConstraints;
 import tech.pegasys.web3signer.core.config.TlsOptions;
@@ -152,6 +153,22 @@ public class CmdLineParamsConfigFileImpl implements CmdLineParamsBuilder {
       if (signerConfig.isSigningExtEnabled()) {
         yamlConfigMap.put("eth2.Xsigning-ext-enabled", true);
       }
+
+      signerConfig
+          .getEnclaveSignerAddress()
+          .ifPresent(
+              address -> {
+                yamlConfigMap.put(
+                    "eth2."
+                        + PrefixUtil.stripPrefix(
+                            PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ENABLED_OPTION),
+                    true);
+                yamlConfigMap.put(
+                    "eth2."
+                        + PrefixUtil.stripPrefix(
+                            PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ADDRESS_OPTION),
+                    address);
+              });
 
       signerConfig
           .getCommitBoostParameters()
