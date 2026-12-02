@@ -489,12 +489,15 @@ Invariants:
   with `EnclaveUnavailableException` and the caller can list again. A signer that lists more than
   `MAX_KEYS` keys fails the call the same way, rather than being paged forever. So does a list
   shorter than the first `STATUS` key count or longer than the second: keys are only ever added.
-- **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection, the
-  connect, and each read and write call; provisioning responses take the session's timeout. A frame takes at least two reads, the
-  header and the body, so a signer that answers slowly but steadily can take longer than one
-  timeout. A request to a signer that stops answering fails after about one timeout (the read on its
-  pooled connection). The worst case is a full wait for a free connection, then a stale pooled
-  connection, then a new one whose connect, write and read each run up to the timeout: 5 times the
+- **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection and each read
+  and write call; provisioning responses take the session's timeout. `connectTimeout` bounds each
+  connect, pooled or provisioning; it equals `requestTimeout` unless given, so that a client with a
+  long request timeout can still give up quickly on an address that drops packets. A frame takes at
+  least two reads, the header and the body, so a signer that answers slowly but steadily can take
+  longer than one timeout. A request to a signer that stops answering fails after about one request
+  timeout (the read on its pooled connection). The worst case is a full wait for a free connection,
+  then a stale pooled connection, then a new one whose connect runs up to the connect timeout and
+  whose write and read each run up to the request timeout: 4 request timeouts and 1 connect
   timeout, 10 s with the defaults.
 - **Closing:** `close` closes every connection, provisioning sessions included, which fails the
   requests in flight, and fails the callers that wait for a connection. A connection can be closed

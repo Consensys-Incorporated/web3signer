@@ -37,15 +37,13 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--address",
       description = "Enclave signer address: vsock:<cid>:<port> or tcp:<host>:<port>.",
-      paramLabel = "<ADDRESS>",
-      required = true)
+      paramLabel = "<ADDRESS>")
   private String address;
 
   @Option(
       names = "--bundle",
       description = "Key bundle file written by 'enclave seal'.",
-      paramLabel = "<FILE>",
-      required = true)
+      paramLabel = "<FILE>")
   private Path bundle;
 
   @Option(
@@ -90,7 +88,8 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
 
   @Override
   int execute() throws Exception {
-    final EnclaveAddress enclaveAddress = address(address);
+    final EnclaveAddress enclaveAddress = address(required(address, "--address=<ADDRESS>"));
+    required(bundle, "--bundle=<FILE>");
     final Duration wait = seconds(waitSeconds, "--wait-seconds", 0);
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);

@@ -91,9 +91,7 @@ public class EnclaveSubCommand implements Runnable {
         return 1;
       } catch (final Exception e) {
         err().println("Error: " + describe(e));
-        if (LOG.isDebugEnabled()) {
-          e.printStackTrace(err());
-        }
+        printStackTraceAtDebug(e);
         return 1;
       } catch (final OutOfMemoryError e) {
         // most likely scrypt keystores, each of which can take hundreds of MB to decrypt
@@ -105,8 +103,14 @@ public class EnclaveSubCommand implements Runnable {
       }
     }
 
+    void printStackTraceAtDebug(final Throwable e) {
+      if (LOG.isDebugEnabled()) {
+        e.printStackTrace(err());
+      }
+    }
+
     /** The message of {@code e} and of each cause that adds something. */
-    private String describe(final Throwable e) {
+    String describe(final Throwable e) {
       final StringBuilder text = new StringBuilder(reason(e));
       for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
         final String reason = reason(cause);
@@ -137,6 +141,18 @@ public class EnclaveSubCommand implements Runnable {
       } catch (final IllegalArgumentException e) {
         throw new ParameterException(spec.commandLine(), e.getMessage());
       }
+    }
+
+    /**
+     * A required option. Checked here and not with picocli's {@code required}, which fails the
+     * parse before a value from {@code --config-file} can be applied.
+     */
+    <T> T required(final T value, final String optionAndLabel) {
+      if (value == null) {
+        throw new ParameterException(
+            spec.commandLine(), "Missing required option: '" + optionAndLabel + "'");
+      }
+      return value;
     }
 
     <T> T require(final T value, final String option, final String reason) {

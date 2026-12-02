@@ -25,6 +25,7 @@ import tech.pegasys.web3signer.bls.keystore.model.CipherSpec;
 import tech.pegasys.web3signer.bls.keystore.model.Pbkdf2Param;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -298,6 +299,33 @@ class KeySealerTest {
             () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Keystore " + keystores.resolve("b.json") + " is empty");
+  }
+
+  @Test
+  void failsOnMoreKeysThanOneSignerCanHold() throws IOException {
+    final StringBuilder lines = new StringBuilder();
+    for (int i = 1; i <= Protocol.MAX_KEYS + 1; i++) {
+      lines.append(String.format("%064x%n", i));
+    }
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), lines);
+    assertThatThrownBy(() -> new KeySealer.Sources(null, null, null, raw).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "131073 keys are more than the 131072 one enclave signer can hold; seal them into"
+                + " several bundles");
+  }
+
+  @Test
+  void sealToFileChecksTheOutputDirectoryBeforeTheDataKey() {
+    final DevKeyReleaseBroker closed = new DevKeyReleaseBroker(masterKey);
+    closed.close();
+    final Path output = dir.resolve("no-such-directory").resolve("out.json");
+    assertThatThrownBy(
+            () ->
+                new KeySealer(closed)
+                    .sealToFile(new KeySealer.Sources(null, null, null, dir.resolve("k")), output))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Cannot write bundle " + output + ": no such directory " + output.getParent());
   }
 
   @Test

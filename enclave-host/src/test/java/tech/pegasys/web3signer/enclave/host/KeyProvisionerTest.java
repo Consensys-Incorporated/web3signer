@@ -370,7 +370,9 @@ class KeyProvisionerTest {
               assertThatThrownBy(
                       () -> new KeyProvisioner(dev, shortRequests, longResponses).provision(bundle))
                   .isInstanceOf(EnclaveHostException.class)
-                  .hasMessageStartingWith("Enclave connection failed: "));
+                  .hasMessage(
+                      "Enclave connection failed: The enclave accepted the connection but did not"
+                          + " answer STATUS within 2000 ms"));
     }
     assertThat(enclave.keyCount()).isZero();
   }

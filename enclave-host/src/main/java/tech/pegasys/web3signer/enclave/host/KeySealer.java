@@ -18,6 +18,7 @@ import tech.pegasys.web3signer.bls.keystore.KeyStore;
 import tech.pegasys.web3signer.bls.keystore.KeyStoreLoader;
 import tech.pegasys.web3signer.bls.keystore.KeyStoreValidationException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -87,6 +88,7 @@ public final class KeySealer {
       if (keys.isEmpty()) {
         throw new EnclaveHostException("No keys to seal");
       }
+      checkKeyLimit(keys.size());
       final Set<Bytes> publicKeys = new HashSet<>();
       for (final BLSKeyPair key : keys) {
         if (!publicKeys.add(key.getPublicKey().toBytesCompressed())) {
@@ -194,6 +196,17 @@ public final class KeySealer {
       }
     }
 
+    /** Provisioning would stop at the limit, after the bundle was sealed and shipped. */
+    private static void checkKeyLimit(final int count) {
+      if (count > Protocol.MAX_KEYS) {
+        throw new EnclaveHostException(
+            count
+                + " keys are more than the "
+                + Protocol.MAX_KEYS
+                + " one enclave signer can hold; seal them into several bundles");
+      }
+    }
+
     private List<BLSKeyPair> readRawKeys() {
       final List<String> lines;
       try {
@@ -201,6 +214,8 @@ public final class KeySealer {
       } catch (final IOException e) {
         throw new EnclaveHostException("Cannot read raw keys file " + rawKeysFile, e);
       }
+      // counted before any line is parsed, which derives a public key each
+      checkKeyLimit((int) lines.stream().filter(line -> !line.isBlank()).count());
       final List<BLSKeyPair> keys = new ArrayList<>();
       for (int i = 0; i < lines.size(); i++) {
         final String line = lines.get(i).trim();
@@ -248,7 +263,17 @@ public final class KeySealer {
    */
   public Result sealToFile(final Sources sources, final Path output) {
     final KeyBundle bundle;
-    // the data key first, so that a wrong or inaccessible KMS key fails before the slow decrypts
+    // the output directory and the data key first, so that a wrong path or an inaccessible KMS key
+    // fails before the slow decrypts
+    final Path directory = output.toAbsolutePath().getParent();
+    if (directory == null || !Files.isDirectory(directory)) {
+      throw new EnclaveHostException(
+          "Cannot write bundle " + output + ": no such directory " + directory);
+    }
+    if (!Files.isWritable(directory)) {
+      throw new EnclaveHostException(
+          "Cannot write bundle " + output + ": permission denied for directory " + directory);
+    }
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
       bundle = seal(dataKey, sources.readKeyPairs());
     }

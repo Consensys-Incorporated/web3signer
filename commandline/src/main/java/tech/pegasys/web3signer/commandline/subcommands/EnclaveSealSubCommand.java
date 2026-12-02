@@ -85,8 +85,7 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--output",
       description = "Key bundle file to write, replacing any file there.",
-      paramLabel = "<FILE>",
-      required = true)
+      paramLabel = "<FILE>")
   private Path output;
 
   @Override
@@ -97,6 +96,7 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
     } catch (final IllegalArgumentException e) {
       throw new ParameterException(spec.commandLine(), "--platform: " + e.getMessage());
     }
+    required(output, "--output=<FILE>");
     checkKeySources();
     try (KeyReleaseBroker broker = broker(target)) {
       final KeySealer.Result result =
