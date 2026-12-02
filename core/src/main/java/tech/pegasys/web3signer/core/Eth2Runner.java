@@ -77,6 +77,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
+import io.vertx.core.WorkerExecutor;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.healthchecks.Status;
 import org.apache.logging.log4j.LogManager;
@@ -99,8 +100,8 @@ public class Eth2Runner extends Runner {
   private final KeyManagerApiConfig keyManagerApiConfig;
   private final boolean signingExtEnabled;
   private final KeystoresParameters commitBoostApiParameters;
-  private final EnclaveSignerParameters enclaveSignerParameters;
-  private Optional<BlsEnclaveBulkLoader> enclaveBulkLoader = Optional.empty();
+  // closed by run() after the HTTP server stops, so in-flight signing requests can finish
+  private final Optional<BlsEnclaveBulkLoader> enclaveBulkLoader;
 
   public Eth2Runner(
       final BaseConfig baseConfig,
@@ -126,7 +127,11 @@ public class Eth2Runner extends Runner {
     this.gcpSecretManagerParameters = gcpSecretManagerParameters;
     this.signingExtEnabled = signingExtEnabled;
     this.commitBoostApiParameters = commitBoostApiParameters;
-    this.enclaveSignerParameters = enclaveSignerParameters;
+    // connects on demand, so nothing to close if run() is never called
+    this.enclaveBulkLoader =
+        enclaveSignerParameters.isEnabled()
+            ? Optional.of(new BlsEnclaveBulkLoader(enclaveSignerParameters))
+            : Optional.empty();
   }
 
   private Optional<SlashingProtectionContext> createSlashingProtection(
@@ -144,6 +149,7 @@ public class Eth2Runner extends Runner {
 
   @Override
   public void populateRouter(final Context context) {
+    enclaveBulkLoader.ifPresent(loader -> registerEnclaveSignerHealthCheck(context, loader));
     new PublicKeysListRoute(context, "eth2").register();
     new Eth2SignRoute(context, eth2Spec, slashingProtectionContext).register();
     new ReloadRoute(context).register();
@@ -170,11 +176,6 @@ public class Eth2Runner extends Runner {
 
     // Register for cleanup ONCE
     registerClose(signerLoader);
-
-    if (enclaveSignerParameters.isEnabled()) {
-      // closed by run() after the HTTP server stops, so in-flight signing requests can finish
-      enclaveBulkLoader = Optional.of(new BlsEnclaveBulkLoader(enclaveSignerParameters));
-    }
 
     return List.of(
         new DefaultArtifactSignerProvider(
@@ -333,15 +334,17 @@ public class Eth2Runner extends Runner {
     enclaveBulkLoader.ifPresent(this::registerClose);
     scheduleAndExecuteInitialDbPruning();
     slashingProtectionContext.ifPresent(this::scheduleDbHealthCheck);
-    enclaveBulkLoader.ifPresent(this::registerEnclaveSignerHealthCheck);
   }
 
-  private void registerEnclaveSignerHealthCheck(final BlsEnclaveBulkLoader loader) {
-    super.registerHealthCheckProcedure(
+  private void registerEnclaveSignerHealthCheck(
+      final Context context, final BlsEnclaveBulkLoader loader) {
+    final WorkerExecutor executor =
+        context.getVertx().createSharedWorkerExecutor("enclave-signer-health-check", 1);
+    registerClose(executor::close);
+    registerHealthCheckProcedure(
         ENCLAVE_SIGNER,
         EnclaveSignerHealthCheck.TIMEOUT_MILLIS,
-        new EnclaveSignerHealthCheck(
-            loader, createSingleThreadScheduledExecutor("enclave-signer-health-check")));
+        new EnclaveSignerHealthCheck(loader, executor));
   }
 
   private void scheduleDbHealthCheck(final SlashingProtectionContext protectionContext) {

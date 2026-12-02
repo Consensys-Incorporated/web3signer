@@ -37,6 +37,7 @@ import static tech.pegasys.web3signer.signing.config.KeystoresParameters.KEYSTOR
 import static tech.pegasys.web3signer.signing.config.KeystoresParameters.KEYSTORES_PASSWORD_FILE;
 import static tech.pegasys.web3signer.signing.config.KeystoresParameters.KEYSTORES_PATH;
 
+import tech.pegasys.web3signer.commandline.config.PicoCliEnclaveSignerParameters;
 import tech.pegasys.web3signer.commandline.valueprovider.PrefixUtil;
 import tech.pegasys.web3signer.core.config.ClientAuthConstraints;
 import tech.pegasys.web3signer.core.config.TlsOptions;
@@ -157,8 +158,12 @@ public class CmdLineParamsConfigFileImpl implements CmdLineParamsBuilder {
           .getEnclaveSignerAddress()
           .ifPresent(
               address -> {
-                yamlConfigMap.put("eth2.Xenclave-signer-enabled", true);
-                yamlConfigMap.put("eth2.Xenclave-signer-address", address);
+                yamlConfigMap.put(
+                    "eth2." + PrefixUtil.stripPrefix(PicoCliEnclaveSignerParameters.ENABLED_OPTION),
+                    true);
+                yamlConfigMap.put(
+                    "eth2." + PrefixUtil.stripPrefix(PicoCliEnclaveSignerParameters.ADDRESS_OPTION),
+                    address);
               });
 
       signerConfig

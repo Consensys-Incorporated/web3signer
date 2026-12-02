@@ -12,10 +12,17 @@
  */
 package tech.pegasys.web3signer.signing.config;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 /** Settings of the experimental enclave signer key source. */
 public interface EnclaveSignerParameters {
+  int DEFAULT_MAX_CONNECTIONS = 32;
+  int MAX_CONNECTIONS_LIMIT = Protocol.MAX_CONNECTIONS - 1;
+  int DEFAULT_REQUEST_TIMEOUT_MILLIS = 2000;
+
   boolean isEnabled();
 
   /** {@code vsock:<cid>:<port>} or {@code tcp:<host>:<port>}. */
@@ -34,4 +41,40 @@ public interface EnclaveSignerParameters {
    * read. Also caps the status check's shorter timeout. At least 1 ms.
    */
   int getRequestTimeoutMillis();
+
+  /**
+   * Checks the settings of an enabled enclave signer.
+   *
+   * @throws IllegalArgumentException naming the setting that is invalid
+   */
+  default void validate() {
+    validateAddress();
+    validateMaxConnections();
+    validateRequestTimeout();
+  }
+
+  default void validateAddress() {
+    EnclaveAddress.parseConnect(getAddress());
+  }
+
+  default void validateMaxConnections() {
+    checkArgument(
+        getMaxConnections() >= 2,
+        "Enclave signer max connections must be at least 2, one for the status check: %s",
+        getMaxConnections());
+    // past its limit the enclave signer drops connections, and the host needs one to provision it
+    checkArgument(
+        getMaxConnections() <= MAX_CONNECTIONS_LIMIT,
+        "Enclave signer max connections must be at most %s, one fewer than the enclave signer"
+            + " serves, which leaves one for provisioning: %s",
+        MAX_CONNECTIONS_LIMIT,
+        getMaxConnections());
+  }
+
+  default void validateRequestTimeout() {
+    checkArgument(
+        getRequestTimeoutMillis() >= 1,
+        "Enclave signer request timeout must be at least 1 ms: %s",
+        getRequestTimeoutMillis());
+  }
 }

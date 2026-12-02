@@ -12,9 +12,6 @@
  */
 package tech.pegasys.web3signer.commandline.config;
 
-import tech.pegasys.web3signer.enclave.client.EnclaveClient;
-import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
 import picocli.CommandLine.Model.CommandSpec;
@@ -26,6 +23,8 @@ import picocli.CommandLine.Spec;
 public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   public static final String ENABLED_OPTION = "--Xenclave-signer-enabled";
   public static final String ADDRESS_OPTION = "--Xenclave-signer-address";
+  public static final String MAX_CONNECTIONS_OPTION = "--Xenclave-signer-max-connections";
+  public static final String REQUEST_TIMEOUT_OPTION = "--Xenclave-signer-request-timeout-ms";
 
   @Spec private CommandSpec commandSpec; // injected by picocli
 
@@ -46,24 +45,27 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   private String address;
 
   @Option(
-      names = "--Xenclave-signer-connections",
+      names = MAX_CONNECTIONS_OPTION,
       description =
           "Largest number of connections to the enclave signer, opened on demand. One is kept"
               + " for the health check, so at least 2 and at most "
-              + (Protocol.MAX_CONNECTIONS - 1)
+              + MAX_CONNECTIONS_LIMIT
               + " (default: ${DEFAULT-VALUE}).",
       paramLabel = "<INTEGER>",
       arity = "1",
       hidden = true)
-  private int connections = EnclaveClient.Options.DEFAULT.connections();
+  private int maxConnections = DEFAULT_MAX_CONNECTIONS;
 
   @Option(
-      names = "--Xenclave-signer-request-timeout-ms",
-      description = "Timeout of one enclave signer request (default: ${DEFAULT-VALUE}).",
+      names = REQUEST_TIMEOUT_OPTION,
+      description =
+          "How long an enclave signer request waits for a free connection, and the timeout of"
+              + " each connect, write and read. One request can take several times this"
+              + " (default: ${DEFAULT-VALUE}).",
       paramLabel = "<MILLISECONDS>",
       arity = "1",
       hidden = true)
-  private int requestTimeoutMillis = 2000;
+  private int requestTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MILLIS;
 
   @Override
   public boolean isEnabled() {
@@ -77,7 +79,7 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
 
   @Override
   public int getMaxConnections() {
-    return connections;
+    return maxConnections;
   }
 
   @Override
@@ -85,7 +87,8 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
     return requestTimeoutMillis;
   }
 
-  public void validate() {
+  /** Fails the command line when the enclave signer is enabled with invalid options. */
+  public void validateParameters() throws ParameterException {
     if (!enabled) {
       return;
     }
@@ -93,23 +96,17 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
       throw new ParameterException(
           commandSpec.commandLine(), ENABLED_OPTION + "=true requires " + ADDRESS_OPTION);
     }
+    check(ADDRESS_OPTION, this::validateAddress);
+    check(MAX_CONNECTIONS_OPTION, this::validateMaxConnections);
+    check(REQUEST_TIMEOUT_OPTION, this::validateRequestTimeout);
+  }
+
+  private void check(final String option, final Runnable validation) {
     try {
-      EnclaveAddress.parseConnect(address);
+      validation.run();
     } catch (final IllegalArgumentException e) {
-      throw new ParameterException(commandSpec.commandLine(), e.getMessage());
-    }
-    if (connections < 2) {
       throw new ParameterException(
-          commandSpec.commandLine(), "--Xenclave-signer-connections must be at least 2");
-    }
-    if (connections >= Protocol.MAX_CONNECTIONS) {
-      throw new ParameterException(
-          commandSpec.commandLine(),
-          "--Xenclave-signer-connections must be at most " + (Protocol.MAX_CONNECTIONS - 1));
-    }
-    if (requestTimeoutMillis < 1) {
-      throw new ParameterException(
-          commandSpec.commandLine(), "--Xenclave-signer-request-timeout-ms must be at least 1");
+          commandSpec.commandLine(), "Invalid " + option + ": " + e.getMessage());
     }
   }
 }

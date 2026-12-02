@@ -291,7 +291,7 @@ public class Eth2SubCommand extends ModeSubCommand {
     validateAwsSecretsManageParameters();
     validateGcpSecretManagerParameters();
     commitBoostApiParameters.validateParameters();
-    enclaveSignerParameters.validate();
+    enclaveSignerParameters.validateParameters();
   }
 
   private void validateGcpSecretManagerParameters() {

@@ -15,14 +15,20 @@ package tech.pegasys.web3signer.commandline;
 import static org.assertj.core.api.Assertions.assertThat;
 import static tech.pegasys.web3signer.CmdlineHelpers.validBaseCommandOptions;
 
+import tech.pegasys.web3signer.CmdlineHelpers;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
 
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -34,12 +40,16 @@ class CommandlineParserEnclaveSignerTest {
 
   @BeforeEach
   void setup() {
+    createParser(Collections.emptyMap());
+  }
+
+  private void createParser(final Map<String, String> environment) {
     parser =
         new CommandlineParser(
             new MockWeb3SignerBaseCommand(),
             new PrintWriter(commandOutput, true),
             new PrintWriter(commandError, true),
-            Collections.emptyMap());
+            environment);
     eth2 = new MockEth2SubCommand();
     parser.registerSubCommands(eth2);
   }
@@ -62,7 +72,7 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-connections=2"
+                    + " --Xenclave-signer-max-connections=2"
                     + " --Xenclave-signer-request-timeout-ms=500"))
         .isZero();
     final var parameters = eth2.getEnclaveSignerParameters();
@@ -82,6 +92,58 @@ class CommandlineParserEnclaveSignerTest {
   }
 
   @Test
+  void optionsAreReadFromAYamlConfigFile(@TempDir final Path tempDir) throws IOException {
+    final Path configFile =
+        Files.writeString(
+            tempDir.resolve("config.yaml"),
+            CmdlineHelpers.validBaseYamlOptions()
+                + """
+                eth2.slashing-protection-enabled: false
+                eth2.Xenclave-signer-enabled: true
+                eth2.Xenclave-signer-address: "vsock:16:5000"
+                eth2.Xenclave-signer-max-connections: 4
+                eth2.Xenclave-signer-request-timeout-ms: 750
+                """);
+
+    assertThat(
+            parser.parseCommandLine(
+                DefaultCommandValues.CONFIG_FILE_OPTION_NAME, configFile.toString(), "eth2"))
+        .isZero();
+    final var parameters = eth2.getEnclaveSignerParameters();
+    assertThat(parameters.isEnabled()).isTrue();
+    assertThat(parameters.getAddress()).isEqualTo("vsock:16:5000");
+    assertThat(parameters.getMaxConnections()).isEqualTo(4);
+    assertThat(parameters.getRequestTimeoutMillis()).isEqualTo(750);
+  }
+
+  @Test
+  void optionsAreReadFromEnvironmentVariables() {
+    createParser(
+        Map.of(
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_ENABLED", "true",
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_ADDRESS", "tcp:127.0.0.1:5000",
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_MAX_CONNECTIONS", "4",
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_REQUEST_TIMEOUT_MS", "750"));
+
+    assertThat(parse("")).isZero();
+    final var parameters = eth2.getEnclaveSignerParameters();
+    assertThat(parameters.isEnabled()).isTrue();
+    assertThat(parameters.getAddress()).isEqualTo("tcp:127.0.0.1:5000");
+    assertThat(parameters.getMaxConnections()).isEqualTo(4);
+    assertThat(parameters.getRequestTimeoutMillis()).isEqualTo(750);
+  }
+
+  @Test
+  void invalidValuesAreIgnoredWhileTheEnclaveSignerIsDisabled() {
+    assertThat(
+            parse(
+                "--Xenclave-signer-address=udp:host:1 --Xenclave-signer-max-connections=0"
+                    + " --Xenclave-signer-request-timeout-ms=0"))
+        .isZero();
+    assertThat(eth2.getEnclaveSignerParameters().isEnabled()).isFalse();
+  }
+
+  @Test
   void enabledWithoutAnAddressIsAnError() {
     assertThat(parse("--Xenclave-signer-enabled=true")).isNotZero();
     assertThat(commandError.toString())
@@ -93,20 +155,23 @@ class CommandlineParserEnclaveSignerTest {
   void anAddressThatDoesNotParseIsAnError(final String address) {
     assertThat(parse("--Xenclave-signer-enabled=true --Xenclave-signer-address=" + address))
         .isNotZero();
-    assertThat(commandError.toString()).contains("Invalid enclave address");
+    assertThat(commandError.toString())
+        .contains("Invalid --Xenclave-signer-address: Invalid enclave address");
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {0, 1})
+  @ValueSource(ints = {-1, 0, 1})
   void fewerThanTwoConnectionsIsAnError(final int connections) {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-connections="
+                    + " --Xenclave-signer-max-connections="
                     + connections))
         .isNotZero();
     assertThat(commandError.toString())
-        .contains("--Xenclave-signer-connections must be at least 2");
+        .contains(
+            "Invalid --Xenclave-signer-max-connections: Enclave signer max connections must be at"
+                + " least 2");
   }
 
   @Test
@@ -114,10 +179,12 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-connections=64"))
+                    + " --Xenclave-signer-max-connections=64"))
         .isNotZero();
     assertThat(commandError.toString())
-        .contains("--Xenclave-signer-connections must be at most 63");
+        .contains(
+            "Invalid --Xenclave-signer-max-connections: Enclave signer max connections must be at"
+                + " most 63");
   }
 
   @Test
@@ -125,20 +192,24 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-connections=63"))
+                    + " --Xenclave-signer-max-connections=63"))
         .isZero();
     assertThat(eth2.getEnclaveSignerParameters().getMaxConnections()).isEqualTo(63);
   }
 
-  @Test
-  void aRequestTimeoutUnderOneMillisecondIsAnError() {
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0})
+  void aRequestTimeoutUnderOneMillisecondIsAnError(final int timeout) {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-request-timeout-ms=0"))
+                    + " --Xenclave-signer-request-timeout-ms="
+                    + timeout))
         .isNotZero();
     assertThat(commandError.toString())
-        .contains("--Xenclave-signer-request-timeout-ms must be at least 1");
+        .contains(
+            "Invalid --Xenclave-signer-request-timeout-ms: Enclave signer request timeout must be"
+                + " at least 1 ms");
   }
 
   @Test
@@ -149,7 +220,7 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(commandOutput.toString())
         .contains("--Xenclave-signer-enabled")
         .contains("--Xenclave-signer-address")
-        .contains("--Xenclave-signer-connections")
+        .contains("--Xenclave-signer-max-connections")
         .contains("--Xenclave-signer-request-timeout-ms");
   }
 }

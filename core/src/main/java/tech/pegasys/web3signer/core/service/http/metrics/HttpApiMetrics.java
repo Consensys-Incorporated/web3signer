@@ -26,6 +26,7 @@ public class HttpApiMetrics {
   private final Counter malformedRequestCounter;
   private final OperationTimer signingTimer;
   private final Counter missingSignerCounter;
+  private final Counter signerUnavailableCounter;
 
   public HttpApiMetrics(
       final MetricsSystem metricsSystem,
@@ -46,6 +47,11 @@ public class HttpApiMetrics {
             Web3SignerMetricCategory.SIGNING,
             keyType.name().toLowerCase(Locale.ROOT) + "_missing_identifier_count",
             "Number of signing operations requested, for keys which are not available");
+    signerUnavailableCounter =
+        metricsSystem.createCounter(
+            Web3SignerMetricCategory.SIGNING,
+            keyType.name().toLowerCase(Locale.ROOT) + "_signer_unavailable_count",
+            "Number of signing operations that failed because the signer could not be reached");
     metricsSystem.createIntegerGauge(
         Web3SignerMetricCategory.SIGNING,
         "signers_loaded_count",
@@ -63,5 +69,9 @@ public class HttpApiMetrics {
 
   public Counter getMissingSignerCounter() {
     return missingSignerCounter;
+  }
+
+  public Counter getSignerUnavailableCounter() {
+    return signerUnavailableCounter;
   }
 }

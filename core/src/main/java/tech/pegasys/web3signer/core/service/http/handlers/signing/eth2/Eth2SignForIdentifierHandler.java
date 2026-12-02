@@ -38,6 +38,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gl
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.core.util.DepositSigningRootUtil;
+import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.slashingprotection.SlashingProtection;
 
 import java.util.List;
@@ -136,14 +137,19 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       final Bytes signingRoot,
       final String normalisedIdentifier,
       final Consumer<String> signatureConsumer) {
-    signerForIdentifier
-        .sign(normalisedIdentifier, signingRoot)
-        .ifPresentOrElse(
-            signatureConsumer,
-            () -> {
-              httpMetrics.getMissingSignerCounter().inc();
-              routingContext.fail(NOT_FOUND);
-            });
+    final Optional<String> signature;
+    try {
+      signature = signerForIdentifier.sign(normalisedIdentifier, signingRoot);
+    } catch (final SignerUnavailableException e) {
+      httpMetrics.getSignerUnavailableCounter().inc();
+      throw e;
+    }
+    signature.ifPresentOrElse(
+        signatureConsumer,
+        () -> {
+          httpMetrics.getMissingSignerCounter().inc();
+          routingContext.fail(NOT_FOUND);
+        });
   }
 
   private void signWithSlashingProtection(

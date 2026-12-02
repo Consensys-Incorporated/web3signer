@@ -110,13 +110,11 @@ class RunnerJsonErrorHandlersTest {
   }
 
   @Test
-  void signerUnavailableExceptionThrownByAHandlerIsAServerErrorWithItsMessage() throws Exception {
+  void signerUnavailableIsAServerErrorThatDoesNotTellTheCallerTheCause() throws Exception {
     final Reply reply = send(HttpMethod.GET, "/signer-unavailable", null, null);
 
     assertThat(reply.status()).isEqualTo(500);
-    assertThat(reply.body())
-        .isEqualTo(
-            "{\"code\":500,\"message\":\"Signer unavailable: Enclave signer did not answer within 2000 ms\"}");
+    assertThat(reply.body()).isEqualTo("{\"code\":500,\"message\":\"Signer unavailable\"}");
   }
 
   @Test

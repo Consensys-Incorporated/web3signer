@@ -22,6 +22,7 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
+import tech.pegasys.web3signer.core.service.http.handlers.commitboost.ProxyKeysGenerator.ProxyKey;
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.CommitBoostSignRequestType;
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.GenerateProxyKeyBody;
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.ProxyDelegation;
@@ -31,6 +32,7 @@ import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
 
+import java.nio.file.Path;
 import java.util.Optional;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -79,15 +81,12 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
     }
 
     try {
-      // Generate actual proxy key and encrypted keystore based on signature scheme
-      final ArtifactSigner proxyArtifactSigner =
+      final ProxyKey proxyKey =
           switch (proxyKeyBody.scheme()) {
-            case BLS -> proxyKeyGenerator.generateBLSProxyKey(consensusPubKey);
-            case ECDSA -> proxyKeyGenerator.generateECProxyKey(consensusPubKey);
+            case BLS -> proxyKeyGenerator.generateBLSProxyKey();
+            case ECDSA -> proxyKeyGenerator.generateECProxyKey();
           };
-
-      // Add generated proxy ArtifactSigner to ArtifactSignerProvider
-      commitBoostSignerProvider.addProxySigner(proxyArtifactSigner, consensusPubKey);
+      final ArtifactSigner proxyArtifactSigner = proxyKey.signer();
 
       final ProxyDelegation proxyDelegation =
           new ProxyDelegation(consensusPubKey, proxyArtifactSigner.getIdentifier());
@@ -102,11 +101,20 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
         return;
       }
 
-      final SignedProxyDelegation signedProxyDelegation =
-          new SignedProxyDelegation(proxyDelegation, optionalSig.get());
+      final String jsonEncoded =
+          JSON_MAPPER.writeValueAsString(
+              new SignedProxyDelegation(proxyDelegation, optionalSig.get()));
 
-      // Encode and send response
-      final String jsonEncoded = JSON_MAPPER.writeValueAsString(signedProxyDelegation);
+      // kept only once the delegation is signed, so a failed signing leaves no proxy key behind
+      final Path keystoreFile = proxyKey.save(consensusPubKey);
+      try {
+        commitBoostSignerProvider.addProxySigner(proxyArtifactSigner, consensusPubKey);
+      } catch (final RuntimeException e) {
+        // not added, so the next reload must not find its keystore either
+        keystoreFile.toFile().delete();
+        throw e;
+      }
+
       context.response().putHeader(CONTENT_TYPE, JSON_UTF_8).end(jsonEncoded);
     } catch (final SignerUnavailableException e) {
       context.fail(e);

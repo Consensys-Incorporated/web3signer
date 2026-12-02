@@ -30,15 +30,16 @@ import org.apache.logging.log4j.Logger;
 /**
  * Router level error handler. Renders every routing failure that no route specific failure handler
  * has answered as a JSON {@code ErrorResponse} ({@code {"code": <status>, "message": "<http reason
- * phrase or ErrorResponseException / SignerUnavailableException message>"}}), instead of Vert.x's
- * default plain text reason phrase / HTML 404 page. Also records the failure in the log: a {@link
- * SignerUnavailableException} (an expected, transient condition) as one warning line without stack
- * trace, other server errors with their stack trace.
+ * phrase or ErrorResponseException message>"}}), instead of Vert.x's default plain text reason
+ * phrase / HTML 404 page. Also records the failure in the log.
+ *
+ * <p>A {@link SignerUnavailableException} gets a fixed message: its cause is for the operator.
  */
 public class JsonErrorHandler implements Handler<RoutingContext> {
 
   private static final Logger LOG = LogManager.getLogger();
   private static final int DEFAULT_ERROR_STATUS_CODE = 500;
+  private static final String SIGNER_UNAVAILABLE_MESSAGE = "Signer unavailable";
 
   @Override
   public void handle(final RoutingContext context) {
@@ -53,10 +54,14 @@ public class JsonErrorHandler implements Handler<RoutingContext> {
     }
 
     final Throwable failure = context.failure();
-    final String message =
-        failure instanceof ErrorResponseException || failure instanceof SignerUnavailableException
-            ? failure.getMessage()
-            : HttpResponseStatus.valueOf(statusCode).reasonPhrase();
+    final String message;
+    if (failure instanceof SignerUnavailableException) {
+      message = SIGNER_UNAVAILABLE_MESSAGE;
+    } else if (failure instanceof ErrorResponseException) {
+      message = failure.getMessage();
+    } else {
+      message = HttpResponseStatus.valueOf(statusCode).reasonPhrase();
+    }
     response
         .setStatusCode(statusCode)
         .putHeader(CONTENT_TYPE, JSON_UTF_8)

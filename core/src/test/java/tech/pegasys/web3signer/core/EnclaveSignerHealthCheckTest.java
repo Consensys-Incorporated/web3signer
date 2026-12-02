@@ -14,6 +14,8 @@ package tech.pegasys.web3signer.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
@@ -22,17 +24,21 @@ import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveS
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSigners;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import io.vertx.core.Promise;
+import io.vertx.core.Vertx;
+import io.vertx.core.WorkerExecutor;
 import io.vertx.ext.healthchecks.Status;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class EnclaveSignerHealthCheckTest {
-  private final ExecutorService executor = Executors.newSingleThreadExecutor();
+  private final Vertx vertx = Vertx.vertx();
+  private final WorkerExecutor executor =
+      vertx.createSharedWorkerExecutor("enclave-signer-health-check", 1);
 
   private record Parameters(String address) implements EnclaveSignerParameters {
     @Override
@@ -57,8 +63,8 @@ class EnclaveSignerHealthCheckTest {
   }
 
   @AfterEach
-  void tearDown() {
-    executor.shutdownNow();
+  void tearDown() throws Exception {
+    vertx.close().await(5, TimeUnit.SECONDS);
   }
 
   @Test
@@ -80,7 +86,8 @@ class EnclaveSignerHealthCheckTest {
 
       final Status down = run(check);
       assertThat(down.isOk()).isFalse();
-      assertThat(down.getData().getString("error")).startsWith("Signer unavailable: ");
+      // the cause is logged, not shown to callers
+      assertThat(down.getData().getString("error")).isEqualTo("Signer unavailable");
     } finally {
       enclave.close();
     }
@@ -99,7 +106,7 @@ class EnclaveSignerHealthCheckTest {
   }
 
   @Test
-  void downWithTheErrorWhenTheProbeThrowsThenAnswersTheNextCheck() throws Exception {
+  void downWhenTheProbeThrowsThenAnswersTheNextCheck() throws Exception {
     final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
     when(loader.status())
         .thenThrow(new ExceptionInInitializerError("probe failed"))
@@ -108,7 +115,7 @@ class EnclaveSignerHealthCheckTest {
 
     final Status failed = run(check);
     assertThat(failed.isOk()).isFalse();
-    assertThat(failed.getData().getString("error")).isEqualTo("probe failed");
+    assertThat(failed.getData().getString("error")).isEqualTo("Signer unavailable");
 
     final Status next = run(check);
     assertThat(next.isOk()).isTrue();
@@ -116,18 +123,53 @@ class EnclaveSignerHealthCheckTest {
   }
 
   @Test
-  void downWhenTheExecutorRejectsTheProbe() throws Exception {
-    executor.shutdown();
+  void downOnceTheExecutorIsClosed() throws Exception {
+    executor.close().await(5, TimeUnit.SECONDS);
     final Status status =
         run(new EnclaveSignerHealthCheck(mock(BlsEnclaveBulkLoader.class), executor));
 
     assertThat(status.isOk()).isFalse();
-    assertThat(status.getData().getString("error")).isEqualTo("Health check is shut down");
+    assertThat(status.getData().getString("error")).isEqualTo("Signer unavailable");
   }
 
-  private static Status run(final EnclaveSignerHealthCheck check) throws Exception {
+  @Test
+  void checksThatArriveWhileOneIsRunningShareItsResult() throws Exception {
+    final CountDownLatch probing = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    when(loader.status())
+        .thenAnswer(
+            invocation -> {
+              probing.countDown();
+              release.await();
+              return new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT);
+            });
+    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+
+    final CompletableFuture<Status> first = start(check);
+    assertThat(probing.await(5, TimeUnit.SECONDS)).isTrue();
+    final CompletableFuture<Status> second = start(check);
+    assertThat(first.isDone()).isFalse();
+    assertThat(second.isDone()).isFalse();
+    release.countDown();
+
+    assertThat(first.get(5, TimeUnit.SECONDS).isOk()).isTrue();
+    assertThat(second.get(5, TimeUnit.SECONDS).isOk()).isTrue();
+    verify(loader, times(1)).status();
+
+    // the shared result is not kept: the next check asks again
+    assertThat(run(check).isOk()).isTrue();
+    verify(loader, times(2)).status();
+  }
+
+  // on a Vert.x context, as the health check handler calls it
+  private CompletableFuture<Status> start(final EnclaveSignerHealthCheck check) {
     final Promise<Status> promise = Promise.promise();
-    check.handle(promise);
-    return promise.future().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    vertx.runOnContext(ignored -> check.handle(promise));
+    return promise.future().toCompletionStage().toCompletableFuture();
+  }
+
+  private Status run(final EnclaveSignerHealthCheck check) throws Exception {
+    return start(check).get(5, TimeUnit.SECONDS);
   }
 }

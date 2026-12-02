@@ -59,7 +59,7 @@ public class XHelpSubCommandTest {
           "--Xkey-manager-skip-keystore-storage",
           "--Xenclave-signer-enabled",
           "--Xenclave-signer-address",
-          "--Xenclave-signer-connections",
+          "--Xenclave-signer-max-connections",
           "--Xenclave-signer-request-timeout-ms");
 
   /** The only unstable options on the eth1 subtree. */
