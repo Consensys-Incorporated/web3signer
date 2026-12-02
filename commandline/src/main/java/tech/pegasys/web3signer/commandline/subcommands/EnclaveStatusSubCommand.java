@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
+import picocli.CommandLine.ParameterException;
 
 @Command(
     name = "status",
@@ -64,6 +65,11 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
     final long deadline = System.nanoTime() + seconds(waitSeconds, "--wait-seconds", 0).toNanos();
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
+    if (minKeys < 0) {
+      // a negative minimum would pass for an empty enclave
+      throw new ParameterException(
+          spec.commandLine(), "--min-keys must be at least 0, not " + minKeys);
+    }
     // the connect keeps its short timeout, so that --wait-seconds holds when packets are dropped
     try (EnclaveClient client =
         EnclaveClient.create(

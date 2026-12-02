@@ -286,6 +286,31 @@ class KeySealerTest {
         .hasMessage("Cannot parse " + keystores.resolve("key.json") + " as JSON");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", "  \n\t"})
+  void failsOnAnEmptyKeystoreEvenWithOtherKeystoresPresent(final String content)
+      throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    writeKeystore(keystores, "a", FakeEnclaveSigner.randomKeys(1).get(0), "pw");
+    Files.writeString(keystores.resolve("b.json"), content);
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore " + keystores.resolve("b.json") + " is empty");
+  }
+
+  @Test
+  void failsOnContentAfterTheJsonValue() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    Files.writeString(keystores.resolve("key.json"), "{\"pubkey\": \"ab\"} {\"crypto\": {}}");
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "x");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Cannot parse " + keystores.resolve("key.json") + " as JSON");
+  }
+
   @Test
   void readsRawKeysWithOrWithoutAPrefix() throws IOException {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);

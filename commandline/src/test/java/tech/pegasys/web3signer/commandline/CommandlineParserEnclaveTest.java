@@ -275,6 +275,14 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void statusRefusesANegativeMinimumKeyCount() {
+    final int result = parser.parseCommandLine("enclave", "status", address(), "--min-keys=-1");
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString()).contains("--min-keys must be at least 0, not -1");
+    assertThat(commandOutput.toString()).isEmpty();
+  }
+
+  @Test
   void statusWaitsForASlowAnswerUpToTheResponseTimeout() {
     enclave.setSilent(true);
     final long start = System.nanoTime();

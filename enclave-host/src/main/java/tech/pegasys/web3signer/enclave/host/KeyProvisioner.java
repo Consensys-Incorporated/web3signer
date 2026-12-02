@@ -28,7 +28,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loads a bundle into a running enclave signer: get the enclave's evidence, have the broker release
@@ -37,6 +39,8 @@ import java.util.concurrent.TimeUnit;
  */
 public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
+  // the shortest wait for the first STATUS of a session, whatever is left of connectWait
+  private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
 
   // KMS checks no nonce, and each GET_EVIDENCE binds a new release key, so a replay gains nothing
   private static final byte[] NO_NONCE = new byte[0];
@@ -167,17 +171,12 @@ public final class KeyProvisioner {
     }
   }
 
-  /**
-   * Opens a provisioning session, retrying until the enclave answers or the wait expires. Each
-   * attempt first asks for the status on a pooled connection, whose short request timeout keeps the
-   * wait close to {@code connectWait}; the session's response timeout can be much longer.
-   */
+  /** Opens a provisioning session, retrying until the enclave answers or the wait expires. */
   private Connected connect() {
     final long deadline = System.nanoTime() + options.connectWait().toNanos();
     while (true) {
       try {
-        client.status();
-        return open();
+        return open(deadline);
       } catch (final EnclaveUnavailableException e) {
         final long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
@@ -196,15 +195,35 @@ public final class KeyProvisioner {
 
   /**
    * Opens a session and asks for its status, since a proxy in front may accept before the enclave
-   * is up.
+   * is up. The session reads with the response timeout, which can be far longer than the wait, so
+   * the session is closed from another thread if this first status outlasts the wait (or {@link
+   * #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try); the retry loop then gives up or
+   * tries again.
    */
-  private Connected open() {
+  private Connected open(final long deadline) {
     final ProvisioningSession session = client.openProvisioningSession(options.responseTimeout());
+    final AtomicBoolean waiting = new AtomicBoolean(true);
+    final long bound = Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos());
+    final CompletableFuture<Void> watchdog =
+        CompletableFuture.runAsync(
+            () -> {
+              if (waiting.compareAndSet(true, false)) {
+                session.close();
+              }
+            },
+            CompletableFuture.delayedExecutor(bound, TimeUnit.NANOSECONDS));
     try {
-      return new Connected(session, session.status());
+      final Status status = session.status();
+      if (!waiting.compareAndSet(true, false)) {
+        // the watchdog won the race and closed the session after the answer came in
+        throw new EnclaveUnavailableException("The enclave did not answer STATUS in time");
+      }
+      return new Connected(session, status);
     } catch (final RuntimeException e) {
       session.close();
       throw e;
+    } finally {
+      watchdog.cancel(false);
     }
   }
 }
