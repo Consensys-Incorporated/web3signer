@@ -42,13 +42,13 @@ jobs:
 
       - name: Setup Java and Gradle
         id: setup-java-gradle
-        uses: Consensys-Incorporated/github-actions/java-setup-gradle@d7118b7e3733bac9a7f92f05f02f18c73892d5ad # 2.2.0
+        uses: Consensys-Incorporated/github-actions/java-setup-gradle@8144e76802e4d2dabd235e91c6efeb6d8daf52e7 # main
         with:
           VERSION: '25'
 
       - name: Determine Web3Signer version
         id: project-version
-        uses: Consensys-Incorporated/github-actions/java-get-project-version@d7118b7e3733bac9a7f92f05f02f18c73892d5ad # 2.2.0
+        uses: Consensys-Incorporated/github-actions/java-get-project-version@8144e76802e4d2dabd235e91c6efeb6d8daf52e7 # main
 
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -90,7 +90,7 @@ jobs:
 
       - name: Report slowest tests
         if: ${{ !cancelled() }}
-        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@d7118b7e3733bac9a7f92f05f02f18c73892d5ad # 2.2.0
+        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@8144e76802e4d2dabd235e91c6efeb6d8daf52e7 # main
         with:
           artifact_pattern: test-results
 
@@ -155,10 +155,9 @@ jobs:
           echo "test-tag=consensys/web3signer:test${SUFFIX}" >> $GITHUB_OUTPUT
 
       # Push only on push to master or tags, never for pull requests.
-      # TODO repin to the github-actions release that adds tag-suffix (Consensys-Incorporated/github-actions#40)
       - name: Docker Metadata
         id: docker-metadata
-        uses: Consensys-Incorporated/github-actions/java-docker-metadata@37a1cde6cec75e7e36d449b610176949f277d97d # PR #40, repin to the release
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@8144e76802e4d2dabd235e91c6efeb6d8daf52e7 # main
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
@@ -282,10 +281,9 @@ jobs:
     steps:
       # Tags the version, plus `latest` for final x.y.z releases only: not master builds (develop) or
       # release candidates, matching the pre-release rule of the release job.
-      # TODO repin to the github-actions release that adds tag-suffix (Consensys-Incorporated/github-actions#40)
       - name: Docker Metadata
         id: docker-metadata
-        uses: Consensys-Incorporated/github-actions/java-docker-metadata@37a1cde6cec75e7e36d449b610176949f277d97d # PR #40, repin to the release
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@8144e76802e4d2dabd235e91c6efeb6d8daf52e7 # main
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
