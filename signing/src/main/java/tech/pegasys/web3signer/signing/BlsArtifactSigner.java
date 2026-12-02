@@ -58,9 +58,10 @@ public class BlsArtifactSigner implements ArtifactSigner {
     return derivationPath;
   }
 
-  // only signers loaded from key store files are editable, everything else is read only
-  public boolean isReadOnlyKey() {
-    return origin != SignerOrigin.FILE_KEYSTORE;
+  // only signers loaded from key store files are deletable, everything else is read only
+  @Override
+  public boolean isDeletable() {
+    return origin == SignerOrigin.FILE_KEYSTORE;
   }
 
   @Override

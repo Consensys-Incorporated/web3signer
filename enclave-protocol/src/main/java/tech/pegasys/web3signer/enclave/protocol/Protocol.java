@@ -83,6 +83,12 @@ public final class Protocol {
    */
   public static final int MAX_KEYS = 131_072;
 
+  /**
+   * Connections one signer serves at once. It closes any connection past this, so a request on it
+   * fails rather than waits.
+   */
+  public static final int MAX_CONNECTIONS = 64;
+
   public static final int SEALED_NONCE_SIZE = 12;
   public static final int SEALED_CIPHERTEXT_SIZE = 48;
   public static final int SEALED_KEY_SIZE =

@@ -36,6 +36,17 @@ class BlsArtifactSignerTest {
   }
 
   @Test
+  void onlyKeysFromKeystoreFilesAreDeletable() {
+    final BLSKeyPair keyPair = BLSTestUtil.randomKeyPair(4);
+    for (final SignerOrigin origin : SignerOrigin.values()) {
+      final BlsArtifactSigner signer = new BlsArtifactSigner(keyPair, origin);
+      assertThat(signer.isDeletable())
+          .as(origin.name())
+          .isEqualTo(origin == SignerOrigin.FILE_KEYSTORE);
+    }
+  }
+
+  @Test
   void signsData() {
     final Bytes message = Bytes.wrap("Hello, world!".getBytes(UTF_8));
     final BLSKeyPair keyPair = BLSTestUtil.randomKeyPair(4);
