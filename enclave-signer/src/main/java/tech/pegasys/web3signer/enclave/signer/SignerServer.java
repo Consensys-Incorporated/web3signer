@@ -76,26 +76,34 @@ public final class SignerServer implements AutoCloseable {
         continue;
       }
       backoff = MIN_ACCEPT_BACKOFF_MILLIS;
-      if (active.size() >= MAX_CONNECTIONS) {
-        Log.warn("refused connection: " + MAX_CONNECTIONS + " connections open");
-        connection.close();
-        continue;
-      }
-      active.add(connection);
-      if (closed) {
-        // close() may have walked the active connections before this one was added
-        active.remove(connection);
-        connection.close();
-        break;
-      }
-      try {
-        connectionThreads.start(() -> serve(connection));
-      } catch (final RuntimeException | Error e) {
-        // no thread for this connection: give up on it, not on the others
-        active.remove(connection);
-        connection.close();
-        Log.error("connection thread failed", e);
-      }
+      startServing(connection);
+    }
+  }
+
+  /**
+   * Serves {@code connection} on a thread of its own. A connection that the server has no room for,
+   * or that arrives while it closes, or for which there is no thread, is closed.
+   */
+  private void startServing(final Connection connection) {
+    if (active.size() >= MAX_CONNECTIONS) {
+      Log.warn("refused connection: " + MAX_CONNECTIONS + " connections open");
+      connection.close();
+      return;
+    }
+    active.add(connection);
+    if (closed) {
+      // close() may have walked the active connections before this one was added
+      active.remove(connection);
+      connection.close();
+      return;
+    }
+    try {
+      connectionThreads.start(() -> serve(connection));
+    } catch (final RuntimeException | Error e) {
+      // no thread for this connection: give up on it, not on the others
+      active.remove(connection);
+      connection.close();
+      Log.error("connection thread failed", e);
     }
   }
 
