@@ -28,6 +28,7 @@ import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveSignerStatus;
+import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSigners;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
 import java.net.InetAddress;
@@ -239,9 +240,12 @@ class BlsEnclaveBulkLoaderTest {
           .hasNoErrorMessage()
           .warningMessages()
           .extracting(LogEvent::getMessage)
-          .containsExactly(
-              "Unable to load keys from the enclave signer: "
-                  + "Enclave signer refused GET_PUBLIC_KEYS: NOT_INITIALIZED (no keys loaded)");
+          .satisfiesExactly(
+              message ->
+                  assertThat(message)
+                      .startsWith(
+                          "Unable to load keys from the enclave signer: "
+                              + "Enclave signer refused GET_PUBLIC_KEYS: NOT_INITIALIZED"));
     }
   }
 
@@ -288,11 +292,51 @@ class BlsEnclaveBulkLoaderTest {
   void statusReportsTheKeysAndBootId() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         BlsEnclaveBulkLoader loader = loader(enclave)) {
-      assertThat(loader.status()).isEqualTo(new EnclaveSignerStatus(0, enclave.bootId()));
+      assertThat(loader.status())
+          .isEqualTo(new EnclaveSignerStatus(0, enclave.bootId(), LoadedSigners.NOT_LOADED));
 
       enclave.load(FakeEnclaveSigner.randomKeys(3));
 
-      assertThat(loader.status()).isEqualTo(new EnclaveSignerStatus(3, enclave.bootId()));
+      assertThat(loader.status())
+          .isEqualTo(new EnclaveSignerStatus(3, enclave.bootId(), LoadedSigners.NOT_LOADED));
+    }
+  }
+
+  @Test
+  void statusReportsKeysAddedToTheSameBootUntilTheNextLoad() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      loader.load();
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.CURRENT);
+
+      enclave.load(FakeEnclaveSigner.randomKeys(1));
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.KEYS_ADDED);
+
+      loader.load();
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.CURRENT);
+    }
+  }
+
+  @Test
+  void statusReportsARestartUntilTheNextSuccessfulLoad() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      loader.load();
+
+      enclave.restart();
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.RESTARTED);
+      // not provisioned yet: the failed load keeps the old signers, which are still stale
+      assertThat(loader.load().getErrorCount()).isEqualTo(1);
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.RESTARTED);
+
+      // as many keys as before, but other ones: the key count alone would call this current
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.RESTARTED);
+
+      loader.load();
+      assertThat(loader.status().loadedSigners()).isEqualTo(LoadedSigners.CURRENT);
     }
   }
 
@@ -428,6 +472,16 @@ class BlsEnclaveBulkLoaderTest {
     assertThatThrownBy(() -> new BlsEnclaveBulkLoader(new Parameters("tcp:127.0.0.1:1", 1)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("at least 2");
+  }
+
+  @Test
+  void rejectsAsManyMaxConnectionsAsTheEnclaveSignerServes() {
+    assertThatThrownBy(
+            () ->
+                new BlsEnclaveBulkLoader(
+                    new Parameters("tcp:127.0.0.1:1", Protocol.MAX_CONNECTIONS)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("at most " + (Protocol.MAX_CONNECTIONS - 1));
   }
 
   @Test

@@ -26,7 +26,7 @@ import org.apache.tuweni.bytes.Bytes;
  * A BLS signer whose secret key lives in an enclave signer. Read-only: the key cannot be deleted or
  * replaced through Web3Signer.
  */
-public class EnclaveBlsArtifactSigner implements ArtifactSigner, DeletableKey {
+public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   private final EnclaveClient client;
   private final byte[] publicKey;
   private final String identifier;

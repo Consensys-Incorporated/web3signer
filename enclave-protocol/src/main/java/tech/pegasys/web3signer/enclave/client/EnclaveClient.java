@@ -56,7 +56,8 @@ public final class EnclaveClient implements Closeable {
    * Client settings.
    *
    * @param connections largest number of pooled connections, and so of requests in flight; the
-   *     signer accepts 64 connections, so the default of 32 leaves room for provisioning
+   *     signer accepts {@link Protocol#MAX_CONNECTIONS}, so the default of 32 leaves room for
+   *     provisioning
    * @param requestTimeout how long a request waits for a free connection, and the timeout of
    *     connect, read and write; 1 ms to {@link Integer#MAX_VALUE} ms
    */

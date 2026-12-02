@@ -18,8 +18,8 @@ import com.google.common.base.Throwables;
 
 /**
  * The service holding a signer's key is unreachable or cannot use the key, for example a stopped
- * enclave signer. This usually clears once that service is back. The message already includes the
- * cause's message.
+ * enclave signer. This usually clears once that service is back or, for a key the service no longer
+ * holds, once the next reload removes the signer. The message already includes the cause's message.
  */
 public class SignerUnavailableException extends RuntimeException {
   /**

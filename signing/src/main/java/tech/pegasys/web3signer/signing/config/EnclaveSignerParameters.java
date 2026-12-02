@@ -12,6 +12,8 @@
  */
 package tech.pegasys.web3signer.signing.config;
 
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
+
 /** Settings of the experimental enclave signer key source. */
 public interface EnclaveSignerParameters {
   boolean isEnabled();
@@ -21,7 +23,9 @@ public interface EnclaveSignerParameters {
 
   /**
    * Largest number of connections to the enclave signer, opened on demand. One is kept for the
-   * status check and the rest limit the signing requests in flight, so it must be at least 2.
+   * status check and the rest limit the signing requests in flight, so it must be at least 2. The
+   * enclave signer serves {@link Protocol#MAX_CONNECTIONS} and the host needs one to provision it,
+   * so it must be fewer than that.
    */
   int getMaxConnections();
 

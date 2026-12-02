@@ -23,12 +23,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.withSettings;
 
 import tech.pegasys.web3signer.BLSTestUtil;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
-import tech.pegasys.web3signer.signing.DeletableKey;
 import tech.pegasys.web3signer.signing.ValidatorManager;
 import tech.pegasys.web3signer.slashingprotection.SlashingProtection;
 import tech.pegasys.web3signer.slashingprotection.interchange.IncrementalExporter;
@@ -66,6 +64,8 @@ class DeleteKeystoresProcessorTest {
     lenient()
         .when(slashingProtection.createIncrementalExporter(any()))
         .thenReturn(incrementalExporter);
+    // like a key loaded from a keystore file
+    lenient().when(signer.isDeletable()).thenReturn(true);
   }
 
   @Test
@@ -112,25 +112,9 @@ class DeleteKeystoresProcessorTest {
   }
 
   @Test
-  void deletableKeyIsDeleted() {
-    final ArtifactSigner deletableSigner =
-        mock(ArtifactSigner.class, withSettings().extraInterfaces(DeletableKey.class));
-    when(((DeletableKey) deletableSigner).isDeletable()).thenReturn(true);
-    when(artifactSignerProvider.getSigner(any())).thenReturn(Optional.of(deletableSigner));
-
-    final DeleteKeystoresRequestBody requestBody =
-        new DeleteKeystoresRequestBody(List.of(PUBLIC_KEY1));
-    final DeleteKeystoresResponse response = processor.process(requestBody);
-    assertThat(response.getData().size()).isEqualTo(1);
-    assertThat(response.getData().get(0).getStatus()).isEqualTo(DeleteKeystoreStatus.DELETED);
-    verify(validatorManager).deleteValidator(Bytes.fromHexString(PUBLIC_KEY1));
-  }
-
-  @Test
   void readOnlyKeyIsNotDeleted() {
-    final ArtifactSigner readOnlySigner =
-        mock(ArtifactSigner.class, withSettings().extraInterfaces(DeletableKey.class));
-    when(((DeletableKey) readOnlySigner).isDeletable()).thenReturn(false);
+    final ArtifactSigner readOnlySigner = mock(ArtifactSigner.class);
+    when(readOnlySigner.isDeletable()).thenReturn(false);
     when(artifactSignerProvider.getSigner(any())).thenReturn(Optional.of(readOnlySigner));
 
     final DeleteKeystoresRequestBody requestBody =

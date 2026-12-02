@@ -43,35 +43,67 @@ import org.apache.logging.log4j.Logger;
  * <p>A failed {@link #load()} returns the signers of the last successful one, with an error, so
  * that a reload during an enclave signer outage keeps its keys known: signing them fails as
  * unavailable rather than as unknown keys.
+ *
+ * <p>{@link #status()} also tells whether those signers still match the keys the enclave signer
+ * holds. Within one boot the enclave signer only adds keys, so the boot id and the key count are
+ * enough to tell.
  */
 public class BlsEnclaveBulkLoader implements Closeable {
   private static final Logger LOG = LogManager.getLogger();
   private static final long STATUS_TIMEOUT_MILLIS = 500;
+
+  /** How the signers of the last successful {@link #load()} compare with the enclave signer. */
+  public enum LoadedSigners {
+    /** Same boot and key count: the signers match the keys the enclave signer holds. */
+    CURRENT,
+    /** Same boot, more keys: the enclave signer was given keys that have no signer yet. */
+    KEYS_ADDED,
+    /**
+     * Another boot: the enclave signer restarted, so it may not hold every key that has a signer.
+     * Also reported for fewer keys in the same boot, which the protocol rules out.
+     */
+    RESTARTED,
+    /** No load has succeeded yet. */
+    NOT_LOADED
+  }
 
   /**
    * Answer of the enclave signer to {@code STATUS}.
    *
    * @param keyCount number of keys the enclave signer holds
    * @param bootId random id the enclave signer chose at start, as hex
+   * @param loadedSigners how the signers of the last successful load compare with these
    */
-  public record EnclaveSignerStatus(long keyCount, String bootId) {}
+  public record EnclaveSignerStatus(long keyCount, String bootId, LoadedSigners loadedSigners) {}
+
+  /** The signers of a successful load, and the boot of the enclave signer they came from. */
+  private record Load(List<ArtifactSigner> signers, String bootId) {}
 
   private final EnclaveAddress address;
   private final EnclaveClient client;
   private final EnclaveClient statusClient;
-  private volatile List<ArtifactSigner> lastLoaded = List.of();
+  // null until a load succeeds
+  private volatile Load lastLoad;
 
   /**
    * Creates the clients without connecting; connections are opened on demand.
    *
    * @throws IllegalArgumentException when the enclave signer address is invalid, the max
-   *     connections are fewer than 2 or the request timeout is under 1 ms
+   *     connections are fewer than 2 or {@link Protocol#MAX_CONNECTIONS} or more, or the request
+   *     timeout is under 1 ms
    */
   public BlsEnclaveBulkLoader(final EnclaveSignerParameters parameters) {
     address = EnclaveAddress.parseConnect(parameters.getAddress());
     checkArgument(
         parameters.getMaxConnections() >= 2,
         "Enclave signer max connections must be at least 2, one for the status check: %s",
+        parameters.getMaxConnections());
+    // past its limit the enclave signer drops connections, and the host needs one to provision it
+    checkArgument(
+        parameters.getMaxConnections() < Protocol.MAX_CONNECTIONS,
+        "Enclave signer max connections must be at most %s, one fewer than the enclave signer"
+            + " serves, which leaves one for provisioning: %s",
+        Protocol.MAX_CONNECTIONS - 1,
         parameters.getMaxConnections());
     client =
         EnclaveClient.create(
@@ -90,20 +122,33 @@ public class BlsEnclaveBulkLoader implements Closeable {
   }
 
   /**
-   * Asks the enclave signer for its status. The wait for the connection, and connect, write and
-   * read each, are bounded by {@value #STATUS_TIMEOUT_MILLIS} ms (or the configured request
-   * timeout, if shorter); a stale connection is replaced once.
+   * Asks the enclave signer for its status, and compares it with the last successful {@link
+   * #load()}. The wait for the connection, and connect, write and read each, are bounded by {@value
+   * #STATUS_TIMEOUT_MILLIS} ms (or the configured request timeout, if shorter); a stale connection
+   * is replaced once.
    *
    * @throws SignerUnavailableException on any failure, for example when the enclave signer does not
    *     answer, speaks another protocol version, or this loader is closed
    */
   public EnclaveSignerStatus status() {
+    final Status status;
     try {
-      final Status status = statusClient.status();
-      return new EnclaveSignerStatus(status.keyCount(), status.bootId());
+      status = statusClient.status();
     } catch (final RuntimeException e) {
       throw new SignerUnavailableException(e);
     }
+    return new EnclaveSignerStatus(status.keyCount(), status.bootId(), compare(lastLoad, status));
+  }
+
+  private static LoadedSigners compare(final Load load, final Status status) {
+    if (load == null) {
+      return LoadedSigners.NOT_LOADED;
+    }
+    final long loaded = load.signers().size();
+    if (!load.bootId().equals(status.bootId()) || status.keyCount() < loaded) {
+      return LoadedSigners.RESTARTED;
+    }
+    return status.keyCount() > loaded ? LoadedSigners.KEYS_ADDED : LoadedSigners.CURRENT;
   }
 
   /**
@@ -114,12 +159,15 @@ public class BlsEnclaveBulkLoader implements Closeable {
    */
   public MappedResults<ArtifactSigner> load() {
     try {
+      // taken before the listing: a restart in between can then only make status() report
+      // RESTARTED, never CURRENT for keys from another boot
+      final String bootId = client.status().bootId();
       final List<ArtifactSigner> signers = new ArrayList<>();
       for (final byte[] publicKey : client.publicKeys()) {
         signers.add(new EnclaveBlsArtifactSigner(client, publicKey));
       }
       LOG.info("Enclave signer at {}: {} keys", address, signers.size());
-      lastLoaded = List.copyOf(signers);
+      lastLoad = new Load(List.copyOf(signers), bootId);
       return MappedResults.newInstance(signers, 0);
     } catch (final RuntimeException e) {
       if (isOutage(e)) {
@@ -129,11 +177,12 @@ public class BlsEnclaveBulkLoader implements Closeable {
       } else {
         LOG.error("Unable to load keys from the enclave signer", e);
       }
-      final List<ArtifactSigner> previous = lastLoaded;
-      if (!previous.isEmpty()) {
-        LOG.warn("Keeping {} enclave signer keys from the last successful load", previous.size());
+      final Load previous = lastLoad;
+      final List<ArtifactSigner> kept = previous == null ? List.of() : previous.signers();
+      if (!kept.isEmpty()) {
+        LOG.warn("Keeping {} enclave signer keys from the last successful load", kept.size());
       }
-      return MappedResults.newInstance(new ArrayList<>(previous), 1);
+      return MappedResults.newInstance(new ArrayList<>(kept), 1);
     }
   }
 

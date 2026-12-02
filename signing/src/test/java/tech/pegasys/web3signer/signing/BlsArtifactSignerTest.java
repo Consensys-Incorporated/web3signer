@@ -43,7 +43,6 @@ class BlsArtifactSignerTest {
       assertThat(signer.isDeletable())
           .as(origin.name())
           .isEqualTo(origin == SignerOrigin.FILE_KEYSTORE);
-      assertThat(signer.isReadOnlyKey()).as(origin.name()).isEqualTo(!signer.isDeletable());
     }
   }
 

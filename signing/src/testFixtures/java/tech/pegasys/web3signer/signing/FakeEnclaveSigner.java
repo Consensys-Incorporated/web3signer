@@ -46,10 +46,14 @@ import org.apache.tuweni.bytes.Bytes;
 /**
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
  * GET_PUBLIC_KEYS} and {@code SIGN} with Teku BLS. Keys are added with {@link #load}, without
- * provisioning. Not initialized until the first load, like a signer that has just started.
+ * provisioning. Not initialized until the first load, like a signer that has just started. Like the
+ * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}, answers {@code
+ * BAD_REQUEST} to a request it cannot decode and {@code INTERNAL_ERROR} to one it fails on.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
+  // the real signer's message
+  private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS answered OK since the start";
 
   private final Listener listener;
   private final Thread acceptThread;
@@ -139,8 +143,15 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     protocolVersion = version;
   }
 
-  /** Adds keys, as a successful {@code LOAD_KEYS} would; an empty list initializes the signer. */
+  /**
+   * Adds keys, as a successful {@code LOAD_KEYS} would.
+   *
+   * @throws IllegalArgumentException when {@code newKeys} is empty, which the real signer refuses
+   */
   public synchronized void load(final List<BLSKeyPair> newKeys) {
+    if (newKeys.isEmpty()) {
+      throw new IllegalArgumentException("LOAD_KEYS needs at least one key");
+    }
     for (final BLSKeyPair key : newKeys) {
       if (byPublicKey.putIfAbsent(key.getPublicKey().toBytesCompressed(), key) == null) {
         keys.add(key);
@@ -169,6 +180,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       } catch (final IOException e) {
         return;
       }
+      // like the real signer: accept the connection, then close it at once
+      if (connections.size() >= Protocol.MAX_CONNECTIONS) {
+        connection.close();
+        continue;
+      }
       connections.add(connection);
       peakConnections.accumulateAndGet(connections.size(), Math::max);
       serveThreads.add(Thread.ofPlatform().daemon(true).start(() -> serve(connection)));
@@ -179,13 +195,25 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     try (connection) {
       while (true) {
         final Frame request = Frames.readRequest(connection);
-        final Frame response = answer(request);
-        Frames.write(connection, response);
+        Frames.write(connection, answerOrRefuse(request));
       }
     } catch (final IOException e) {
       // peer gone, or closed by close()
     } finally {
       connections.remove(connection);
+    }
+  }
+
+  /** Like the real signer, refuses a request it cannot decode or fails on, and stays connected. */
+  private Frame answerOrRefuse(final Frame request) throws InterruptedIOException {
+    try {
+      return answer(request);
+    } catch (final InterruptedIOException e) {
+      throw e; // a held SIGN interrupted, not a malformed request
+    } catch (final IOException malformed) {
+      return error(request, Protocol.BAD_REQUEST, String.valueOf(malformed.getMessage()));
+    } catch (final RuntimeException e) {
+      return error(request, Protocol.INTERNAL_ERROR, "internal error");
     }
   }
 
@@ -204,7 +232,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       }
       case Protocol.GET_PUBLIC_KEYS -> {
         if (!initialized) {
-          yield error(request, Protocol.NOT_INITIALIZED, "no keys loaded");
+          yield error(request, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_MESSAGE);
         }
         final PublicKeysRequest page = Messages.decodePublicKeysRequest(request.body());
         final List<BLSKeyPair> snapshot = List.copyOf(keys);
@@ -220,12 +248,12 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       case Protocol.SIGN -> {
         holdIfAsked();
         if (!initialized) {
-          yield error(request, Protocol.NOT_INITIALIZED, "no keys loaded");
+          yield error(request, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_MESSAGE);
         }
         final SignRequest sign = Messages.decodeSignRequest(request.body());
         final BLSKeyPair key = byPublicKey.get(Bytes.wrap(sign.pubKey()));
         if (key == null) {
-          yield error(request, Protocol.RESOURCE_UNAVAILABLE, "no key");
+          yield error(request, Protocol.RESOURCE_UNAVAILABLE, "the enclave does not hold this key");
         }
         final Bytes signature =
             BLS.sign(key.getSecretKey(), Bytes.wrap(sign.signingRoot())).toBytesCompressed();
