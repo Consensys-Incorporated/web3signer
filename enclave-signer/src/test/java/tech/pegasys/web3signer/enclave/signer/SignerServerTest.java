@@ -174,7 +174,7 @@ class SignerServerTest {
   void connectionAboveTheMaximumIsRefusedUntilOneEnds() throws Exception {
     startServer();
     final List<Connection> connections = new ArrayList<>();
-    for (int i = 0; i < SignerServer.MAX_CONNECTIONS; i++) {
+    for (int i = 0; i < Protocol.MAX_CONNECTIONS; i++) {
       final Connection connection = connect();
       connections.add(connection);
       assertThat(exchange(connection, i, Protocol.STATUS, Messages.encodeStatusRequest()).kind())

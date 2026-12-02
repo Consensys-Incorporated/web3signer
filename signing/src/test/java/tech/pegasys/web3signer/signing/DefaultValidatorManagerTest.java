@@ -138,7 +138,7 @@ class DefaultValidatorManagerTest {
                 s ->
                     s instanceof BlsArtifactSigner blsSigner
                         && s.getIdentifier().equals(BLS_KEY_PAIR.getPublicKey().toString())
-                        && !blsSigner.isReadOnlyKey()));
+                        && blsSigner.isDeletable()));
     verify(keystoreFileManager, never()).createKeystoreFiles(any());
     verify(futureAddSigner).get();
   }
