@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Runs {@code web3signer enclave <command>} from the installed distribution, as an operator would.
- * Always a separate process: the tools exit the JVM on failure.
+ * Run outside the {@code acceptanceTest} task, it uses whatever {@code installDist} last built.
  */
 public class EnclaveTool {
   private static final String EXECUTABLE = "build/install/web3signer/bin/web3signer";

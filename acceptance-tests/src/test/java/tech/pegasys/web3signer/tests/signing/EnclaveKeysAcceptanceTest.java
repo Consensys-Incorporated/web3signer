@@ -19,13 +19,11 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 
-import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.infrastructure.unsigned.UInt64;
 import tech.pegasys.teku.spec.SpecMilestone;
 import tech.pegasys.teku.spec.networks.Eth2Network;
 import tech.pegasys.web3signer.BLSTestUtil;
-import tech.pegasys.web3signer.core.config.HealthCheckNames;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.Eth2SigningRequestBody;
 import tech.pegasys.web3signer.dsl.signer.SignerConfigurationBuilder;
@@ -43,11 +41,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
-import java.util.stream.StreamSupport;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.restassured.response.Response;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.tuweni.bytes.Bytes32;
 import org.awaitility.Awaitility;
@@ -57,9 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Web3Signer with enclave keys, against the fake enclave signer. */
-public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
-  private static final String KEYS_CHECK = HealthCheckNames.KEYS_CHECK_ENCLAVE_BULK_LOADING;
-  private static final String ENCLAVE_CHECK = HealthCheckNames.ENCLAVE_SIGNER;
+public class EnclaveKeysAcceptanceTest extends EnclaveAcceptanceTestBase {
   private static final String UNAVAILABLE_METRIC = "signing_bls_signer_unavailable_count_total";
   private static final int SLASHING_PROTECTION_ENFORCED = 412;
 
@@ -333,39 +326,10 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     assertThat(HealthCheckResultUtil.getHealthcheckErrorCount(body, KEYS_CHECK)).isEqualTo(1);
   }
 
-  private void assertSignsWith(final BLSKeyPair key, final Eth2SigningRequestBody request)
-      throws Exception {
-    final Response response = signer.eth2Sign(key.getPublicKey().toString(), request, JSON);
-    assertThat(verifyAndGetSignatureResponse(response, JSON))
-        .isEqualTo(BLS.sign(key.getSecretKey(), request.signingRoot()).toBytesCompressed());
-  }
-
-  /**
-   * The enclave signer is polled every 5 s, and reloaded once its key count holds for two polls.
-   */
-  private void awaitSignsWith(final BLSKeyPair key, final Eth2SigningRequestBody request) {
-    Awaitility.await()
-        .atMost(30, TimeUnit.SECONDS)
-        .ignoreExceptions()
-        .untilAsserted(() -> assertSignsWith(key, request));
-  }
-
   private void reloadAndAwait(final String status) {
     signer.callReload().then().statusCode(202);
     Awaitility.await()
         .atMost(10, TimeUnit.SECONDS)
         .until(() -> status.equals(signer.getReloadStatus().then().extract().path("status")));
-  }
-
-  private String[] publicKeys(final List<BLSKeyPair> keyPairs) {
-    return keyPairs.stream().map(key -> key.getPublicKey().toString()).toArray(String[]::new);
-  }
-
-  private JsonNode enclaveCheck(final String healthcheckBody) throws Exception {
-    final JsonNode checks = new ObjectMapper().readTree(healthcheckBody).get("checks");
-    return StreamSupport.stream(checks.spliterator(), false)
-        .filter(check -> ENCLAVE_CHECK.equals(check.get("id").asText()))
-        .findFirst()
-        .orElseThrow(() -> new AssertionError("No " + ENCLAVE_CHECK + " check in " + checks));
   }
 }
