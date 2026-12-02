@@ -25,6 +25,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -314,6 +315,45 @@ class KeyProvisionerTest {
         .provision(seal(FakeEnclaveSigner.randomKeys(1)));
     assertThat(new CMSEnvelopedData(Files.readAllBytes(blob)).getRecipientInfos().size())
         .isEqualTo(1);
+  }
+
+  @Test
+  void startsNoAttemptOnceTheWaitIsOver() {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final AtomicInteger connects = new AtomicInteger();
+    try (EnclaveClient refusing =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> {
+              connects.incrementAndGet();
+              throw new ConnectException("Connection refused");
+            },
+            EnclaveClient.Options.DEFAULT)) {
+      // shorter than the pause between attempts, so the wait ends during the first pause
+      final KeyProvisioner.Options shortWait =
+          new KeyProvisioner.Options(
+              Duration.ofMillis(300), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+      assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, shortWait).provision(bundle))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessageStartingWith("Enclave connection failed: ");
+    }
+    assertThat(connects).hasValue(1);
+  }
+
+  @Test
+  void aZeroWaitStillGetsOneAttempt() {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final AtomicInteger connects = new AtomicInteger();
+    try (EnclaveClient refusing =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> {
+              connects.incrementAndGet();
+              throw new ConnectException("Connection refused");
+            },
+            EnclaveClient.Options.DEFAULT)) {
+      assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, OPTIONS).provision(bundle))
+          .isInstanceOf(EnclaveHostException.class);
+    }
+    assertThat(connects).hasValue(1);
   }
 
   @Test

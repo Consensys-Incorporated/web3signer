@@ -173,7 +173,10 @@ public final class KeyProvisioner {
     }
   }
 
-  /** Opens a provisioning session, retrying until the enclave answers or the wait expires. */
+  /**
+   * Opens a provisioning session, retrying until the enclave answers or the wait expires. There is
+   * always one attempt, and none starts once the wait is over.
+   */
   private Connected connect() {
     final long deadline = System.nanoTime() + options.connectWait().toNanos();
     // Removes a watchdog when it is cancelled: otherwise each failed attempt would keep its
@@ -202,7 +205,8 @@ public final class KeyProvisioner {
   /**
    * Sleeps until the next attempt is due, or the wait ends if that is sooner.
    *
-   * @return false, without sleeping, when the wait is already over
+   * @return whether the wait still has time left for another attempt. False once it is over, also
+   *     when it ended during this sleep: no attempt starts after the wait, as in {@code status}
    */
   private static boolean pauseBeforeRetry(final long deadline) {
     final long remaining = deadline - System.nanoTime();
@@ -215,7 +219,7 @@ public final class KeyProvisioner {
       Thread.currentThread().interrupt();
       throw new EnclaveHostException("Interrupted while waiting for the enclave", e);
     }
-    return true;
+    return deadline - System.nanoTime() > 0;
   }
 
   /**
