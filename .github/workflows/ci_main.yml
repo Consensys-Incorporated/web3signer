@@ -154,7 +154,11 @@ jobs:
           echo "tag-suffix=$SUFFIX" >> $GITHUB_OUTPUT
           echo "test-tag=consensys/web3signer:test${SUFFIX}" >> $GITHUB_OUTPUT
 
-      # Push only on push to master or tags, never for pull requests.
+      # `push` is true for the default branch (master) or any tag, on any event except pull_request and
+      # schedule. With the push and pull_request triggers above, that means a push to master or a tag. It
+      # is not limited to the push event: adding workflow_dispatch, repository_dispatch or workflow_run
+      # here would let those runs push too. This job only pushes untagged images by digest; the tags are
+      # created in docker-merge, which still allows only the push event.
       - name: Docker Metadata
         id: docker-metadata
         uses: Consensys-Incorporated/github-actions/java-docker-metadata@8144e76802e4d2dabd235e91c6efeb6d8daf52e7 # main
@@ -309,6 +313,8 @@ jobs:
   docker-merge:
     name: docker-merge (${{ matrix.variant }})
     needs: [build, docker-build]
+    # Allows only the push event, unlike the push output of java-docker-metadata: this check is what keeps
+    # runs from other events from tagging images. Keep it explicit.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
     environment: docker
     permissions:
