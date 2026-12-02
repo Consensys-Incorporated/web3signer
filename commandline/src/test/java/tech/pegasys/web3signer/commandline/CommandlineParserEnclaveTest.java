@@ -283,6 +283,21 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void statusKeepsToTheWaitWhenTheEnclaveNeverAnswers() {
+    enclave.setSilent(true);
+    final long start = System.nanoTime();
+    final int result =
+        parser.parseCommandLine(
+            "enclave", "status", address(), "--wait-seconds=1", "--response-timeout-seconds=60");
+    assertThat(result).isEqualTo(1);
+    // the 60 second response timeout does not carry the request past the wait
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
+    assertThat(commandError.toString())
+        .isEqualToNormalizingNewlines(
+            "Error: the enclave did not answer STATUS before the end of the 1 second wait\n");
+  }
+
+  @Test
   void statusWaitsForASlowAnswerUpToTheResponseTimeout() {
     enclave.setSilent(true);
     final long start = System.nanoTime();
