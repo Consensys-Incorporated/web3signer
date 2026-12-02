@@ -91,8 +91,9 @@ public class BlsEnclaveBulkLoader implements Closeable {
    *     timeout is under 1 ms
    */
   public BlsEnclaveBulkLoader(final EnclaveSignerParameters parameters) {
-    parameters.validate();
     address = EnclaveAddress.parseConnect(parameters.getAddress());
+    parameters.validateMaxConnections();
+    parameters.validateRequestTimeout();
     client =
         EnclaveClient.create(
             address,

@@ -39,7 +39,6 @@ public class JsonErrorHandler implements Handler<RoutingContext> {
 
   private static final Logger LOG = LogManager.getLogger();
   private static final int DEFAULT_ERROR_STATUS_CODE = 500;
-  private static final String SIGNER_UNAVAILABLE_MESSAGE = "Signer unavailable";
 
   @Override
   public void handle(final RoutingContext context) {
@@ -56,7 +55,7 @@ public class JsonErrorHandler implements Handler<RoutingContext> {
     final Throwable failure = context.failure();
     final String message;
     if (failure instanceof SignerUnavailableException) {
-      message = SIGNER_UNAVAILABLE_MESSAGE;
+      message = SignerUnavailableException.MESSAGE;
     } else if (failure instanceof ErrorResponseException) {
       message = failure.getMessage();
     } else {

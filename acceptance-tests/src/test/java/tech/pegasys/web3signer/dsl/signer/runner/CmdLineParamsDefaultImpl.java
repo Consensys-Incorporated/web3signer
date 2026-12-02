@@ -140,8 +140,9 @@ public class CmdLineParamsDefaultImpl implements CmdLineParamsBuilder {
           .getEnclaveSignerAddress()
           .ifPresent(
               address -> {
-                params.add(PicoCliEnclaveSignerParameters.ENABLED_OPTION + "=true");
-                params.add(PicoCliEnclaveSignerParameters.ADDRESS_OPTION + "=" + address);
+                params.add(PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ENABLED_OPTION + "=true");
+                params.add(
+                    PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ADDRESS_OPTION + "=" + address);
               });
 
       signerConfig

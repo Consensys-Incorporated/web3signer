@@ -21,15 +21,15 @@ import picocli.CommandLine.Spec;
 
 /** Experimental: BLS keys held by an enclave signer. All options are hidden. */
 public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
-  public static final String ENABLED_OPTION = "--Xenclave-signer-enabled";
-  public static final String ADDRESS_OPTION = "--Xenclave-signer-address";
-  public static final String MAX_CONNECTIONS_OPTION = "--Xenclave-signer-max-connections";
-  public static final String REQUEST_TIMEOUT_OPTION = "--Xenclave-signer-request-timeout-ms";
+  public static final String ENCLAVE_SIGNER_ENABLED_OPTION = "--Xenclave-signer-enabled";
+  public static final String ENCLAVE_SIGNER_ADDRESS_OPTION = "--Xenclave-signer-address";
+  private static final String MAX_CONNECTIONS_OPTION = "--Xenclave-signer-max-connections";
+  private static final String REQUEST_TIMEOUT_OPTION = "--Xenclave-signer-request-timeout-ms";
 
   @Spec private CommandSpec commandSpec; // injected by picocli
 
   @Option(
-      names = ENABLED_OPTION,
+      names = ENCLAVE_SIGNER_ENABLED_OPTION,
       description = "Load BLS keys from an enclave signer (default: ${DEFAULT-VALUE}).",
       paramLabel = "<BOOL>",
       arity = "1",
@@ -37,7 +37,7 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   private boolean enabled = false;
 
   @Option(
-      names = ADDRESS_OPTION,
+      names = ENCLAVE_SIGNER_ADDRESS_OPTION,
       description = "Address of the enclave signer: vsock:<cid>:<port> or tcp:<host>:<port>.",
       paramLabel = "<ADDRESS>",
       arity = "1",
@@ -94,9 +94,10 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
     }
     if (address == null) {
       throw new ParameterException(
-          commandSpec.commandLine(), ENABLED_OPTION + "=true requires " + ADDRESS_OPTION);
+          commandSpec.commandLine(),
+          ENCLAVE_SIGNER_ENABLED_OPTION + "=true requires " + ENCLAVE_SIGNER_ADDRESS_OPTION);
     }
-    check(ADDRESS_OPTION, this::validateAddress);
+    check(ENCLAVE_SIGNER_ADDRESS_OPTION, this::validateAddress);
     check(MAX_CONNECTIONS_OPTION, this::validateMaxConnections);
     check(REQUEST_TIMEOUT_OPTION, this::validateRequestTimeout);
   }
@@ -105,8 +106,7 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
     try {
       validation.run();
     } catch (final IllegalArgumentException e) {
-      throw new ParameterException(
-          commandSpec.commandLine(), "Invalid " + option + ": " + e.getMessage());
+      throw new ParameterException(commandSpec.commandLine(), option + ": " + e.getMessage());
     }
   }
 }

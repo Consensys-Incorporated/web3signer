@@ -18,13 +18,18 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import tech.pegasys.web3signer.TrackingLogAppender;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
+import tech.pegasys.web3signer.signing.SignerUnavailableException;
+import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveSignerStatus;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSigners;
-import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
+import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -32,6 +37,9 @@ import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
 import io.vertx.ext.healthchecks.Status;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -39,28 +47,6 @@ class EnclaveSignerHealthCheckTest {
   private final Vertx vertx = Vertx.vertx();
   private final WorkerExecutor executor =
       vertx.createSharedWorkerExecutor("enclave-signer-health-check", 1);
-
-  private record Parameters(String address) implements EnclaveSignerParameters {
-    @Override
-    public boolean isEnabled() {
-      return true;
-    }
-
-    @Override
-    public String getAddress() {
-      return address;
-    }
-
-    @Override
-    public int getMaxConnections() {
-      return 2;
-    }
-
-    @Override
-    public int getRequestTimeoutMillis() {
-      return 2000;
-    }
-  }
 
   @AfterEach
   void tearDown() throws Exception {
@@ -71,7 +57,7 @@ class EnclaveSignerHealthCheckTest {
   void upWithKeysAndBootIdWhileTheEnclaveAnswersThenDownOnceItIsStopped() throws Exception {
     final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
     try (BlsEnclaveBulkLoader loader =
-        new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+        new BlsEnclaveBulkLoader(new TestEnclaveSignerParameters(enclave.address().toString()))) {
       enclave.load(FakeEnclaveSigner.randomKeys(2));
       loader.load();
       final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
@@ -97,7 +83,8 @@ class EnclaveSignerHealthCheckTest {
   void downWhileTheEnclaveHoldsNoKeys() throws Exception {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         BlsEnclaveBulkLoader loader =
-            new BlsEnclaveBulkLoader(new Parameters(enclave.address().toString()))) {
+            new BlsEnclaveBulkLoader(
+                new TestEnclaveSignerParameters(enclave.address().toString()))) {
       final Status status = run(new EnclaveSignerHealthCheck(loader, executor));
 
       assertThat(status.isOk()).isFalse();
@@ -160,6 +147,69 @@ class EnclaveSignerHealthCheckTest {
     // the shared result is not kept: the next check asks again
     assertThat(run(check).isOk()).isTrue();
     verify(loader, times(2)).status();
+  }
+
+  @Test
+  void anAnswerAfterTheProcedureTimedOutIsIgnored() throws Exception {
+    final CountDownLatch probing = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    when(loader.status())
+        .thenAnswer(
+            invocation -> {
+              probing.countDown();
+              release.await();
+              return new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT);
+            });
+    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+    final List<Throwable> uncaught = new CopyOnWriteArrayList<>();
+    vertx.exceptionHandler(uncaught::add);
+
+    final Promise<Status> timedOut = Promise.promise();
+    vertx.runOnContext(ignored -> check.handle(timedOut));
+    assertThat(probing.await(5, TimeUnit.SECONDS)).isTrue();
+    // as the health check procedure does when its timeout fires
+    timedOut.tryFail("Timeout");
+    release.countDown();
+
+    // answered after the late one was handed back on the same event loop
+    assertThat(run(check).isOk()).isTrue();
+    assertThat(uncaught).isEmpty();
+  }
+
+  @Test
+  void theCauseIsLoggedOncePerChange() throws Exception {
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    final SignerUnavailableException down =
+        new SignerUnavailableException(new IOException("Connection refused"));
+    when(loader.status())
+        .thenThrow(down, down)
+        .thenReturn(new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT))
+        .thenThrow(down);
+    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+
+    final Logger logger = (Logger) LogManager.getLogger(EnclaveSignerHealthCheck.class);
+    final Level level = logger.getLevel();
+    final TrackingLogAppender appender = new TrackingLogAppender();
+    appender.start();
+    logger.addAppender(appender);
+    // no log4j config in these tests, so the default level would drop warnings
+    logger.setLevel(Level.WARN);
+    try {
+      for (int i = 0; i < 4; i++) {
+        run(check);
+      }
+    } finally {
+      logger.removeAppender(appender);
+      logger.setLevel(level);
+      appender.stop();
+    }
+
+    assertThat(appender.getLogMessagesReceived())
+        .extracting(event -> event.getMessage().getFormattedMessage())
+        .containsExactly(
+            "Enclave signer health check is down: " + down.getMessage(),
+            "Enclave signer health check is down: " + down.getMessage());
   }
 
   // on a Vert.x context, as the health check handler calls it

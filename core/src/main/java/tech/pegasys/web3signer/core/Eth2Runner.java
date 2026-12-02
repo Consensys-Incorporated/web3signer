@@ -100,7 +100,6 @@ public class Eth2Runner extends Runner {
   private final KeyManagerApiConfig keyManagerApiConfig;
   private final boolean signingExtEnabled;
   private final KeystoresParameters commitBoostApiParameters;
-  // closed by run() after the HTTP server stops, so in-flight signing requests can finish
   private final Optional<BlsEnclaveBulkLoader> enclaveBulkLoader;
 
   public Eth2Runner(
@@ -329,8 +328,8 @@ public class Eth2Runner extends Runner {
       enclaveBulkLoader.ifPresent(BlsEnclaveBulkLoader::close);
       throw e;
     }
-    // after Runner.run() registered the Vert.x shutdown: the HTTP server stops before the enclave
-    // client closes, so in-flight signing requests can finish
+    // after Runner.run() registered the Vert.x shutdown, so the enclave client only closes once the
+    // HTTP server no longer takes requests
     enclaveBulkLoader.ifPresent(this::registerClose);
     scheduleAndExecuteInitialDbPruning();
     slashingProtectionContext.ifPresent(this::scheduleDbHealthCheck);

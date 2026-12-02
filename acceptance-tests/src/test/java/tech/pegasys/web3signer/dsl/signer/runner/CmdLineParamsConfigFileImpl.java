@@ -159,10 +159,14 @@ public class CmdLineParamsConfigFileImpl implements CmdLineParamsBuilder {
           .ifPresent(
               address -> {
                 yamlConfigMap.put(
-                    "eth2." + PrefixUtil.stripPrefix(PicoCliEnclaveSignerParameters.ENABLED_OPTION),
+                    "eth2."
+                        + PrefixUtil.stripPrefix(
+                            PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ENABLED_OPTION),
                     true);
                 yamlConfigMap.put(
-                    "eth2." + PrefixUtil.stripPrefix(PicoCliEnclaveSignerParameters.ADDRESS_OPTION),
+                    "eth2."
+                        + PrefixUtil.stripPrefix(
+                            PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ADDRESS_OPTION),
                     address);
               });
 

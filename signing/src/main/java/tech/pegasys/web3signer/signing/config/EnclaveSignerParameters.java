@@ -42,21 +42,12 @@ public interface EnclaveSignerParameters {
    */
   int getRequestTimeoutMillis();
 
-  /**
-   * Checks the settings of an enabled enclave signer.
-   *
-   * @throws IllegalArgumentException naming the setting that is invalid
-   */
-  default void validate() {
-    validateAddress();
-    validateMaxConnections();
-    validateRequestTimeout();
-  }
-
+  /** Fails with an {@link IllegalArgumentException} when the address does not parse. */
   default void validateAddress() {
     EnclaveAddress.parseConnect(getAddress());
   }
 
+  /** Fails with an {@link IllegalArgumentException} outside 2 to {@link #MAX_CONNECTIONS_LIMIT}. */
   default void validateMaxConnections() {
     checkArgument(
         getMaxConnections() >= 2,
@@ -71,6 +62,7 @@ public interface EnclaveSignerParameters {
         getMaxConnections());
   }
 
+  /** Fails with an {@link IllegalArgumentException} when under 1 ms. */
   default void validateRequestTimeout() {
     checkArgument(
         getRequestTimeoutMillis() >= 1,

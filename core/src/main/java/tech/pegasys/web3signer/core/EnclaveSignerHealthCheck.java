@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.core;
 
+import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveSignerStatus;
 
@@ -55,7 +56,8 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
   public void handle(final Promise<Status> promise) {
     // a shared result arrives on the context of the check that started it
     final Context context = Vertx.currentContext();
-    check().onComplete(result -> context.runOnContext(ignored -> promise.handle(result)));
+    // tryComplete: the procedure timeout may have failed the promise already
+    check().onSuccess(status -> context.runOnContext(ignored -> promise.tryComplete(status)));
   }
 
   private Future<Status> check() {
@@ -108,6 +110,6 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
   }
 
   private Status down() {
-    return Status.KO(new JsonObject().put("error", "Signer unavailable"));
+    return Status.KO(new JsonObject().put("error", SignerUnavailableException.MESSAGE));
   }
 }

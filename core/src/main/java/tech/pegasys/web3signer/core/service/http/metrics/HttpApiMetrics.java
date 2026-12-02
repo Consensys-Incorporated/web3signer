@@ -18,6 +18,7 @@ import tech.pegasys.web3signer.signing.KeyType;
 
 import java.util.Locale;
 
+import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.MetricsSystem;
 import org.hyperledger.besu.plugin.services.metrics.Counter;
 import org.hyperledger.besu.plugin.services.metrics.OperationTimer;
@@ -47,11 +48,14 @@ public class HttpApiMetrics {
             Web3SignerMetricCategory.SIGNING,
             keyType.name().toLowerCase(Locale.ROOT) + "_missing_identifier_count",
             "Number of signing operations requested, for keys which are not available");
+    // only eth2 signers can be unreachable
     signerUnavailableCounter =
-        metricsSystem.createCounter(
-            Web3SignerMetricCategory.SIGNING,
-            keyType.name().toLowerCase(Locale.ROOT) + "_signer_unavailable_count",
-            "Number of signing operations that failed because the signer could not be reached");
+        keyType == KeyType.BLS
+            ? metricsSystem.createCounter(
+                Web3SignerMetricCategory.SIGNING,
+                "bls_signer_unavailable_count",
+                "Number of signing operations that failed because the signer could not be reached")
+            : NoOpMetricsSystem.NO_OP_COUNTER;
     metricsSystem.createIntegerGauge(
         Web3SignerMetricCategory.SIGNING,
         "signers_loaded_count",

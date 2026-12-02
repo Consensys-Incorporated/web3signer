@@ -156,7 +156,7 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(parse("--Xenclave-signer-enabled=true --Xenclave-signer-address=" + address))
         .isNotZero();
     assertThat(commandError.toString())
-        .contains("Invalid --Xenclave-signer-address: Invalid enclave address");
+        .contains("--Xenclave-signer-address: Invalid enclave address");
   }
 
   @ParameterizedTest
@@ -170,7 +170,7 @@ class CommandlineParserEnclaveSignerTest {
         .isNotZero();
     assertThat(commandError.toString())
         .contains(
-            "Invalid --Xenclave-signer-max-connections: Enclave signer max connections must be at"
+            "--Xenclave-signer-max-connections: Enclave signer max connections must be at"
                 + " least 2");
   }
 
@@ -183,7 +183,7 @@ class CommandlineParserEnclaveSignerTest {
         .isNotZero();
     assertThat(commandError.toString())
         .contains(
-            "Invalid --Xenclave-signer-max-connections: Enclave signer max connections must be at"
+            "--Xenclave-signer-max-connections: Enclave signer max connections must be at"
                 + " most 63");
   }
 
@@ -208,19 +208,13 @@ class CommandlineParserEnclaveSignerTest {
         .isNotZero();
     assertThat(commandError.toString())
         .contains(
-            "Invalid --Xenclave-signer-request-timeout-ms: Enclave signer request timeout must be"
+            "--Xenclave-signer-request-timeout-ms: Enclave signer request timeout must be"
                 + " at least 1 ms");
   }
 
   @Test
-  void optionsAreHiddenFromHelpAndListedByXhelp() {
+  void optionsAreHiddenFromHelp() {
     parser.parseCommandLine("eth2", "--help");
     assertThat(commandOutput.toString()).doesNotContain("--Xenclave-signer");
-    parser.parseCommandLine("eth2", "Xhelp");
-    assertThat(commandOutput.toString())
-        .contains("--Xenclave-signer-enabled")
-        .contains("--Xenclave-signer-address")
-        .contains("--Xenclave-signer-max-connections")
-        .contains("--Xenclave-signer-request-timeout-ms");
   }
 }

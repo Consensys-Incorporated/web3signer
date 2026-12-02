@@ -110,7 +110,7 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
       try {
         commitBoostSignerProvider.addProxySigner(proxyArtifactSigner, consensusPubKey);
       } catch (final RuntimeException e) {
-        // not added, so the next reload must not find its keystore either
+        // only once the provider is closed, at shutdown: a reload must not find the key either
         keystoreFile.toFile().delete();
         throw e;
       }
