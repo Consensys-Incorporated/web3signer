@@ -98,33 +98,42 @@ public final class KeySealer {
       }
     }
 
-    /** Reads the key pairs. Fails on zero keys and on a public key seen twice. */
+    /**
+     * Reads the key pairs. Fails on zero keys and on a public key seen twice. The caller destroys
+     * the keys when done with them; on a failure the keys read so far are destroyed here.
+     */
     List<BLSKeyPair> readKeyPairs() {
       final List<BLSKeyPair> keys = new ArrayList<>();
-      if (keystoresPath != null) {
-        keys.addAll(decryptKeystores());
-      } else if (keystoresPasswordFile != null || keystoresPasswordsPath != null) {
-        throw new EnclaveHostException(
-            "Keystore passwords were given without a keystores directory");
-      }
-      if (rawKeysFile != null) {
-        keys.addAll(readRawKeys());
-      }
-      if (keys.isEmpty()) {
-        throw new EnclaveHostException("No keys to seal");
-      }
-      checkKeyLimit(keys.size());
-      final Set<Bytes> publicKeys = new HashSet<>();
-      for (final BLSKeyPair key : keys) {
-        if (!publicKeys.add(key.getPublicKey().toBytesCompressed())) {
+      try {
+        if (keystoresPath != null) {
+          decryptKeystores(keys);
+        } else if (keystoresPasswordFile != null || keystoresPasswordsPath != null) {
           throw new EnclaveHostException(
-              "Duplicate public key " + key.getPublicKey().toBytesCompressed().toHexString());
+              "Keystore passwords were given without a keystores directory");
         }
+        if (rawKeysFile != null) {
+          readRawKeys(keys);
+        }
+        if (keys.isEmpty()) {
+          throw new EnclaveHostException("No keys to seal");
+        }
+        checkKeyLimit(keys.size());
+        final Set<Bytes> publicKeys = new HashSet<>();
+        for (final BLSKeyPair key : keys) {
+          if (!publicKeys.add(key.getPublicKey().toBytesCompressed())) {
+            throw new EnclaveHostException(
+                "Duplicate public key " + key.getPublicKey().toBytesCompressed().toHexString());
+          }
+        }
+        return keys;
+      } catch (final RuntimeException | Error e) {
+        destroy(keys);
+        throw e;
       }
-      return keys;
     }
 
-    private List<BLSKeyPair> decryptKeystores() {
+    /** Adds the key of each keystore to {@code keys}, which so holds them if a later one fails. */
+    private void decryptKeystores(final List<BLSKeyPair> keys) {
       final Function<Path, String> passwordFor = passwordLookup();
       final List<Path> files;
       try (Stream<Path> listing = Files.list(keystoresPath)) {
@@ -138,10 +147,9 @@ public final class KeySealer {
         throw new EnclaveHostException("Cannot read keystores directory " + keystoresPath, e);
       }
       // one at a time: each scrypt decrypt can take hundreds of MB of heap
-      return files.stream()
-          .map(file -> decryptKeystore(file, passwordFor))
-          .flatMap(Optional::stream)
-          .toList();
+      for (final Path file : files) {
+        decryptKeystore(file, passwordFor).ifPresent(keys::add);
+      }
     }
 
     /** The key in {@code file}, or empty when it is JSON but not a keystore. */
@@ -163,7 +171,10 @@ public final class KeySealer {
         // Teku's message for an out of range secret carries the secret, so drop the cause
         throw new EnclaveHostException("Keystore " + file + " does not hold a valid BLS secret");
       }
-      if (key.getSecretKey().toBytes().isZero()) {
+      final byte[] secret = secretBytes(key);
+      final boolean zero = isZero(secret);
+      Arrays.fill(secret, (byte) 0);
+      if (zero) {
         throw new EnclaveHostException("Keystore " + file + " holds the zero secret");
       }
       return Optional.of(key);
@@ -245,7 +256,8 @@ public final class KeySealer {
       }
     }
 
-    private List<BLSKeyPair> readRawKeys() {
+    /** Adds the key of each line to {@code keys}, which so holds them if a later line fails. */
+    private void readRawKeys(final List<BLSKeyPair> keys) {
       final List<String> lines;
       try {
         lines = Files.readAllLines(rawKeysFile);
@@ -254,7 +266,6 @@ public final class KeySealer {
       }
       // counted before any line is parsed, which derives a public key each
       checkKeyLimit((int) lines.stream().filter(line -> !line.isBlank()).count());
-      final List<BLSKeyPair> keys = new ArrayList<>();
       for (int i = 0; i < lines.size(); i++) {
         final String line = lines.get(i).trim();
         if (line.isEmpty()) {
@@ -271,7 +282,6 @@ public final class KeySealer {
                   + " curve order");
         }
       }
-      return keys;
     }
 
     /** Exactly 32 bytes: {@code Bytes32.fromHexString} would pad a short value with zeros. */
@@ -280,12 +290,39 @@ public final class KeySealer {
       if (hex.length() != 2 * Bytes32.SIZE) {
         throw new IllegalArgumentException("wrong length");
       }
-      final Bytes32 secret = Bytes32.wrap(HexFormat.of().parseHex(hex));
-      if (secret.isZero()) {
-        throw new IllegalArgumentException("zero");
+      final byte[] secret = HexFormat.of().parseHex(hex);
+      try {
+        if (isZero(secret)) {
+          throw new IllegalArgumentException("zero");
+        }
+        return new BLSKeyPair(BLSSecretKey.fromBytes(Bytes32.wrap(secret)));
+      } finally {
+        // the key holds its own copy
+        Arrays.fill(secret, (byte) 0);
       }
-      return new BLSKeyPair(BLSSecretKey.fromBytes(secret));
     }
+  }
+
+  /**
+   * The secret of {@code key} in an array of its own, for the caller to zero: {@code toBytes()}
+   * makes a new array on each call, and {@code toArray()} would copy it once more and leave the
+   * first behind.
+   */
+  private static byte[] secretBytes(final BLSKeyPair key) {
+    return key.getSecretKey().toBytes().toArrayUnsafe();
+  }
+
+  private static boolean isZero(final byte[] bytes) {
+    int bits = 0;
+    for (final byte b : bytes) {
+      bits |= b;
+    }
+    return bits == 0;
+  }
+
+  /** Zeroes the secret of each key. The public keys stay usable. */
+  static void destroy(final List<BLSKeyPair> keys) {
+    keys.forEach(key -> key.getSecretKey().destroy());
   }
 
   /**
@@ -314,7 +351,13 @@ public final class KeySealer {
           "Cannot write bundle " + output + ": permission denied for directory " + directory);
     }
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
-      bundle = seal(dataKey, sources.readKeyPairs());
+      final List<BLSKeyPair> keys = sources.readKeyPairs();
+      try {
+        bundle = seal(dataKey, keys);
+      } finally {
+        // sealed or not, the secrets are not needed any more
+        destroy(keys);
+      }
     }
     try {
       KeyBundleFile.write(bundle, output);
@@ -326,7 +369,7 @@ public final class KeySealer {
 
   /**
    * Seals {@code keys} under a new data key, whose plaintext is zeroed before returning. For tests,
-   * which build bundles in memory.
+   * which build bundles in memory; the keys are the caller's and are not destroyed.
    */
   KeyBundle seal(final List<BLSKeyPair> keys) {
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
@@ -343,7 +386,7 @@ public final class KeySealer {
 
   private SealedKey seal(final AesGcm gcm, final BLSKeyPair key) {
     final byte[] publicKey = key.getPublicKey().toBytesCompressed().toArray();
-    final byte[] secret = key.getSecretKey().toBytes().toArray();
+    final byte[] secret = secretBytes(key);
     try {
       final AesGcm.Sealed sealed = gcm.seal(publicKey, secret);
       return new SealedKey(publicKey, sealed.nonce(), sealed.ciphertext());

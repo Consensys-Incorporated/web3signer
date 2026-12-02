@@ -284,6 +284,29 @@ class KeySealerTest {
   }
 
   @Test
+  void destroyZeroesEverySecretAndKeepsThePublicKeys() {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
+    final List<Bytes> publicKeys =
+        keys.stream().map(key -> (Bytes) key.getPublicKey().toBytesCompressed()).toList();
+    KeySealer.destroy(keys);
+    assertThat(keys).allMatch(key -> key.getSecretKey().toBytes().isZero());
+    assertThat(keys)
+        .extracting(key -> (Bytes) key.getPublicKey().toBytesCompressed())
+        .containsExactlyElementsOf(publicKeys);
+  }
+
+  @Test
+  void sealingInMemoryLeavesTheCallersKeysIntact() {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
+    final List<Bytes> secrets =
+        keys.stream().map(key -> (Bytes) key.getSecretKey().toBytes()).toList();
+    new KeySealer(new DevKeyReleaseBroker(masterKey)).seal(keys);
+    assertThat(keys)
+        .extracting(key -> (Bytes) key.getSecretKey().toBytes())
+        .containsExactlyElementsOf(secrets);
+  }
+
+  @Test
   void wipesTheDataKeyAfterSealing() throws IOException {
     final Path raw = writeRawKeys(FakeEnclaveSigner.randomKeys(2));
     try (RecordingBroker broker = new RecordingBroker(new DevKeyReleaseBroker(masterKey))) {
