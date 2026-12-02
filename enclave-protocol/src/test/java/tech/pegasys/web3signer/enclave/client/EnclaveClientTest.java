@@ -29,7 +29,9 @@ import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionExcept
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
@@ -270,6 +272,29 @@ class EnclaveClientTest {
     // the permit was given back: a second request is not left waiting for a free connection
     assertThatThrownBy(client::status)
         .hasMessage("Could not connect to the enclave signer within 300 ms");
+  }
+
+  @Test
+  void aProvisioningConnectThatCannotRecoverIsPermanent() {
+    final EnclaveClient unknownHost =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              throw new UnknownHostException("no-such-host");
+            },
+            EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(() -> unknownHost.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
+
+    final EnclaveClient refused =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              throw new ConnectException("Connection refused");
+            },
+            EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(() -> refused.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
   }
 
   @Test

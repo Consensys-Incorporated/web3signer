@@ -25,6 +25,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.io.IOException;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -34,6 +35,7 @@ import java.util.List;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.bouncycastle.cms.CMSEnvelopedData;
 import org.junit.jupiter.api.AfterEach;
@@ -312,6 +314,32 @@ class KeyProvisionerTest {
         .provision(seal(FakeEnclaveSigner.randomKeys(1)));
     assertThat(new CMSEnvelopedData(Files.readAllBytes(blob)).getRecipientInfos().size())
         .isEqualTo(1);
+  }
+
+  @Test
+  void failsAtOnceWhenWaitingCannotHelp() {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final AtomicInteger connects = new AtomicInteger();
+    try (EnclaveClient unknownHost =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> {
+              connects.incrementAndGet();
+              throw new UnknownHostException("no-such-host");
+            },
+            EnclaveClient.Options.DEFAULT)) {
+      final KeyProvisioner.Options waitLong =
+          new KeyProvisioner.Options(
+              Duration.ofMinutes(1), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(
+                      () -> new KeyProvisioner(dev, unknownHost, waitLong).provision(bundle))
+                  .isInstanceOf(EnclaveHostException.class)
+                  .hasMessage("Enclave connection failed: Enclave signer unavailable")
+                  .hasRootCauseInstanceOf(UnknownHostException.class));
+    }
+    assertThat(connects).hasValue(1);
   }
 
   @Test

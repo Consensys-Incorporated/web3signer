@@ -18,6 +18,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress.TcpAddress;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress.VsockAddress;
 
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -133,5 +138,33 @@ class EnclaveAddressTest {
   void rejectsNull() {
     assertThatThrownBy(() -> EnclaveAddress.parseConnect(null))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void aRefusedOrUnansweredTcpConnectMaySucceedLater() {
+    assertThat(EnclaveAddress.mayConnectLater(new ConnectException("Connection refused"))).isTrue();
+    assertThat(EnclaveAddress.mayConnectLater(new SocketTimeoutException("Connect timed out")))
+        .isTrue();
+  }
+
+  @Test
+  void otherTcpConnectFailuresStayTheSame() {
+    assertThat(EnclaveAddress.mayConnectLater(new UnknownHostException("no-such-host"))).isFalse();
+    assertThat(EnclaveAddress.mayConnectLater(new IOException("something else"))).isFalse();
+  }
+
+  @ParameterizedTest
+  // ECONNRESET, ETIMEDOUT, ECONNREFUSED
+  @ValueSource(ints = {104, 110, 111})
+  void aRefusedUnansweredOrResetVsockConnectMaySucceedLater(final int errno) {
+    assertThat(EnclaveAddress.mayConnectLater(new Vsock.ErrnoException("connect", errno))).isTrue();
+  }
+
+  @ParameterizedTest
+  // EPERM, EACCES, ENODEV, EAFNOSUPPORT, ENETUNREACH, and one that is not known
+  @ValueSource(ints = {1, 13, 19, 97, 101, 9999})
+  void otherVsockConnectFailuresStayTheSame(final int errno) {
+    assertThat(EnclaveAddress.mayConnectLater(new Vsock.ErrnoException("connect", errno)))
+        .isFalse();
   }
 }

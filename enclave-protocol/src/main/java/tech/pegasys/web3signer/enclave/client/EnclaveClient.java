@@ -219,7 +219,9 @@ public final class EnclaveClient implements Closeable {
     try {
       return new ProvisioningSession(this, connect(millis));
     } catch (final IOException e) {
-      throw new EnclaveUnavailableException("Enclave signer unavailable", e);
+      // only the connect can fail here, so its failure says whether trying again can help
+      throw new EnclaveUnavailableException(
+          "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
     }
   }
 

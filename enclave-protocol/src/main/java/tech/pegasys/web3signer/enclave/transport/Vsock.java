@@ -59,6 +59,8 @@ final class Vsock {
   private static final int EAGAIN = 11;
   private static final int ECONNRESET = 104;
   private static final int ENOTCONN = 107;
+  static final int ETIMEDOUT = 110;
+  static final int ECONNREFUSED = 111;
 
   /**
    * How often a blocked accept wakes to see whether the listener was closed. shutdown(2) on a
@@ -72,6 +74,16 @@ final class Vsock {
       CAPTURE_LAYOUT.varHandle(MemoryLayout.PathElement.groupElement("errno"));
 
   private Vsock() {}
+
+  /**
+   * Whether a connect that failed with {@code errno} may succeed later: {@code ECONNREFUSED} when
+   * nothing listens on the port yet, {@code ETIMEDOUT} when no enclave runs at that CID yet, and
+   * {@code ECONNRESET}. Not {@code ENODEV}, {@code ENETUNREACH}, {@code EAFNOSUPPORT}, {@code
+   * EACCES} or {@code EPERM}: the driver, the transport or the permission is missing.
+   */
+  static boolean mayConnectLater(final int errno) {
+    return errno == ECONNREFUSED || errno == ETIMEDOUT || errno == ECONNRESET;
+  }
 
   /** An {@link IOException} that carries the {@code errno} of the failed call, and names it. */
   static final class ErrnoException extends IOException {
@@ -101,8 +113,8 @@ final class Vsock {
             case ENETUNREACH -> "ENETUNREACH (network unreachable: no vsock transport to that CID)";
             case ECONNRESET -> "ECONNRESET (connection reset by peer)";
             case ENOTCONN -> "ENOTCONN (not connected)";
-            case 110 -> "ETIMEDOUT (connection timed out: is the enclave running?)";
-            case 111 -> "ECONNREFUSED (connection refused: nothing listens on that port)";
+            case ETIMEDOUT -> "ETIMEDOUT (connection timed out: is the enclave running?)";
+            case ECONNREFUSED -> "ECONNREFUSED (connection refused: nothing listens on that port)";
             case 113 -> "EHOSTUNREACH (no route to host)";
             default -> null;
           };

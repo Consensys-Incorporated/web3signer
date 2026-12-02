@@ -188,7 +188,9 @@ public final class KeyProvisioner {
           return open(deadline, watchdogs);
         } catch (final EnclaveUnavailableException e) {
           final long remaining = deadline - System.nanoTime();
-          if (remaining <= 0) {
+          // waiting cannot fix a permanent failure, such as a missing vsock driver or a host name
+          // that does not resolve: report it now and not after the whole wait
+          if (e.isPermanent() || remaining <= 0) {
             throw e;
           }
           try {
