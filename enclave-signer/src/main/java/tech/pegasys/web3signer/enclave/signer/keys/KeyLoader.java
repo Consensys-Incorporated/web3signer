@@ -16,9 +16,9 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.DEK_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEXT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SECRET_KEY_SIZE;
 
+import tech.pegasys.web3signer.enclave.protocol.BorrowedAesKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
-import tech.pegasys.web3signer.enclave.signer.BorrowedAesKey;
 import tech.pegasys.web3signer.enclave.signer.Log;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.OpenedKey;
 

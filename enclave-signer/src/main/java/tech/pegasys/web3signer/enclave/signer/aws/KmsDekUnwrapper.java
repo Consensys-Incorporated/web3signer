@@ -12,8 +12,8 @@
  */
 package tech.pegasys.web3signer.enclave.signer.aws;
 
+import tech.pegasys.web3signer.enclave.protocol.BorrowedAesKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.signer.BorrowedAesKey;
 import tech.pegasys.web3signer.enclave.signer.DekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.Log;
 
