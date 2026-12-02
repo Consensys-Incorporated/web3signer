@@ -275,7 +275,7 @@ class EnclaveClientTest {
   }
 
   @Test
-  void aProvisioningConnectThatCannotRecoverIsPermanent() {
+  void aConnectThatCannotRecoverIsPermanentForRequestsAndProvisioning() {
     final EnclaveClient unknownHost =
         client(
             (connectTimeout, ioTimeout) -> {
@@ -283,6 +283,15 @@ class EnclaveClientTest {
             },
             EnclaveClient.Options.DEFAULT);
     assertThatThrownBy(() -> unknownHost.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
+    assertThatThrownBy(unknownHost::status)
+        .hasMessage("Enclave signer unavailable")
+        .hasCauseInstanceOf(UnknownHostException.class)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
+    // the permit was given back
+    assertThatThrownBy(() -> unknownHost.sign(PUBLIC_KEY, root(1)))
         .isInstanceOfSatisfying(
             EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
 
@@ -293,6 +302,19 @@ class EnclaveClientTest {
             },
             EnclaveClient.Options.DEFAULT);
     assertThatThrownBy(() -> refused.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+    assertThatThrownBy(refused::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+  }
+
+  @Test
+  void aRequestThatFailsAfterConnectingIsNotPermanent() throws IOException {
+    // answers nothing and closes: the connect worked, so the enclave may answer later
+    final ScriptedTcpServer server = server((scripted, connection, index) -> {});
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(client::status)
         .isInstanceOfSatisfying(
             EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
   }

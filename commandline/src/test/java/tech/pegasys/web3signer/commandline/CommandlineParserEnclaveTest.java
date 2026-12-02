@@ -537,6 +537,33 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void statusDoesNotWaitOnAHostNameThatDoesNotResolve() {
+    final long start = System.nanoTime();
+    // .invalid never resolves (RFC 6761)
+    final int result =
+        parser.parseCommandLine(
+            "enclave", "status", "--address=tcp:no-such-host.invalid:5000", "--wait-seconds=120");
+    assertThat(result).isEqualTo(1);
+    // well short of the wait, which cannot fix the name
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(60));
+    assertThat(commandError.toString())
+        .startsWith("Error: Enclave signer unavailable: ")
+        .contains("no-such-host.invalid");
+  }
+
+  @Test
+  void statusKeepsWaitingWhileNothingListens() {
+    final long start = System.nanoTime();
+    final int result =
+        parser.parseCommandLine(
+            "enclave", "status", "--address=tcp:127.0.0.1:1", "--wait-seconds=2");
+    assertThat(result).isEqualTo(1);
+    // a refused connect may succeed later, so the whole wait is used
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(1900));
+    assertThat(commandError.toString()).containsIgnoringCase("refused");
+  }
+
+  @Test
   void sealChecksTheOutputDirectoryBeforeReadingTheKeys() throws IOException {
     final Path output = dir.resolve("no-such-directory").resolve("out.json");
     final int result =

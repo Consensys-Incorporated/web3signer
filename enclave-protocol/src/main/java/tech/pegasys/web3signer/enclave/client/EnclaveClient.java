@@ -216,13 +216,7 @@ public final class EnclaveClient implements Closeable {
   public ProvisioningSession openProvisioningSession(final Duration responseTimeout) {
     final int millis = timeoutMillis(responseTimeout, "provisioning timeout");
     requireOpen();
-    try {
-      return new ProvisioningSession(this, connect(millis));
-    } catch (final IOException e) {
-      // only the connect can fail here, so its failure says whether trying again can help
-      throw new EnclaveUnavailableException(
-          "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
-    }
+    return new ProvisioningSession(this, connect(millis));
   }
 
   // ------------------------------------------------------------------ requests
@@ -268,8 +262,10 @@ public final class EnclaveClient implements Closeable {
           // most likely stale: try a new connection
         }
       }
+      // outside the try: a failed connect is reported by connect(), with whether it is permanent
+      final Connection fresh = connect(options.requestTimeoutMillis());
       try {
-        return sendAndDecode(connect(options.requestTimeoutMillis()), opcode, body, decoder);
+        return sendAndDecode(fresh, opcode, body, decoder);
       } catch (final IOException e) {
         throw unavailable(e);
       }
@@ -315,8 +311,13 @@ public final class EnclaveClient implements Closeable {
     }
   }
 
-  /** Opens a connection, pooled or provisioning, with the connect timeout for the connect. */
-  private Connection connect(final int ioTimeoutMillis) throws IOException {
+  /**
+   * Opens a connection, pooled or provisioning, with the connect timeout for the connect.
+   *
+   * @throws EnclaveUnavailableException when the connect fails; {@link
+   *     EnclaveUnavailableException#isPermanent() permanent} unless trying again later can help
+   */
+  private Connection connect(final int ioTimeoutMillis) {
     final Connection connection;
     try {
       connection = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
@@ -329,6 +330,12 @@ public final class EnclaveClient implements Closeable {
                   + options.connectTimeoutMillis()
                   + " ms",
               e);
+    } catch (final IOException e) {
+      // the failure of a connect says whether trying again can help
+      throw closed
+          ? closedFailure()
+          : new EnclaveUnavailableException(
+              "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
     }
     return registerConnection(connection);
   }

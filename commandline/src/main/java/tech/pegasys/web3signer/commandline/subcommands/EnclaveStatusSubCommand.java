@@ -126,14 +126,17 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
           failure = e;
         }
       }
+      // waiting cannot fix a permanent failure, such as a host name that does not resolve or a
+      // missing vsock driver: report it now and not after the whole wait
+      final boolean permanent = failure != null && failure.isPermanent();
       final long remaining = deadline - System.nanoTime();
-      if (remaining > 0) {
+      if (!permanent && remaining > 0) {
         TimeUnit.NANOSECONDS.sleep(
             Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
       }
       // No request once the wait is over: the watchdog closes the client then, and the last answer
       // says more than a request it cut short.
-      if (deadline - System.nanoTime() <= 0) {
+      if (permanent || deadline - System.nanoTime() <= 0) {
         err().println("Error: " + problem);
         if (failure != null) {
           printStackTraceAtDebug(failure);
