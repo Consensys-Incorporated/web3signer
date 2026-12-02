@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.RequestSignatureBody;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
+import tech.pegasys.web3signer.signing.SignerUnavailableException;
 
 import java.util.Optional;
 
@@ -78,6 +79,8 @@ public class CommitBoostRequestSignatureHandler implements Handler<RoutingContex
       // Encode and send response
       final String jsonEncoded = JSON_MAPPER.writeValueAsString(optionalSig.get());
       context.response().putHeader(CONTENT_TYPE, JSON_UTF_8).end(jsonEncoded);
+    } catch (final SignerUnavailableException e) {
+      context.fail(e);
     } catch (final Exception e) {
       context.fail(HTTP_INTERNAL_ERROR, new ErrorResponseException("Internal Error", e));
     }

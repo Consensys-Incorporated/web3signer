@@ -49,7 +49,9 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
       names = "--Xenclave-signer-connections",
       description =
           "Largest number of connections to the enclave signer, opened on demand. One is kept"
-              + " for the health check, so at least 2 and at most 63 (default: ${DEFAULT-VALUE}).",
+              + " for the health check, so at least 2 and at most "
+              + (Protocol.MAX_CONNECTIONS - 1)
+              + " (default: ${DEFAULT-VALUE}).",
       paramLabel = "<INTEGER>",
       arity = "1",
       hidden = true)

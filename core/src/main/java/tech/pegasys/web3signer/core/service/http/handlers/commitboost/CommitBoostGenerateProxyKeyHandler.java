@@ -28,6 +28,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.Proxy
 import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.SignedProxyDelegation;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
+import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
 
 import java.util.Optional;
@@ -107,6 +108,8 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
       // Encode and send response
       final String jsonEncoded = JSON_MAPPER.writeValueAsString(signedProxyDelegation);
       context.response().putHeader(CONTENT_TYPE, JSON_UTF_8).end(jsonEncoded);
+    } catch (final SignerUnavailableException e) {
+      context.fail(e);
     } catch (final Exception e) {
       context.fail(HTTP_INTERNAL_ERROR, new ErrorResponseException("Internal Error", e));
     }
