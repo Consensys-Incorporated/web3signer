@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 26.12.0
 ### Security
 
 ### Upcoming Breaking Changes
@@ -10,8 +10,11 @@
 ### Bugs Fixed
 
 ### Features Added
+- Added Hoodi configuration for the Gloas (Glamsterdam) fork at epoch 143616 (15 Dec 2026 19:12:24 UTC). Required update for nodes running on the Hoodi network. [#1324][PR_1324]
 
 ### CI/Build Enhancements
+
+[PR_1324]: https://github.com/Consensys-Incorporated/web3signer/pull/1324
 
 ---
 ## 26.11.0
