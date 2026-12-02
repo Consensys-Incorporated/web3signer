@@ -110,6 +110,11 @@ allprojects {
   repositories {
     // mavenLocal() //for local testing only, uncomment while testing locally build signers.
     mavenCentral()
+    // Teku 26.11.1 is not on Maven Central yet. Remove once it is.
+    maven {
+      url = "https://artifacts.consensys.net/public/teku/maven/"
+      content { includeGroup 'tech.pegasys.teku.internal' }
+    }
     maven { url = "https://hyperledger.jfrog.io/artifactory/besu-maven" }
   }
 

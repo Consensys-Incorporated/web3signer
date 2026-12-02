@@ -10,6 +10,7 @@
 ### Bugs Fixed
 
 ### Features Added
+- Teku libraries updated to 26.11.1, which schedules the Gloas (Glamsterdam) fork for the Hoodi network at epoch 143616 (15 Dec 2026 19:12:24 UTC). Required update for the Hoodi Glamsterdam fork.
 
 ### CI/Build Enhancements
 
