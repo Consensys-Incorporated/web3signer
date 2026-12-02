@@ -118,7 +118,7 @@ class KeySealerTest {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
       final KeyBundle bundle = new KeySealer(broker).seal(keys);
-      assertThat(bundle.dek().provider()).isEqualTo(KeyBundle.Dek.PROVIDER_DEV);
+      assertThat(bundle.dek().provider()).isEqualTo(KeyBundle.Provider.DEV);
       assertThat(bundle.keys())
           .extracting(key -> Bytes.wrap(key.pubKey()))
           .containsExactly(
@@ -257,7 +257,7 @@ class KeySealerTest {
     try (RecordingBroker broker = new RecordingBroker(new DevKeyReleaseBroker(masterKey))) {
       new KeySealer(broker)
           .sealToFile(new KeySealer.Sources(null, null, null, raw), dir.resolve("out.json"));
-      assertThat(broker.dataKey.plaintext()).containsOnly(0);
+      assertThat(broker.dataKey).containsOnly(0);
     }
   }
 
@@ -271,7 +271,7 @@ class KeySealerTest {
                       .sealToFile(
                           new KeySealer.Sources(null, null, null, raw), dir.resolve("out.json")))
           .isInstanceOf(EnclaveHostException.class);
-      assertThat(broker.dataKey.plaintext()).containsOnly(0);
+      assertThat(broker.dataKey).containsOnly(0);
     }
   }
 
@@ -415,14 +415,15 @@ class KeySealerTest {
   /** Keeps the data key it hands out, to check that the sealer wipes it. */
   private static final class RecordingBroker implements KeyReleaseBroker {
     private final KeyReleaseBroker delegate;
-    private DataKey dataKey;
+    // the data key array itself: DataKey refuses plaintext() once closed
+    private byte[] dataKey;
 
     RecordingBroker(final KeyReleaseBroker delegate) {
       this.delegate = delegate;
     }
 
     @Override
-    public String provider() {
+    public KeyBundle.Provider provider() {
       return delegate.provider();
     }
 
@@ -438,8 +439,9 @@ class KeySealerTest {
 
     @Override
     public DataKey newDataKey() {
-      dataKey = delegate.newDataKey();
-      return dataKey;
+      final DataKey key = delegate.newDataKey();
+      dataKey = key.plaintext();
+      return key;
     }
 
     @Override

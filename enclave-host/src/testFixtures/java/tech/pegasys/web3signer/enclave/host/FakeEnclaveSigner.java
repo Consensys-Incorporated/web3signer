@@ -257,9 +257,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
     /** The secret, or null when the entry does not open or does not match its public key. */
     private BLSSecretKey open(final SealedKey entry) {
-      try {
+      try (AesGcm gcm = new AesGcm(dek)) {
         final byte[] secret =
-            AesGcm.open(dek, entry.pubKey(), new AesGcm.Sealed(entry.nonce(), entry.ciphertext()));
+            gcm.open(entry.pubKey(), new AesGcm.Sealed(entry.nonce(), entry.ciphertext()));
         final BLSSecretKey key = BLSSecretKey.fromBytes(Bytes32.wrap(secret));
         final boolean matches =
             !key.toBytes().isZero()

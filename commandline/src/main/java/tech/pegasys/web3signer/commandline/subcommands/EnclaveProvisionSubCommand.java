@@ -95,7 +95,7 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
     final KeyBundle keyBundle = KeyBundleFile.read(bundle);
-    final boolean awsKms = keyBundle.dek().provider().equals(KeyBundle.Dek.PROVIDER_AWS_KMS);
+    final boolean awsKms = keyBundle.dek().provider() == KeyBundle.Provider.AWS_KMS;
     final KeyProvisioner.Options options =
         new KeyProvisioner.Options(
             wait,
