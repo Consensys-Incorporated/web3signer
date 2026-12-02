@@ -14,7 +14,6 @@ package tech.pegasys.web3signer.core.service.http.handlers.keymanager.delete;
 
 import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
-import tech.pegasys.web3signer.signing.BlsArtifactSigner;
 import tech.pegasys.web3signer.signing.ValidatorManager;
 import tech.pegasys.web3signer.signing.util.IdentifierUtils;
 import tech.pegasys.web3signer.slashingprotection.SlashingProtection;
@@ -123,8 +122,8 @@ public class DeleteKeystoresProcessor {
         }
       }
 
-      // Check that key is read only, if so return an error status
-      if (signer.get() instanceof BlsArtifactSigner blsSigner && blsSigner.isReadOnlyKey()) {
+      // Only a signer that allows it may be deleted; every other key is read only
+      if (!signer.get().isDeletable()) {
         return new DeleteKeystoreResult(
             DeleteKeystoreStatus.ERROR, "Unable to delete readonly key: " + pubkey);
       }

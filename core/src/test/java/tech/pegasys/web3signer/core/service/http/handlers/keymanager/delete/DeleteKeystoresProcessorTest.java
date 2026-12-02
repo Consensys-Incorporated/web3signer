@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -63,6 +64,8 @@ class DeleteKeystoresProcessorTest {
     lenient()
         .when(slashingProtection.createIncrementalExporter(any()))
         .thenReturn(incrementalExporter);
+    // like a key loaded from a keystore file
+    lenient().when(signer.isDeletable()).thenReturn(true);
   }
 
   @Test
@@ -106,6 +109,22 @@ class DeleteKeystoresProcessorTest {
     assertThat(response.getData().get(0).getStatus()).isEqualTo(DeleteKeystoreStatus.NOT_ACTIVE);
     verify(slashingProtection, never())
         .updateValidatorEnabledStatus(eq(Bytes.fromHexString(PUBLIC_KEY1)), anyBoolean());
+  }
+
+  @Test
+  void readOnlyKeyIsNotDeleted() {
+    final ArtifactSigner readOnlySigner = mock(ArtifactSigner.class);
+    when(readOnlySigner.isDeletable()).thenReturn(false);
+    when(artifactSignerProvider.getSigner(any())).thenReturn(Optional.of(readOnlySigner));
+
+    final DeleteKeystoresRequestBody requestBody =
+        new DeleteKeystoresRequestBody(List.of(PUBLIC_KEY1));
+    final DeleteKeystoresResponse response = processor.process(requestBody);
+    assertThat(response.getData().size()).isEqualTo(1);
+    assertThat(response.getData().get(0).getMessage())
+        .isEqualTo("Unable to delete readonly key: " + PUBLIC_KEY1);
+    assertThat(response.getData().get(0).getStatus()).isEqualTo(DeleteKeystoreStatus.ERROR);
+    verify(validatorManager, never()).deleteValidator(any());
   }
 
   @Test

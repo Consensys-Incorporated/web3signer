@@ -21,4 +21,12 @@ public interface ArtifactSigner {
   ArtifactSignature<?> sign(final Bytes message);
 
   KeyType getKeyType();
+
+  /**
+   * Whether the key manager API may delete this signer's key. False unless the signer allows it, so
+   * that a signer type nobody thought about is never deleted by accident.
+   */
+  default boolean isDeletable() {
+    return false;
+  }
 }

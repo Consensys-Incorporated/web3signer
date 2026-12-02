@@ -17,8 +17,10 @@ import static tech.pegasys.web3signer.core.service.http.handlers.ContentTypes.JS
 
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.BlsArtifactSigner;
+import tech.pegasys.web3signer.signing.KeyType;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -45,12 +47,14 @@ public class ListKeystoresHandler implements Handler<RoutingContext> {
         artifactSignerProvider.availableIdentifiers().stream()
             .sorted() // arbitrary sorting to make API calls repeatable
             .map(artifactSignerProvider::getSigner)
-            .filter(signer -> signer.isPresent() && signer.get() instanceof BlsArtifactSigner)
-            .map(signer -> (BlsArtifactSigner) signer.get())
+            .flatMap(Optional::stream)
+            .filter(signer -> signer.getKeyType() == KeyType.BLS)
             .map(
                 signer ->
                     new KeystoreInfo(
-                        signer.getIdentifier(), signer.getDerivationPath(), signer.isReadOnlyKey()))
+                        signer.getIdentifier(),
+                        signer instanceof BlsArtifactSigner bls ? bls.getDerivationPath() : null,
+                        !signer.isDeletable()))
             .collect(Collectors.toList());
     final ListKeystoresResponse response = new ListKeystoresResponse(data);
     try {
