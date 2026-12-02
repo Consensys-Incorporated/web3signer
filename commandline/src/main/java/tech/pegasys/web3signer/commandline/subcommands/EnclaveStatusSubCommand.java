@@ -34,8 +34,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--address",
       description = "Enclave signer address: vsock:<cid>:<port> or tcp:<host>:<port>.",
-      paramLabel = "<ADDRESS>",
-      required = true)
+      paramLabel = "<ADDRESS>")
   private String address;
 
   @Option(
@@ -62,6 +61,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
 
   @Override
   int execute() throws InterruptedException {
+    required(address, "--address=<ADDRESS>");
     final long deadline = System.nanoTime() + seconds(waitSeconds, "--wait-seconds", 0).toNanos();
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
@@ -75,6 +75,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
         EnclaveClient.create(
             address(address), new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
       String problem;
+      EnclaveUnavailableException failure;
       while (true) {
         try {
           final Status status = client.status();
@@ -84,12 +85,18 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
           }
           problem =
               "the enclave holds " + status.keyCount() + " keys, expected at least " + minKeys;
+          failure = null;
         } catch (final EnclaveUnavailableException e) {
-          problem = e.getMessage();
+          // with its causes: they say why, such as a refused connect or a missing vsock driver
+          problem = describe(e);
+          failure = e;
         }
         final long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
           err().println("Error: " + problem);
+          if (failure != null) {
+            printStackTraceAtDebug(failure);
+          }
           return 1;
         }
         TimeUnit.NANOSECONDS.sleep(

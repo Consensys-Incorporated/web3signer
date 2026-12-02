@@ -254,6 +254,25 @@ class EnclaveClientTest {
   }
 
   @Test
+  void aConnectTimeoutIsReportedWithTheConnectTimeout() {
+    final EnclaveClient client =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              throw new SocketTimeoutException("Connect timed out");
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(10), Duration.ofMillis(300)));
+    assertThatThrownBy(client::status)
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .hasMessage("Could not connect to the enclave signer within 300 ms");
+    assertThatThrownBy(() -> client.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .hasMessage("Could not connect to the enclave signer within 300 ms");
+    // the permit was given back: a second request is not left waiting for a free connection
+    assertThatThrownBy(client::status)
+        .hasMessage("Could not connect to the enclave signer within 300 ms");
+  }
+
+  @Test
   void oneTimeoutServesForConnectAndRequests() {
     assertThat(new EnclaveClient.Options(1, Duration.ofSeconds(3)).connectTimeout())
         .isEqualTo(Duration.ofSeconds(3));

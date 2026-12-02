@@ -434,7 +434,84 @@ class CommandlineParserEnclaveTest {
     final int result =
         parser.parseCommandLine("enclave", "provision", address(), "--bundle=" + missing);
     assertThat(result).isEqualTo(1);
-    assertThat(commandError.toString()).isEqualTo("Error: no such file " + missing + "\n");
+    assertThat(commandError.toString())
+        .isEqualToNormalizingNewlines("Error: no such file " + missing + "\n");
+  }
+
+  @Test
+  void aConfigFileCanSupplyTheRequiredOptions() throws IOException {
+    final Path raw =
+        Files.writeString(
+            dir.resolve("raw.txt"),
+            FakeEnclaveSigner.randomKeys(1).get(0).getSecretKey().toBytes().toHexString());
+    final Path bundle = dir.resolve("from-config.bundle.json");
+    final Path config =
+        Files.writeString(
+            dir.resolve("config.yaml"),
+            "enclave.seal.output: \""
+                + bundle
+                + "\"\nenclave.status.address: \""
+                + enclave.address()
+                + "\"\n");
+    final int sealed =
+        parser.parseCommandLine(
+            "--config-file=" + config,
+            "enclave",
+            "seal",
+            "--platform=dev",
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--raw-keys-file=" + raw);
+    assertThat(sealed).as(commandError.toString()).isZero();
+    assertThat(bundle).exists();
+
+    final int status = parser.parseCommandLine("--config-file=" + config, "enclave", "status");
+    assertThat(status).as(commandError.toString()).isZero();
+    assertThat(commandOutput.toString()).contains("platform dev");
+  }
+
+  @Test
+  void requiredOptionsAreStillRequired() {
+    assertThat(parser.parseCommandLine("enclave", "status")).isNotZero();
+    assertThat(commandError.toString()).contains("Missing required option: '--address=<ADDRESS>'");
+    assertThat(parser.parseCommandLine("enclave", "provision", address())).isNotZero();
+    assertThat(commandError.toString()).contains("Missing required option: '--bundle=<FILE>'");
+    assertThat(
+            parser.parseCommandLine(
+                "enclave", "seal", "--platform=dev", "--raw-keys-file=" + dir.resolve("k")))
+        .isNotZero();
+    assertThat(commandError.toString()).contains("Missing required option: '--output=<FILE>'");
+    assertThat(commandOutput.toString()).isEmpty();
+  }
+
+  @Test
+  void statusSaysWhyTheEnclaveIsUnreachable() {
+    final int result = parser.parseCommandLine("enclave", "status", "--address=tcp:127.0.0.1:1");
+    assertThat(result).isEqualTo(1);
+    assertThat(commandError.toString())
+        .startsWith("Error: Enclave signer unavailable: ")
+        .containsIgnoringCase("refused");
+  }
+
+  @Test
+  void sealChecksTheOutputDirectoryBeforeReadingTheKeys() throws IOException {
+    final Path output = dir.resolve("no-such-directory").resolve("out.json");
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--platform=dev",
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--raw-keys-file=" + dir.resolve("missing-keys.txt"),
+            "--output=" + output);
+    assertThat(result).isEqualTo(1);
+    // not the missing keys file, which is only read afterwards
+    assertThat(commandError.toString())
+        .isEqualToNormalizingNewlines(
+            "Error: Cannot write bundle "
+                + output
+                + ": no such directory "
+                + output.getParent()
+                + "\n");
   }
 
   @Test

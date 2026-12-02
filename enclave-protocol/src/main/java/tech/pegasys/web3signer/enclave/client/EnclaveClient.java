@@ -314,7 +314,20 @@ public final class EnclaveClient implements Closeable {
 
   /** Opens a connection, pooled or provisioning, with the connect timeout for the connect. */
   private Connection connect(final int ioTimeoutMillis) throws IOException {
-    return registerConnection(connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis));
+    final Connection connection;
+    try {
+      connection = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
+    } catch (final SocketTimeoutException e) {
+      // named here: the request timeout that unavailable() reports can be another one
+      throw closed
+          ? closedFailure()
+          : new EnclaveUnavailableException(
+              "Could not connect to the enclave signer within "
+                  + options.connectTimeoutMillis()
+                  + " ms",
+              e);
+    }
+    return registerConnection(connection);
   }
 
   /** Registers a new connection, pooled or provisioning, so that {@link #close()} reaches it. */

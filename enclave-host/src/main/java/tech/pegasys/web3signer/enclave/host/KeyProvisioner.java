@@ -216,9 +216,19 @@ public final class KeyProvisioner {
       final Status status = session.status();
       if (!waiting.compareAndSet(true, false)) {
         // the watchdog won the race and closed the session after the answer came in
-        throw new EnclaveUnavailableException("The enclave did not answer STATUS in time");
+        throw new EnclaveUnavailableException("late");
       }
       return new Connected(session, status);
+    } catch (final EnclaveUnavailableException e) {
+      session.close();
+      if (waiting.get()) {
+        throw e;
+      }
+      // the watchdog closed the session: the enclave was slow, the connection did not drop
+      throw new EnclaveUnavailableException(
+          "The enclave accepted the connection but did not answer STATUS within "
+              + TimeUnit.NANOSECONDS.toMillis(bound)
+              + " ms");
     } catch (final RuntimeException e) {
       session.close();
       throw e;
