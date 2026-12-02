@@ -57,10 +57,12 @@ public final class EnclaveClient implements Closeable {
    *
    * @param connections largest number of pooled connections, and so of requests in flight; the
    *     signer accepts 64 connections, so the default of 32 leaves room for provisioning
-   * @param requestTimeout how long a request waits for a free connection, and the timeout of
-   *     connect, read and write; 1 ms to {@link Integer#MAX_VALUE} ms
+   * @param requestTimeout how long a request waits for a free connection, and the timeout of read
+   *     and write; 1 ms to {@link Integer#MAX_VALUE} ms
+   * @param connectTimeout the timeout of connect, for pooled and provisioning connections; 1 ms to
+   *     {@link Integer#MAX_VALUE} ms
    */
-  public record Options(int connections, Duration requestTimeout) {
+  public record Options(int connections, Duration requestTimeout, Duration connectTimeout) {
     public static final Options DEFAULT = new Options(32, Duration.ofSeconds(2));
 
     public Options {
@@ -68,10 +70,20 @@ public final class EnclaveClient implements Closeable {
         throw new IllegalArgumentException("connections must be at least 1: " + connections);
       }
       timeoutMillis(requestTimeout, "request timeout");
+      timeoutMillis(connectTimeout, "connect timeout");
+    }
+
+    /** One timeout for connect, read and write. */
+    public Options(final int connections, final Duration requestTimeout) {
+      this(connections, requestTimeout, requestTimeout);
     }
 
     int requestTimeoutMillis() {
       return (int) requestTimeout.toMillis();
+    }
+
+    int connectTimeoutMillis() {
+      return (int) connectTimeout.toMillis();
     }
   }
 
@@ -300,9 +312,9 @@ public final class EnclaveClient implements Closeable {
     }
   }
 
-  /** Opens a connection, pooled or provisioning, with the request timeout for the connect. */
+  /** Opens a connection, pooled or provisioning, with the connect timeout for the connect. */
   private Connection connect(final int ioTimeoutMillis) throws IOException {
-    return registerConnection(connector.connect(options.requestTimeoutMillis(), ioTimeoutMillis));
+    return registerConnection(connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis));
   }
 
   /** Registers a new connection, pooled or provisioning, so that {@link #close()} reaches it. */

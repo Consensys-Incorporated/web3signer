@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
@@ -154,10 +155,28 @@ class KeyProvisionerTest {
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
-              "The enclave rejected every entry: the data key does not match this bundle (0"
-                  + " loaded, 0 duplicates, 3 rejected of 3)");
+              "The enclave loaded no key and rejected 3: the data key most likely does not match"
+                  + " this bundle (0 loaded, 0 duplicates, 3 rejected of 3)");
     }
     assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void blamesTheDataKeyWhenOnlyKeysAlreadyHeldAreNotRejected() {
+    final KeyBundle held = seal(FakeEnclaveSigner.randomKeys(2));
+    provision(held, dev);
+    try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
+      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final List<SealedKey> entries = new ArrayList<>(held.keys());
+      entries.addAll(seal(FakeEnclaveSigner.randomKeys(3)).keys());
+      final KeyBundle mixed = new KeyBundle(otherDek.dek(), entries);
+      assertThatThrownBy(() -> provision(mixed, other))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessage(
+              "The enclave loaded no key and rejected 3: the data key most likely does not match"
+                  + " this bundle (0 loaded, 2 duplicates, 3 rejected of 5)");
+    }
+    assertThat(enclave.keyCount()).isEqualTo(2);
   }
 
   @Test
@@ -333,6 +352,27 @@ class KeyProvisionerTest {
             .provision(seal(keys));
     assertThat(result.counts()).isEqualTo(new KeyLoadCounts(1, 0, 0));
     assertThat(keys).allMatch(enclave::holds);
+  }
+
+  @Test
+  void keepsToTheWaitWhenTheEnclaveAcceptsButNeverAnswers() {
+    enclave.setSilent(true);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    try (EnclaveClient shortRequests =
+        EnclaveClient.create(
+            enclave.address(), new EnclaveClient.Options(1, Duration.ofMillis(300)))) {
+      final KeyProvisioner.Options longResponses =
+          new KeyProvisioner.Options(Duration.ofSeconds(1), Duration.ofMinutes(5), false, null);
+      // the session's 5 minute response timeout must not apply while waiting for the enclave
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(
+                      () -> new KeyProvisioner(dev, shortRequests, longResponses).provision(bundle))
+                  .isInstanceOf(EnclaveHostException.class)
+                  .hasMessageStartingWith("Enclave connection failed: "));
+    }
+    assertThat(enclave.keyCount()).isZero();
   }
 
   /** A client for port 1, where nothing listens without root, even with other test JVMs running. */

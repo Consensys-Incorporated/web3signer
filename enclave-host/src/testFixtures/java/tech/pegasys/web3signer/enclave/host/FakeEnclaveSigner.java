@@ -66,6 +66,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private volatile int loadRequestLimit = Integer.MAX_VALUE;
   private volatile boolean dropAfterLoadKeys;
   private volatile boolean answering = true;
+  private volatile boolean silent;
   private volatile int protocolVersion = Protocol.VERSION;
 
   public FakeEnclaveSigner() {
@@ -107,6 +108,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
    */
   public void setAnswering(final boolean answering) {
     this.answering = answering;
+  }
+
+  /**
+   * Whether to read requests and never answer them, keeping each connection open: a proxy that
+   * accepts but whose enclave hangs, or a network that drops the answers.
+   */
+  public void setSilent(final boolean silent) {
+    this.silent = silent;
   }
 
   /** Answers {@code STATUS} as a signer of protocol {@code version}. */
@@ -154,6 +163,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       try (connection) {
         while (answering) {
           final Frame request = Frames.readRequest(connection);
+          if (silent) {
+            continue;
+          }
           Frames.write(connection, answer(request));
           if (dropAfterLoadKeys && request.kind() == Protocol.LOAD_KEYS) {
             return;

@@ -16,6 +16,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import picocli.CommandLine.Command;
@@ -50,11 +51,23 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
       paramLabel = "<INTEGER>")
   private long minKeys = 0;
 
+  @Option(
+      names = "--response-timeout-seconds",
+      description =
+          "How long the enclave signer's answer may take, for example while it loads keys"
+              + " (default: ${DEFAULT-VALUE}).",
+      paramLabel = "<SECONDS>")
+  private int responseTimeoutSeconds = 10;
+
   @Override
   int execute() throws InterruptedException {
     final long deadline = System.nanoTime() + seconds(waitSeconds, "--wait-seconds", 0).toNanos();
+    final Duration responseTimeout =
+        seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
+    // the connect keeps its short timeout, so that --wait-seconds holds when packets are dropped
     try (EnclaveClient client =
-        EnclaveClient.create(address(address), new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
+        EnclaveClient.create(
+            address(address), new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
       String problem;
       while (true) {
         try {

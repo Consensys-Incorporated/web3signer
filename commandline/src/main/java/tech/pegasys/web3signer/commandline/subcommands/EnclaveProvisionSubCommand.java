@@ -127,8 +127,10 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   /** The region comes from the bundle's KMS key, so it cannot disagree with the key. */
   private KeyReleaseBroker broker(final KeyBundle keyBundle, final boolean awsKms)
       throws IOException {
-    return awsKms
-        ? AwsKmsKeyReleaseBroker.forRelease(keyBundle.dek())
-        : devBroker(devMasterKeyFile, "for a bundle sealed with --platform=dev");
+    if (awsKms) {
+      rejectIfGiven(devMasterKeyFile, "--dev-master-key-file", "for a bundle sealed with AWS KMS");
+      return AwsKmsKeyReleaseBroker.forRelease(keyBundle.dek());
+    }
+    return devBroker(devMasterKeyFile, "for a bundle sealed with --platform=dev");
   }
 }

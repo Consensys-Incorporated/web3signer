@@ -64,6 +64,8 @@ public class EnclaveSubCommand implements Runnable {
   abstract static class Tool implements Callable<Integer> {
     // short, so that a --wait-seconds deadline holds when packets to the enclave are dropped
     static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    // the enclave client takes timeouts in int milliseconds
+    static final int MAX_SECONDS = Integer.MAX_VALUE / 1000;
 
     @Spec CommandSpec spec;
 
@@ -92,6 +94,13 @@ public class EnclaveSubCommand implements Runnable {
         if (LOG.isDebugEnabled()) {
           e.printStackTrace(err());
         }
+        return 1;
+      } catch (final OutOfMemoryError e) {
+        // most likely scrypt keystores, each of which can take hundreds of MB to decrypt
+        err()
+            .println(
+                "Error: out of memory. Give the JVM a larger heap, for example with"
+                    + " JAVA_OPTS=-Xmx4g");
         return 1;
       }
     }
@@ -142,7 +151,18 @@ public class EnclaveSubCommand implements Runnable {
         throw new ParameterException(
             spec.commandLine(), option + " must be at least " + minimum + ", not " + value);
       }
+      if (value > MAX_SECONDS) {
+        throw new ParameterException(
+            spec.commandLine(), option + " must be at most " + MAX_SECONDS + ", not " + value);
+      }
       return Duration.ofSeconds(value);
+    }
+
+    /** Rejects {@code option} when it was given although {@code reason} says it is unused. */
+    void rejectIfGiven(final Object value, final String option, final String reason) {
+      if (value != null) {
+        throw new ParameterException(spec.commandLine(), option + " is not used " + reason);
+      }
     }
 
     DevKeyReleaseBroker devBroker(final Path masterKeyFile, final String reason)

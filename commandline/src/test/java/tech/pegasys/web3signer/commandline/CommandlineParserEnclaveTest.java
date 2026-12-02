@@ -26,6 +26,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -214,6 +215,75 @@ class CommandlineParserEnclaveTest {
     assertThat(result).isNotZero();
     assertThat(commandError.toString())
         .contains("One of --keystores-path or --raw-keys-file is required");
+  }
+
+  @Test
+  void sealForTheDevPlatformRefusesAKmsKey() throws IOException {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--platform=dev",
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--aws-kms-key-id is not used with --platform=dev");
+    assertThat(dir.resolve("out.json")).doesNotExist();
+  }
+
+  @Test
+  void sealForAwsNitroRefusesADevMasterKey() throws IOException {
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "seal",
+            "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--raw-keys-file=" + dir.resolve("keys.txt"),
+            "--output=" + dir.resolve("out.json"));
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--dev-master-key-file is not used with --platform=aws-nitro");
+  }
+
+  @Test
+  void usageErrorsOfTheEnclaveToolsKeepStdoutEmpty() {
+    final int result = parser.parseCommandLine("enclave", "status", "--address=bad");
+    assertThat(result).isNotZero();
+    assertThat(commandOutput.toString()).isEmpty();
+    assertThat(commandError.toString()).contains("Error parsing parameters").contains("Usage:");
+  }
+
+  @Test
+  void refusesATimeoutTheClientCannotTakeBeforeDoingAnyWork() throws IOException {
+    final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "provision",
+            address(),
+            "--bundle=" + bundle,
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--response-timeout-seconds=3000000");
+    assertThat(result).isNotZero();
+    assertThat(commandError.toString())
+        .contains("--response-timeout-seconds must be at most 2147483, not 3000000");
+    assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void statusWaitsForASlowAnswerUpToTheResponseTimeout() {
+    enclave.setSilent(true);
+    final long start = System.nanoTime();
+    final int result =
+        parser.parseCommandLine("enclave", "status", address(), "--response-timeout-seconds=3");
+    assertThat(result).isEqualTo(1);
+    // longer than the 2 second connect timeout: the answer is given the response timeout
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(2900));
+    assertThat(commandError.toString()).contains("did not answer within 3000 ms");
   }
 
   @Test
