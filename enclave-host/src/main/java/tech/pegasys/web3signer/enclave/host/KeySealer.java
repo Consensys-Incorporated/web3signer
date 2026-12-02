@@ -264,15 +264,17 @@ public final class KeySealer {
   }
 
   private KeyBundle seal(final KeyReleaseBroker.DataKey dataKey, final List<BLSKeyPair> keys) {
-    return new KeyBundle(
-        dataKey.dek(), keys.stream().map(key -> seal(dataKey.plaintext(), key)).toList());
+    // one cipher for the whole bundle, cleared on close
+    try (AesGcm gcm = new AesGcm(dataKey.plaintext())) {
+      return new KeyBundle(dataKey.dek(), keys.stream().map(key -> seal(gcm, key)).toList());
+    }
   }
 
-  private SealedKey seal(final byte[] dataKey, final BLSKeyPair key) {
+  private SealedKey seal(final AesGcm gcm, final BLSKeyPair key) {
     final byte[] publicKey = key.getPublicKey().toBytesCompressed().toArray();
     final byte[] secret = key.getSecretKey().toBytes().toArray();
     try {
-      final AesGcm.Sealed sealed = AesGcm.seal(dataKey, publicKey, secret);
+      final AesGcm.Sealed sealed = gcm.seal(publicKey, secret);
       return new SealedKey(publicKey, sealed.nonce(), sealed.ciphertext());
     } finally {
       Arrays.fill(secret, (byte) 0);

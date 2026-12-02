@@ -198,7 +198,7 @@ class KeyProvisionerTest {
   void bundleProviderMustMatchTheBroker() {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     try (TestBroker aws = new TestBroker(dev)) {
-      aws.provider = KeyBundle.Dek.PROVIDER_AWS_KMS;
+      aws.provider = KeyBundle.Provider.AWS_KMS;
       assertThatThrownBy(() -> provision(bundle, aws))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The bundle was sealed with provider dev, but the aws-kms broker was given");
@@ -343,7 +343,7 @@ class KeyProvisionerTest {
   /** Delegates to a real broker, with overrides for the checks under test. */
   private static final class TestBroker implements KeyReleaseBroker {
     private final KeyReleaseBroker delegate;
-    private String provider;
+    private KeyBundle.Provider provider;
     private Integer platform;
     private RuntimeException policyFailure;
     private int policyChecks;
@@ -354,7 +354,7 @@ class KeyProvisionerTest {
     }
 
     @Override
-    public String provider() {
+    public KeyBundle.Provider provider() {
       return provider != null ? provider : delegate.provider();
     }
 
