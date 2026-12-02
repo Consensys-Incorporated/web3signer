@@ -105,9 +105,9 @@ public final class KeySealer {
       final Function<Path, String> passwordFor = passwordLookup();
       final List<Path> files;
       try (Stream<Path> listing = Files.list(keystoresPath)) {
+        // by name only: an entry that is not a readable file fails later, and is not left out
         files =
             listing
-                .filter(Files::isRegularFile)
                 .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".json"))
                 .sorted()
                 .toList();
@@ -200,6 +200,10 @@ public final class KeySealer {
     }
 
     private String readKeystoreFile(final Path file) {
+      // a directory, or a link to a volume that is not mounted: a key would be missing
+      if (!Files.isRegularFile(file)) {
+        throw new EnclaveHostException("Keystore " + file + " is not a readable file");
+      }
       try {
         return Files.readString(file);
       } catch (final IOException e) {

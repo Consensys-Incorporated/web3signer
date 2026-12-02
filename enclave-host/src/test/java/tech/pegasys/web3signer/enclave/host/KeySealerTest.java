@@ -303,6 +303,31 @@ class KeySealerTest {
   }
 
   @Test
+  void failsOnAKeystoreLinkThatLeadsNowhere() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    writeKeystore(keystores, "a", FakeEnclaveSigner.randomKeys(1).get(0), "pw");
+    final Path link = keystores.resolve("b.json");
+    Files.createSymbolicLink(link, dir.resolve("not-mounted").resolve("b.json"));
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore " + link + " is not a readable file");
+  }
+
+  @Test
+  void failsOnADirectoryNamedAsAKeystore() throws IOException {
+    final Path keystores = Files.createDirectory(dir.resolve("keystores"));
+    writeKeystore(keystores, "a", FakeEnclaveSigner.randomKeys(1).get(0), "pw");
+    final Path directory = Files.createDirectory(keystores.resolve("b.json"));
+    final Path passwordFile = Files.writeString(dir.resolve("password.txt"), "pw");
+    assertThatThrownBy(
+            () -> new KeySealer.Sources(keystores, passwordFile, null, null).readKeyPairs())
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Keystore " + directory + " is not a readable file");
+  }
+
+  @Test
   void failsOnMalformedJson() throws IOException {
     final Path keystores = Files.createDirectory(dir.resolve("keystores"));
     Files.writeString(keystores.resolve("key.json"), "{\"crypto\": ");
