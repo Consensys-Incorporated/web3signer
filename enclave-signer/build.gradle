@@ -1,0 +1,176 @@
+/*
+ * Copyright 2026 Consensys Incorporated.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+
+apply plugin: 'java-library'
+apply plugin: 'java-test-fixtures'
+
+jar {
+  archiveBaseName = 'web3signer-enclave-signer'
+  manifest {
+    attributes(
+      'Specification-Title': archiveBaseName,
+      'Specification-Version': project.version,
+      'Implementation-Title': archiveBaseName,
+      'Implementation-Version': buildVersion,
+      'Main-Class': 'tech.pegasys.web3signer.enclave.signer.EnclaveSignerApp'
+      )
+  }
+}
+
+// libblst.so for the enclave image comes from the jblst jar, through a configuration of its own
+// so that jblst never reaches runtimeClasspath.
+configurations {
+  enclaveNative {
+    canBeConsumed = false
+    canBeResolved = true
+    transitive = false
+  }
+}
+
+// The enclave runs this jar and enclave-protocol, nothing else (see verifyEnclaveClasspath).
+dependencies {
+  enclaveNative 'tech.pegasys:jblst'
+
+  implementation project(':enclave-protocol')
+
+  testImplementation 'tech.pegasys.teku.internal:bls'
+  testImplementation 'io.consensys.tuweni:tuweni-bytes'
+  testImplementation 'org.bouncycastle:bcprov-jdk18on'
+  testImplementation 'org.bouncycastle:bcpkix-jdk18on'
+  testImplementation 'org.assertj:assertj-core'
+  testImplementation 'org.junit.jupiter:junit-jupiter-api'
+  testImplementation 'org.junit.jupiter:junit-jupiter-params'
+  testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine'
+  testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+  testFixturesApi project(':enclave-protocol')
+  testFixturesRuntimeOnly 'tech.pegasys:jblst'
+}
+
+// The enclave runs this jar on a jlink'ed java.base: code that needs another JDK module must not
+// compile, instead of failing with NoClassDefFoundError inside the enclave.
+tasks.named('compileJava') {
+  options.compilerArgs += ['--limit-modules', 'java.base']
+}
+
+// -PenclaveArch=amd64|arm64 (Docker's TARGETARCH); unset or empty means the build machine's arch
+def enclaveNativeDirectory = providers.gradleProperty('enclaveArch')
+  .orElse('')
+  .map { String arch ->
+    def effective = arch ?: System.getProperty('os.arch')
+    switch (effective) {
+      case 'amd64':
+      case 'x86_64':
+        return 'Linux/amd64'
+      case 'arm64':
+      case 'aarch64':
+        return 'Linux/aarch64'
+      default:
+        throw new GradleException("Unsupported enclave architecture: ${effective}")
+    }
+  }
+
+// SHA-256 of the libblst.so that the enclave image takes from the jblst jar (version in
+// gradle/versions.gradle). A jblst upgrade changes the library, and so the PCR0 that the KMS key
+// policy trusts: it fails here until these are changed on purpose, together with the key policy.
+def enclaveNativeSha256 = [
+  'Linux/amd64'  : '6a87d87cc982078dcf40f034f21959839d1fe20d45229d37de9c82c178f2a0ce',
+  'Linux/aarch64': 'b47e669bcd521a0cc3b5753beab0c9ddb5cc81988d5d555722de3149db75b52b',
+]
+
+// Trusted code inventory: the enclave's runtime classpath is enclave-protocol and nothing else.
+def verifyEnclaveClasspath = tasks.register('verifyEnclaveClasspath') {
+  description = 'Fails when runtimeClasspath holds anything but the enclave-protocol project.'
+  group = 'verification'
+  def runtime = configurations.runtimeClasspath
+  def selfPath = project.path
+  doLast {
+    def others = runtime.incoming.resolutionResult.allComponents
+      .collect { it.id }
+      .findAll { !(it instanceof ProjectComponentIdentifier && it.projectPath == selfPath) }
+      .collect { it instanceof ProjectComponentIdentifier ? it.projectPath : it.displayName }
+    if (others != [':enclave-protocol']) {
+      throw new GradleException(
+        "enclave-signer runtimeClasspath must contain :enclave-protocol only, found: ${others}")
+    }
+  }
+}
+tasks.named('check') { dependsOn verifyEnclaveClasspath }
+
+// The version in STATUS comes from `git describe`, which does not see uncommitted changes, and the
+// PCR0 of the image is what the KMS key policy trusts. An image built from a tree that differs
+// from its commit would report a commit it does not match, so it is refused. For images that only
+// run locally (the Docker `dev` target): -PenclaveAllowDirty=true.
+def enclaveAllowDirty = providers.gradleProperty('enclaveAllowDirty').map { it == 'true' }.orElse(false)
+def enclaveTreeStatus = providers.exec {
+  commandLine 'git', '--no-optional-locks', 'status', '--porcelain'
+  workingDir = rootProject.projectDir
+  ignoreExitValue = true
+}
+def verifyEnclaveTreeClean = tasks.register('verifyEnclaveTreeClean') {
+  description = 'Fails when the working tree differs from the commit that the image reports.'
+  group = 'verification'
+  doLast {
+    if (enclaveAllowDirty.get()) {
+      return
+    }
+    if (enclaveTreeStatus.result.get().exitValue != 0) {
+      throw new GradleException('Cannot tell whether the working tree is clean: git status failed. ' +
+        'Build the enclave image from a git checkout, or pass -PenclaveAllowDirty=true for a local image.')
+    }
+    def status = enclaveTreeStatus.standardOutput.asText.get().stripTrailing()
+    if (!status.isEmpty()) {
+      throw new GradleException("The working tree has changes that no commit holds, so the version of the enclave image " +
+        "would name a commit that it does not match. Commit or stash them (Docker: --build-arg ALLOW_DIRTY=true " +
+        "for a local `dev` image):\n${status}")
+    }
+  }
+}
+
+// Contents of the enclave image: lib/ (this jar and enclave-protocol) and native/libblst.so. The
+// Docker build runs this task alone, so it carries both guards itself.
+tasks.register('enclaveImage', Sync) {
+  description = 'Assembles the files of the enclave image in build/enclave-image.'
+  group = 'build'
+  dependsOn verifyEnclaveClasspath, verifyEnclaveTreeClean
+  into layout.buildDirectory.dir('enclave-image')
+  into('lib') {
+    from tasks.named('jar')
+    from configurations.runtimeClasspath
+  }
+  inputs.property('enclaveNativeDirectory', enclaveNativeDirectory)
+  from({ zipTree(configurations.enclaveNative.singleFile) }) {
+    include "supranational/blst/${enclaveNativeDirectory.get()}/libblst.so"
+    eachFile { it.path = "native/${it.name}" }
+  }
+  includeEmptyDirs = false
+  def nativeLibrary = layout.buildDirectory.file('enclave-image/native/libblst.so')
+  doLast {
+    def library = nativeLibrary.get().asFile
+    if (!library.isFile()) {
+      throw new GradleException("libblst.so for ${enclaveNativeDirectory.get()} not found in the jblst jar")
+    }
+    def expected = enclaveNativeSha256[enclaveNativeDirectory.get()]
+    def actual = java.security.MessageDigest.getInstance('SHA-256').digest(library.bytes).encodeHex().toString()
+    if (actual != expected) {
+      throw new GradleException("libblst.so for ${enclaveNativeDirectory.get()} has SHA-256 ${actual}, expected ${expected}. " +
+        'It is the one native library that handles the keys: the jblst version, and with it these checksums ' +
+        'and the KMS key policy, change together, by hand.')
+    }
+  }
+}
+
+// Doclint as for the rest of the repository, except for missing comments.
+javadoc {
+  options.addStringOption('Xdoclint:all,-missing', '-quiet')
+}
