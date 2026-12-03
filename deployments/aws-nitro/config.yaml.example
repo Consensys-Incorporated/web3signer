@@ -12,4 +12,5 @@ eth2.network: "hoodi"
 eth2.slashing-protection-db-url: "jdbc:postgresql://<db-host>:5432/web3signer?sslmode=verify-full&sslrootcert=/etc/web3signer/rds-global-bundle.pem"
 eth2.slashing-protection-db-username: "web3signer"
 eth2.Xenclave-signer-enabled: true
+# CID 16 matches run-enclave.sh and web3signer.service
 eth2.Xenclave-signer-address: "vsock:16:5000"
