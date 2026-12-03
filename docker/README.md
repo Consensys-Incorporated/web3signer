@@ -9,6 +9,20 @@ Web3Signer is published as two Docker image variants. Both ship the same Web3Sig
 
 Pick the distroless variant when you want a smaller attack surface (no shell, no package manager), non-root execution by default, and the ability to run under a read-only root filesystem.
 
+## Enclave image
+
+The enclave signer for AWS Nitro Enclaves is published from [`docker/Dockerfile.enclave`](Dockerfile.enclave) with the `-enclave` tag suffix, e.g. `consensys/web3signer:26.12.0-enclave`, for `linux/amd64` and `linux/arm64`. It is not run with `docker run`: `nitro-cli build-enclave` turns it into an enclave image file (EIF) and prints its PCR0, which goes in the KMS key policy.
+
+Pull it by the digest given in the release notes, so the key policy trusts exactly that image. There is no `latest-enclave` tag: a new image has a new PCR0, which KMS refuses until the key policy has it.
+
+```sh
+docker pull consensys/web3signer@sha256:<digest>
+docker tag consensys/web3signer@sha256:<digest> web3signer-enclave:<release-tag>
+nitro-cli build-enclave --docker-uri web3signer-enclave:<release-tag> --output-file web3signer-enclave.eif
+```
+
+Building the image from source at the release tag (`docker build -f docker/Dockerfile.enclave .`) stays an option for operators who want to check the published image against their own build.
+
 ## Building locally
 
 ### From a pre-built distribution (recommended)
@@ -147,7 +161,7 @@ As with the default image, a writable mount is still required for any on-disk da
 
 ## Verifying image signatures and attestations
 
-Published images (both variants, both `linux/amd64` and `linux/arm64`) are:
+Published images (both variants and the enclave image, both `linux/amd64` and `linux/arm64`) are:
 
 - **Signed** with [cosign](https://docs.sigstore.dev/) using keyless signing (GitHub Actions OIDC + Sigstore transparency log — no private keys involved).
 - Shipped with **SLSA provenance** and an **SPDX SBOM** attached as OCI referrers.
