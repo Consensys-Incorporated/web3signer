@@ -3,18 +3,77 @@ get:
     - 'Server Health Status'
   summary: 'Server Health Status'
   description: |
-    Checks the Web3Signer server health status. Confirms if Web3Signer is healthy. Not used by validator clients.
+    Checks the health of Web3Signer. Returns the status of each health check, with an overall status.
+
+    The health checks include:
+    - Key loading, with one check for each configured key source.
+    - The connection to the slashing protection database, when slashing protection is enabled.
+
+    Validator clients do not use this endpoint.
   operationId: 'HEALTHCHECK'
   responses:
     '200':
-      description: 'System is healthy'
+      description: 'Web3Signer is healthy. Every health check is `UP`.'
       content:
         application/json:
           schema:
             "$ref": "../schemas.yaml#/components/schemas/HealthCheck"
+          example:
+            status: 'UP'
+            checks:
+              - id: 'default-check'
+                status: 'UP'
+              - id: 'keys-check'
+                status: 'UP'
+                checks:
+                  - id: 'config-files-loading'
+                    status: 'UP'
+                    data:
+                      keys-loaded: 2
+                      error-count: 0
+              - id: 'slashing-protection-db-health-check'
+                status: 'UP'
+            outcome: 'UP'
     '503':
-      description: 'At least one procedure is unhealthy'
+      description: 'Web3Signer is unhealthy. At least one health check is `DOWN`.'
       content:
         application/json:
           schema:
             "$ref": "../schemas.yaml#/components/schemas/HealthCheck"
+          examples:
+            key_loading_errors:
+              summary: 'A key failed to load'
+              value:
+                status: 'DOWN'
+                checks:
+                  - id: 'default-check'
+                    status: 'UP'
+                  - id: 'keys-check'
+                    status: 'DOWN'
+                    checks:
+                      - id: 'config-files-loading'
+                        status: 'DOWN'
+                        data:
+                          keys-loaded: 1
+                          error-count: 1
+                  - id: 'slashing-protection-db-health-check'
+                    status: 'UP'
+                outcome: 'DOWN'
+            database_unreachable:
+              summary: 'The slashing protection database is unreachable'
+              value:
+                status: 'DOWN'
+                checks:
+                  - id: 'default-check'
+                    status: 'UP'
+                  - id: 'keys-check'
+                    status: 'UP'
+                    checks:
+                      - id: 'config-files-loading'
+                        status: 'UP'
+                        data:
+                          keys-loaded: 2
+                          error-count: 0
+                  - id: 'slashing-protection-db-health-check'
+                    status: 'DOWN'
+                outcome: 'DOWN'

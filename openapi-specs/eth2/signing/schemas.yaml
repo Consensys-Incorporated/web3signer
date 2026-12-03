@@ -1307,18 +1307,55 @@ components:
       properties:
         status:
           type: string
-          description: 'health status'
+          enum: ['UP', 'DOWN']
+          description: 'Overall health status. `UP` if every health check is `UP`, otherwise `DOWN`.'
         checks:
           type: array
-          description: 'list of status checks'
+          description: 'Result of each health check.'
           items:
+            type: object
             properties:
               id:
                 type: string
-                description: 'status id'
+                description: |
+                  Name of the health check. The health checks include:
+                  - `default-check`: Always `UP` while Web3Signer is running.
+                  - `keys-check`: Key loading. Contains one check for each configured key source.
+                  - `slashing-protection-db-health-check`: Connection to the slashing protection database. Present only when slashing protection is enabled.
               status:
                 type: string
-                description: 'health status'
+                enum: ['UP', 'DOWN']
+                description: 'Status of the health check. A check that contains other checks is `UP` only if all of them are `UP`.'
+              checks:
+                type: array
+                description: 'Result for each key source. Present only for `keys-check`.'
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      description: |
+                        Name of the key source. The key sources include:
+                        - `config-files-loading`: Key configuration files.
+                        - `keystores-bulk-loading`: Keystore files.
+                        - `aws-bulk-loading`: AWS Secrets Manager.
+                        - `azure-bulk-loading`: Azure Key Vault.
+                        - `gcp-bulk-loading`: GCP Secret Manager.
+                    status:
+                      type: string
+                      enum: ['UP', 'DOWN']
+                      description: 'Status of key loading from the key source. `DOWN` if at least one error occurred.'
+                    data:
+                      type: object
+                      description: 'Key loading counts for the key source.'
+                      properties:
+                        keys-loaded:
+                          type: integer
+                          description: 'Number of keys loaded from the key source.'
+                        error-count:
+                          type: integer
+                          description: 'Number of errors that occurred while loading keys from the key source.'
         outcome:
           type: string
-          description: 'the overall outcome of health check'
+          enum: ['UP', 'DOWN']
+          description: 'Overall outcome of the health check. Always the same as `status`.'
