@@ -31,19 +31,25 @@ You need:
 - An x86_64 instance type that supports Nitro Enclaves
   ([list](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html#nitro-enclave-reqs)),
   with at least 4 vCPUs, running Amazon Linux 2023. The enclave takes 2 vCPUs and 1 GiB.
+- An instance profile attached to the instance. Its role needs no IAM policy, since the key policy
+  grants what it needs. The instance must reach the KMS endpoint of its region, through a NAT or
+  a VPC endpoint.
 - Your slashing protection database, reachable from the instance over TLS, with the Web3Signer
   schema loaded ([how](https://docs.web3signer.consensys.com/how-to/configure-slashing-protection)).
   A replacement instance must use the same database.
 - Your validator keystores (EIP-2335) and their passwords, on a machine you trust that is not the
-  instance. You seal the keys there.
-- An IAM role for yourself, on that machine, with `kms:CreateKey`, and `kms:CreateAlias`,
-  `kms:UpdateAlias` and `kms:DeleteAlias` on `alias/w3s-enclave-*`. It must not be the instance
-  role.
+  instance. You seal the keys there. That machine needs the AWS CLI v2, `jq`, `envsubst` (from
+  gettext), `python3`, Java 25, this repository in `~/web3signer`, and the Web3Signer distribution
+  with `web3signer` on the `PATH`.
+- An IAM role for yourself, on that machine, with `kms:CreateKey`, `kms:CreateAlias` on
+  `alias/w3s-enclave-*`, and the EC2 permissions to stop, start and change the instance. It must
+  not be the instance role.
 
 ## Variables
 
 The commands use these variables. Set them in every shell, on the instance and on your machine, and
-fill in the values in `<angle brackets>`. The commands work in bash and zsh.
+fill in the values in `<angle brackets>`. The commands work in bash and zsh; in zsh, run
+`setopt interactivecomments` first, since some commands carry comments.
 
 ```bash
 export AWS_REGION=<region>                       # region of the instance and of the KMS key
@@ -51,7 +57,7 @@ ENCLAVE_NAME=web3signer-enclave
 ENCLAVE=vsock:16:5000                            # enclave CID 16, signer port 5000
 EIF=/opt/web3signer-enclave/web3signer-enclave.eif
 BUNDLE=/etc/web3signer-enclave/keys.bundle.json
-W3S=/opt/web3signer/bin/web3signer
+W3S=/opt/web3signer/bin/web3signer               # on the instance; on your machine run web3signer
 INSTANCE_ID=<instance id>
 ACCOUNT=<account id>
 export ADMIN_ARN=<ARN of the IAM role you use on your machine>   # manages the KMS key
@@ -59,12 +65,14 @@ export OPERATOR_ARN=$ADMIN_ARN                   # seals keys: the same role
 export PARENT_ROLE_ARN=arn:aws:iam::${ACCOUNT}:role/<role of the instance profile>   # braces: zsh reads $ACCOUNT:r as a modifier
 ```
 
+From step 2 on, also set `PCR0`, the image measurement that step gives, in every shell.
+
 `PARENT_ROLE_ARN` is the IAM role of the instance profile, not the session ARN that
 `aws sts get-caller-identity` prints on the instance (`…:assumed-role/<role>/<instance id>`).
-`ADMIN_ARN` is the role your AWS credentials on your machine use, as `arn:aws:iam::<account>:role/<name>`.
-For IAM Identity Center it includes a path:
-`arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<permission set>_<suffix>`,
-without the region part when Identity Center is hosted in `us-east-1`.
+`ADMIN_ARN` is the role your AWS credentials on your machine use. `aws sts get-caller-identity`
+there prints `…:assumed-role/<name>/…`, and
+`aws iam get-role --role-name <name> --query Role.Arn --output text` prints its ARN, with the path
+that an IAM Identity Center role has.
 
 `ADMIN_ARN` is the only role that can ever change the key policy. Never delete it. For an IAM
 Identity Center role, never remove the last assignment of its permission set: the role is then
@@ -77,10 +85,13 @@ a time.
 ## 1. Prepare the instance
 
 1. Enable enclaves, from your machine. For a new instance add `--enclave-options 'Enabled=true'`
-   to `aws ec2 run-instances`. For an existing one, stop it and run:
+   to `aws ec2 run-instances`. For an existing one:
 
    ```bash
+   aws ec2 stop-instances --instance-ids "$INSTANCE_ID"
+   aws ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
    aws ec2 modify-instance-attribute --instance-id "$INSTANCE_ID" --enclave-options Enabled=true
+   aws ec2 start-instances --instance-ids "$INSTANCE_ID"
    ```
 
    The rest of this step runs on the instance.
@@ -90,7 +101,7 @@ a time.
    ([reference](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave-cli-install.html)).
 
    ```bash
-   sudo dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel docker jq gettext git xxd \
+   sudo dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel docker jq git \
      java-25-amazon-corretto-devel
    sudo usermod -aG ne "$USER"
    sudo usermod -aG docker "$USER"
@@ -176,26 +187,30 @@ The key policy accepts only an enclave with your image's PCR0 on your instance, 
 enclave in debug mode.
 
 1. Define `policy`, which fills in `kms-key-policy.json.tmpl`. Later changes to the key policy use
-   it too:
+   it too. Its first argument is the PCR0, or two separated by a comma while you switch images; the
+   second is the instance id. It fails, and prints no policy, on a PCR0 that is not 96 hex
+   characters or when it cannot compute the PCR4:
 
    ```bash
-   # $1 = PCR0, or two separated by a comma while you switch images; $2 = instance id, or none
    policy() {
-     PCR0="$1" PCR4="$([ -n "${2:-}" ] && python3 -c 'import hashlib, sys; print(hashlib.sha384(bytes(48) + sys.argv[1].encode()).hexdigest())' "$2")" \
-       envsubst < ~/web3signer/deployments/aws-nitro/kms-key-policy.json.tmpl |
+     local pcr4
+     pcr4=$([ -n "${2:-}" ] && python3 -c 'import hashlib, sys; print(hashlib.sha384(bytes(48) + sys.argv[1].encode()).hexdigest())' "$2") ||
+       { echo "policy: give an instance id, and install python3" >&2; return 1; }
+     PCR0="$1" PCR4="$pcr4" envsubst < ~/web3signer/deployments/aws-nitro/kms-key-policy.json.tmpl |
        jq '(.Statement[] | select(.Sid == "DecryptOnlyForTheMeasuredEnclave")
-             | .Condition.StringEqualsIgnoreCase) |= (with_entries(select(.value != ""))
-             | ."kms:RecipientAttestation:ImageSha384" |= (split(",") | if length == 1 then .[0] else . end))'
+             | .Condition.StringEqualsIgnoreCase."kms:RecipientAttestation:ImageSha384") |= (split(",")
+             | if length > 0 and all(test("^[0-9a-fA-F]{96}$")) then (if length == 1 then .[0] else . end)
+               else error("policy: PCR0 must be 96 hex characters") end)'
    }
    ```
 
 2. Create the key:
 
    ```bash
-   policy "$PCR0" "$INSTANCE_ID" > w3s-enclave-prod-policy.json
-   KEY_ID=$(aws kms create-key --description "web3signer enclave signer" \
-     --policy file://w3s-enclave-prod-policy.json --query KeyMetadata.KeyId --output text)
-   aws kms create-alias --alias-name alias/w3s-enclave-prod --target-key-id "$KEY_ID"
+   policy "$PCR0" "$INSTANCE_ID" > w3s-enclave-prod-policy.json &&
+     KEY_ID=$(aws kms create-key --description "web3signer enclave signer" \
+       --policy file://w3s-enclave-prod-policy.json --query KeyMetadata.KeyId --output text) &&
+     aws kms create-alias --alias-name alias/w3s-enclave-prod --target-key-id "$KEY_ID"
    ```
 
    To tag the key, add for example
@@ -239,7 +254,7 @@ export AWS_PROFILE=<profile>
    python3 -c 'import secrets; r = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001; print("\n".join(f"{secrets.randbelow(r - 1) + 1:064x}" for _ in range(100)))' > raw-keys.txt
    web3signer enclave seal --platform=aws-nitro --aws-region="$AWS_REGION" \
      --aws-kms-key-id=alias/w3s-enclave-prod --raw-keys-file=raw-keys.txt --output=check.bundle.json
-   shred -u raw-keys.txt
+   rm raw-keys.txt
    ```
 
 3. Copy `check.bundle.json` to your home directory on the instance. Keep `keys.bundle.json` on your
@@ -265,9 +280,9 @@ On the instance.
    $W3S enclave status    --address=$ENCLAVE --min-keys=100
    ```
 
-   `provision` takes the KMS key and its region from the bundle. Before it asks KMS for anything,
-   it checks that the instance role cannot open the data key without an enclave, and stops if it
-   can. It is additive: running it again reports the keys as duplicates.
+   `provision` takes the KMS key and its region from the bundle. Before it asks KMS for the data
+   key, it checks that the instance role cannot open the data key without an enclave, and stops if
+   it can. It is additive: running it again reports the keys as duplicates.
 
 2. Check that an enclave in debug mode gets nothing. A debug enclave has a console, so it must
    never receive keys:
@@ -299,9 +314,12 @@ On the instance.
 
    ```bash
    sudo install -m 0644 ~/web3signer/deployments/aws-nitro/config.yaml.example /etc/web3signer/config.yaml
-   sudo sed -i "s/<db-host>/<database host>/" /etc/web3signer/config.yaml
-   printf 'WEB3SIGNER_ETH2_SLASHING_PROTECTION_DB_PASSWORD=%s\n' '<database password>' |
+   sudo sed -i -e 's/<db-host>/<database host>/' -e 's/<db-name>/<database name>/' \
+     -e 's/<db-user>/<database user>/' /etc/web3signer/config.yaml
+   printf 'Database password: '; read -rs DB_PASSWORD; echo
+   printf 'WEB3SIGNER_ETH2_SLASHING_PROTECTION_DB_PASSWORD=%s\n' "$DB_PASSWORD" |
      sudo install -m 0640 -o root -g web3signer /dev/stdin /etc/web3signer/web3signer.env
+   unset DB_PASSWORD
    ```
 
    - The database URL expects the RDS certificate bundle at
@@ -320,10 +338,12 @@ On the instance.
      sealed: a key found both on disk and in the enclave keeps its local signer, with only a
      `Duplicate key found while loading` warning.
 
-2. Start Web3Signer in the foreground:
+2. Start Web3Signer in the foreground, as the service will run it:
 
    ```bash
-   sudo -u web3signer env $(sudo cat /etc/web3signer/web3signer.env) \
+   sudo systemd-run --pty --quiet --uid=web3signer --gid=web3signer \
+     -p EnvironmentFile=/etc/web3signer/web3signer.env \
+     -p Environment=JAVA_HOME=/usr/lib/jvm/java-25-amazon-corretto.x86_64 \
      $W3S --config-file=/etc/web3signer/config.yaml eth2
    ```
 
@@ -413,6 +433,16 @@ What happens next:
 
    Web3Signer picks up the change within about 10 s.
 
+When a key leaves the enclave while Web3Signer runs, Web3Signer disables it in the slashing
+protection database, as it does for a keystore removed before a `/reload`. A key you seal in again
+later, or every key after the enclave briefly held the wrong bundle, then gets 412 for blocks and
+attestations, and Web3Signer logs `Signing attempted for disabled validator`. Enable such a key
+again in the database:
+
+```sql
+UPDATE validators SET enabled = true WHERE public_key = decode('<public key without 0x>', 'hex');
+```
+
 ### Switch to a new enclave image
 
 Allow the old and the new PCR0 while you switch, so that an enclave restart never leaves you without
@@ -422,18 +452,17 @@ keys. The bundle stays valid.
    the new PCR0. Set it as `NEW_PCR0` on your machine:
 
    ```bash
-   cd ~/web3signer && git checkout <new branch or tag>
+   cd ~/web3signer && git fetch --tags && git checkout <new branch or tag>
    docker build -f docker/Dockerfile.enclave -t web3signer-enclave .
    nitro-cli build-enclave --docker-uri web3signer-enclave --output-file ~/web3signer-enclave-new.eif
    sudo cp "$EIF" "$EIF.old"
    nitro-cli describe-eif --eif-path ~/web3signer-enclave-new.eif | jq -r '.Measurements.PCR0'
    ```
 
-2. On your machine, allow both, with the `policy` function of step 3. The first line stops unless
-   `NEW_PCR0` is set:
+2. On your machine, allow both, with the `policy` function of step 3:
 
    ```bash
-   [ ${#NEW_PCR0} -eq 96 ] && policy "$PCR0,$NEW_PCR0" "$INSTANCE_ID" > w3s-enclave-prod-policy.json &&
+   policy "$PCR0,$NEW_PCR0" "$INSTANCE_ID" > w3s-enclave-prod-policy.json &&
      KEY_ID=$(aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId --output text) &&
      aws kms put-key-policy --key-id "$KEY_ID" --policy-name default --policy file://w3s-enclave-prod-policy.json
    ```
@@ -446,13 +475,14 @@ keys. The bundle stays valid.
    $W3S enclave status --address=$ENCLAVE --wait-seconds=60 --min-keys=<number of your keys>
    ```
 
-   To go back, `sudo cp "$EIF.old" "$EIF"` and restart again.
+   To go back before step 4, `sudo cp "$EIF.old" "$EIF"` and restart again.
 
 4. On your machine, allow only the new PCR0:
 
    ```bash
    PCR0=$NEW_PCR0
    policy "$PCR0" "$INSTANCE_ID" > w3s-enclave-prod-policy.json &&
+     KEY_ID=$(aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId --output text) &&
      aws kms put-key-policy --key-id "$KEY_ID" --policy-name default --policy file://w3s-enclave-prod-policy.json
    ```
 
@@ -477,23 +507,27 @@ The bundle stays valid.
      aws kms put-key-policy --key-id "$KEY_ID" --policy-name default --policy file://w3s-enclave-prod-policy.json
    ```
 
-3. On the new instance, follow step 1, install the distribution as in step 2, copy the EIF,
-   `/etc/web3signer` and the bundle from the old instance, and install the units as in step 7.
-   Copy the EIF rather than building it again, since a rebuild changes the PCR0.
+3. Attach the same instance profile to the new instance. On it, follow step 1, and install the
+   distribution and `run-enclave.sh` as in step 2. Copy the EIF, `/etc/web3signer` and the bundle
+   from the old instance, rather than building the EIF again, since a rebuild changes the PCR0.
+   Then install the units as in step 7.
 
 ### Upgrade Web3Signer
 
 As for any Web3Signer: install the new distribution into an empty `/opt/web3signer`, apply new
-database migrations, then `sudo systemctl restart web3signer`.
+database migrations, then `sudo systemctl restart web3signer`. If Web3Signer or `provision` then
+reports `Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to
+the enclave: switch to an enclave image built from the same release, as above.
 
 ### Monitor
 
-- `web3signer enclave status --address=vsock:16:5000 --min-keys=<number of your keys>` exits
+- `$W3S enclave status --address=$ENCLAVE --min-keys=<number of your keys>` exits
   non-zero when the enclave is unreachable or holds fewer keys.
 - `/healthcheck` has an `enclave-signer` check with the enclave's `keys`, `boot-id` and
   `loaded-signers`. It is UP when the enclave answers, holds keys, and `loaded-signers` is `CURRENT`
-  or `KEYS_ADDED`. It is DOWN otherwise, including for about 10 s after every enclave restart, and
-  reports the `error` `Signer unavailable` when the enclave does not answer.
+  or `KEYS_ADDED`. It is DOWN otherwise, and `/healthcheck` then answers 503. That includes about
+  10 s after every enclave restart. It reports the `error` `Signer unavailable` when the enclave
+  does not answer.
 - `loaded-signers` is `CURRENT` when Web3Signer's signers match the enclave's keys. `KEYS_ADDED`,
   `RESTARTED` or `NOT_LOADED` for more than about 15 s means the enclave is not provisioned or not
   answering.
@@ -510,10 +544,11 @@ database migrations, then `sudo systemctl restart web3signer`.
 | `enclave status` cannot connect | The signer is not up yet, wrong CID or port, or the command runs inside a container | `nitro-cli describe-enclaves` shows the CID. Run the tools on the host |
 | `provision` stops with `EVIDENCE_FAILED` | The enclave could not obtain an attestation document; the text after the result says why | Run `provision` against a [debug enclave](DESIGN.md#debugging-with-a-debug-enclave) and report its console output |
 | `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
-| `provision` aborts on the policy check | The instance role can open the data key without an enclave | Remove every other statement that allows `kms:Decrypt` on the key |
+| `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
+| Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |
 | Signing answers 503 `Signer unavailable` | The enclave is down or restarting. Web3Signer logs `Failed request: <url> (503): Signer unavailable: <cause>` | Wait for `web3signer-enclave.service`. Web3Signer needs no restart |
 
 ## Reference

@@ -111,7 +111,7 @@ The guide has one person do everything. In production, give each role its own id
 
 | Role | Does | Needs | Cannot |
 |---|---|---|---|
-| Key administrator (`ADMIN_ARN`) | Creates the KMS key, writes its policy | In IAM: `kms:CreateKey` on `*`, `kms:CreateAlias`, `kms:UpdateAlias` and `kms:DeleteAlias` on `alias/w3s-enclave-*`, `kms:TagResource` if tagging at creation. Everything else comes from the key policy | Use the key (unless it is also the operator) |
+| Key administrator (`ADMIN_ARN`) | Creates the KMS key, writes its policy | In IAM: `kms:CreateKey` on `*`, `kms:CreateAlias` on `alias/w3s-enclave-*`, `kms:TagResource` if tagging at creation. Everything else comes from the key policy | Use the key (unless it is also the operator) |
 | Operator (`OPERATOR_ARN`) | Seals validator keys into a bundle | Nothing in IAM, within the key's account | Open a bundle later |
 | Image builder | Builds the EIF from a reviewed tag, on a machine the key administrator trusts | `nitro-cli` and Docker | |
 | Instance administrator | Runs the enclave and Web3Signer | The instance role (`PARENT_ROLE_ARN`), which needs nothing in IAM | Obtain the data key or a BLS key, as long as it does not build the image |
@@ -128,7 +128,7 @@ accepts that PCR0, and seal **throwaway keys only** under it: any debug enclave 
 instance role can open them. Make `raw-keys.txt` as in step 4 of the guide.
 
 ```bash
-policy "$(printf '0%.0s' {1..96})" > w3s-enclave-debug-policy.json    # policy: see step 3 of the guide
+policy "$(printf '0%.0s' {1..96})" "$INSTANCE_ID" > w3s-enclave-debug-policy.json    # policy: see step 3 of the guide
 id=$(aws kms create-key --description "web3signer enclave signer: debug" \
        --policy file://w3s-enclave-debug-policy.json --query KeyMetadata.KeyId --output text)
 aws kms create-alias --alias-name alias/w3s-enclave-debug --target-key-id "$id"
@@ -136,13 +136,19 @@ web3signer enclave seal --platform=aws-nitro --aws-region="$AWS_REGION" \
   --aws-kms-key-id=alias/w3s-enclave-debug --raw-keys-file=raw-keys.txt --output=debug.bundle.json
 ```
 
-Copy `debug.bundle.json` to your home directory on the instance. There, stop `web3signer-enclave`
-if it runs, then:
+Copy `debug.bundle.json` to your home directory on the instance. There, stop the services and
+start the debug enclave with its console:
 
 ```bash
+sudo systemctl stop web3signer web3signer-enclave
 nitro-cli run-enclave --enclave-name "$ENCLAVE_NAME" --eif-path "$EIF" \
   --cpu-count 2 --memory 1024 --enclave-cid 16 --debug-mode --attach-console
-$W3S enclave provision --address=$ENCLAVE --bundle="$HOME/debug.bundle.json"   # in a second terminal
+```
+
+In a second terminal, load the throwaway keys:
+
+```bash
+$W3S enclave provision --address=$ENCLAVE --bundle="$HOME/debug.bundle.json"
 ```
 
 When you are done, stop the debug enclave yourself. The service runs as another user, so it cannot
@@ -150,7 +156,7 @@ stop your enclave and would fail to start its own:
 
 ```bash
 nitro-cli terminate-enclave --enclave-name "$ENCLAVE_NAME"
-sudo systemctl start web3signer-enclave
+sudo systemctl start web3signer-enclave web3signer
 ```
 
 ## Sizing
