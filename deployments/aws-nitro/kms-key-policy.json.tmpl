@@ -28,9 +28,20 @@
       "Action": "kms:Decrypt",
       "Resource": "*",
       "Condition": {
-        "StringEqualsIgnoreCase": { "kms:RecipientAttestation:ImageSha384": "${PCR0}" },
+        "StringEqualsIgnoreCase": {
+          "kms:RecipientAttestation:ImageSha384": "${PCR0}",
+          "kms:RecipientAttestation:PCR4": "${PCR4}"
+        },
         "StringEquals": { "kms:EncryptionContext:purpose": "web3signer-enclave-bls-keys" }
       }
+    },
+    {
+      "Sid": "NoGrantsExceptByTheKeyAdministrator",
+      "Effect": "Deny",
+      "Principal": { "AWS": "*" },
+      "Action": "kms:CreateGrant",
+      "Resource": "*",
+      "Condition": { "ArnNotEquals": { "aws:PrincipalArn": "${ADMIN_ARN}" } }
     }
   ]
 }

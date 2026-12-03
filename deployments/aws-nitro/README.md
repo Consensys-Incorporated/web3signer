@@ -21,6 +21,7 @@ What you get:
 | Nobody on the EC2 instance can read the keys, not even root | The instance only ever holds the keys encrypted. The enclave has no network and no call that returns key material. |
 | Only the enclave image you approved can open the keys | KMS hands out the key that opens your keys only to an enclave that proves, with a document signed by AWS, that it runs the image you named in the KMS key policy. The answer is encrypted to a key that exists only inside that enclave. |
 | An enclave started in debug mode gets nothing | Debug mode makes the enclave report a measurement of all zeros, which a production key policy does not accept. |
+| Only one instance can open the keys | The production key policy also names the parent's instance id (PCR4). A second instance started from the same image, for example a replacement with its own slashing database, gets nothing until the key administrator moves the policy to it, so two instances never sign with the same keys. |
 
 What you do not get:
 
@@ -33,6 +34,8 @@ What you do not get:
   open keys sealed under a debug key. Never seal real validator keys under it.
 - **Every rebuild of the enclave image changes its measurement.** After a rebuild you update the KMS
   key policy before the new image can load keys. Images are not reproducible yet.
+- **The signing extension does not work with enclave keys.** The enclave signs 32-byte signing
+  roots only, so `/api/v1/eth2/ext/sign` answers 400 for an enclave key.
 
 ## How it works
 
@@ -115,8 +118,7 @@ Sizing, as measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 ke
   adds about 265 µs to the signature.
 - Under load the enclave signed 2,150 to 2,160 signatures per second, close to what its core can
   compute. That was measured with an earlier client that sent up to 8 requests per write; the
-  current client sends one request at a time per connection and has not been measured on Nitro yet
-  (`web3signer enclave bench` does it).
+  current client sends one request at a time per connection and has not been measured on Nitro yet.
 - Debug and production mode signed at the same rate.
 - Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The signer
   left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
@@ -140,6 +142,7 @@ W3S=/opt/web3signer/bin/web3signer
 export ADMIN_ARN=<ARN of the KMS key administrator role>
 export OPERATOR_ARN=<ARN of the sealing operator role>
 export PARENT_ROLE_ARN=arn:aws:iam::${ACCOUNT}:role/<role of the parent instance profile>   # braces: zsh reads $ACCOUNT:r as a modifier
+INSTANCE_ID=<instance id of the parent instance>
 ```
 
 `PARENT_ROLE_ARN` is the IAM role of the instance profile, not the session ARN that
@@ -165,7 +168,7 @@ Run this step as the administrator of the parent instance.
    ([reference](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave-cli-install.html)).
 
    ```bash
-   sudo dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel docker jq gettext git \
+   sudo dnf install -y aws-nitro-enclaves-cli aws-nitro-enclaves-cli-devel docker jq gettext git xxd \
      java-25-amazon-corretto-devel
    sudo usermod -aG ne "$USER"
    sudo usermod -aG docker "$USER"
@@ -261,30 +264,45 @@ Who needs which permission:
 An alias needs both sides: IAM for the alias, the key policy for the key
 ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/alias-access.html)).
 
-The policy template `deployments/aws-nitro/kms-key-policy.json.tmpl` has three statements and no
+The policy template `deployments/aws-nitro/kms-key-policy.json.tmpl` has four statements and no
 statement that delegates to IAM, so only the principals it names can use the key:
 
 - `KeyAdministration` gives `ADMIN_ARN` the management actions, and no use of the key.
 - `SealWithADataKey` lets `OPERATOR_ARN` create data keys with the encryption context
   `purpose=web3signer-enclave-bls-keys`. The operator cannot decrypt them later.
 - `DecryptOnlyForTheMeasuredEnclave` lets `PARENT_ROLE_ARN` decrypt a data key only with that
-  encryption context and only for an attestation document whose PCR0 equals the policy's. KMS then
-  encrypts the answer to the enclave's own key.
+  encryption context and only for an attestation document whose PCR0 and PCR4 equal the policy's.
+  PCR0 names the image and PCR4 the parent instance. KMS then encrypts the answer to the enclave's
+  own key.
+- `NoGrantsExceptByTheKeyAdministrator` refuses `kms:CreateGrant` to everyone but `ADMIN_ARN`. A
+  grant carries no attestation condition, so a principal that could create one could give itself
+  `Decrypt` without an enclave, even if someone later adds a statement that lets IAM policies apply
+  to the key.
 
 `OPERATOR_ARN` must not be the parent role.
 
 You create two keys:
 
-- a **debug key** whose PCR0 is 96 zeros, for a trial with throwaway keys: any debug enclave started
-  by the parent role can open it;
-- a **production key** with the PCR0 of your image.
+- a **debug key** whose PCR0 is 96 zeros and that is not pinned to an instance, for a trial with
+  throwaway keys: any debug enclave started by the parent role can open it;
+- a **production key** with the PCR0 of your image and the PCR4 of your parent instance.
 
-1. Create a helper that fills in the template. `envsubst` comes with the `gettext` package:
+PCR4 is the SHA-384 of 48 zero bytes followed by the instance id
+([reference](https://docs.aws.amazon.com/enclaves/latest/user/set-up-attestation.html#pcr4)). It
+pins the production key to one instance: a replacement instance gets nothing until you move the
+policy to it, as in [Operate](#operate).
+
+1. Create the helpers that fill in the template. `envsubst` comes with the `gettext` package:
 
    ```bash
    cd ~/web3signer
-   policy() {   # $1 = alias name, $2 = PCR0. Writes $1-policy.json
-     PCR0="$2" envsubst < deployments/aws-nitro/kms-key-policy.json.tmpl > "$1-policy.json"
+   policy() {   # $1 = alias name, $2 = PCR0, $3 = PCR4 (empty: no instance pin). Writes $1-policy.json
+     PCR0="$2" PCR4="${3:-}" envsubst < deployments/aws-nitro/kms-key-policy.json.tmpl |
+       jq '(.Statement[] | select(.Sid == "DecryptOnlyForTheMeasuredEnclave")
+             | .Condition.StringEqualsIgnoreCase) |= with_entries(select(.value != ""))' > "$1-policy.json"
+   }
+   pcr4() {     # $1 = instance id
+     python3 -c 'import hashlib, sys; print(hashlib.sha384(bytes(48) + sys.argv[1].encode()).hexdigest())' "$1"
    }
    ```
 
@@ -297,10 +315,10 @@ You create two keys:
    aws kms create-alias --alias-name alias/w3s-enclave-debug --target-key-id "$id"
    ```
 
-3. Create the production key with the PCR0 of step 2:
+3. Create the production key with the PCR0 of step 2 and the PCR4 of the parent instance:
 
    ```bash
-   policy w3s-enclave-prod "<PCR0 of your image>"
+   policy w3s-enclave-prod "<PCR0 of your image>" "$(pcr4 "$INSTANCE_ID")"
    id=$(aws kms create-key --description "web3signer enclave signer: production" \
           --policy file://w3s-enclave-prod-policy.json --query KeyMetadata.KeyId --output text)
    aws kms create-alias --alias-name alias/w3s-enclave-prod --target-key-id "$id"
@@ -315,8 +333,6 @@ Options:
 
 - **Tags.** If your organisation requires tags on keys, add for example
   `--tags TagKey=Project,TagValue=<value>` to `create-key`. This needs `kms:TagResource`.
-- **Pin the key to one instance.** Add a condition on `kms:RecipientAttestation:PCR4` to the third
-  statement. Its value is `SHA-384(48 zero bytes ‖ instance id)`. PCR4 is set in debug mode too.
 - **Roles from IAM Identity Center** have a path in their ARN:
   `arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/<region>/AWSReservedSSO_<permission set>_<suffix>`,
   without the region part when Identity Center is hosted in `us-east-1`. Everyone who holds the
@@ -404,24 +420,23 @@ debug key accepts.
    nitro-cli console --enclave-name "$ENCLAVE_NAME"     # ends with "listening on vsock:5000"
    ```
 
-2. Check the enclave, load the debug bundle and measure the signing rate:
+2. Check the enclave and load the debug bundle:
 
    ```bash
    $W3S enclave status    --address=$ENCLAVE                    # platform aws-nitro, keys 0
-   $W3S enclave provision --address=$ENCLAVE --bundle=<debug bundle> --aws-region="$AWS_REGION"
+   $W3S enclave provision --address=$ENCLAVE --bundle=<debug bundle>
    $W3S enclave status    --address=$ENCLAVE --min-keys=100
-   $W3S enclave bench     --address=$ENCLAVE --callers=1        # latency of one request
-   $W3S enclave bench     --address=$ENCLAVE                    # throughput
    ```
 
-   `provision` first checks that the parent role cannot decrypt the data key without an enclave,
-   then has KMS release it to the enclave. It is additive: running it again reports the keys as
-   duplicates.
+   `provision` takes the KMS key and its region from the bundle. It first checks that the parent
+   role cannot decrypt the data key without an enclave, then has KMS release it to the enclave. It
+   is additive: running it again reports the keys as duplicates.
 
-3. Confirm that the parent cannot open the data key itself:
+3. Confirm that the parent cannot open the data key itself. The bundle holds the wrapped data key
+   as hex:
 
    ```bash
-   jq -r .dek.wrapped <debug bundle> | base64 -d > /tmp/dek.bin
+   jq -r '.dek.wrapped | ltrimstr("0x")' <debug bundle> | xxd -r -p > /tmp/dek.bin
    aws kms decrypt --ciphertext-blob fileb:///tmp/dek.bin \
      --encryption-context purpose=web3signer-enclave-bls-keys    # AccessDeniedException
    ```
@@ -439,7 +454,7 @@ debug key accepts.
    ```bash
    nitro-cli run-enclave --enclave-name "$ENCLAVE_NAME" --eif-path "$EIF" \
      --cpu-count 2 --memory 1024 --enclave-cid 16
-   $W3S enclave provision --address=$ENCLAVE --bundle="$BUNDLE" --aws-region="$AWS_REGION"
+   $W3S enclave provision --address=$ENCLAVE --bundle="$BUNDLE"
    $W3S enclave status    --address=$ENCLAVE --min-keys=1
    ```
 
@@ -565,7 +580,10 @@ Run this step as the administrator of the parent instance.
    grep db-url /etc/web3signer/config.yaml
    ```
 
-   - `key-config-path` points at an empty directory, so no key is loaded from disk.
+   - `key-config-path` points at an empty directory, so no key is loaded from disk. If you move an
+     existing set-up to the enclave, remove each key's local copy once it is sealed. A key found
+     both on disk and in the enclave keeps its local signer, with only a `Duplicate key found while
+     loading` warning, and never signs in the enclave.
    - Set `eth2.network` to the network of your validator client.
    - To serve a validator client on another host, set `http-listen-host`, `http-host-allowlist` and
      the `--tls-*` options as for any Web3Signer.
@@ -642,22 +660,22 @@ make the set-up permanent:
    systemctl status web3signer-enclave.service web3signer.service
    ```
 
-3. `run-enclave.sh` uses the region `us-east-1` unless told otherwise. In another region, set it in
-   a drop-in before you start the units (`sudo systemctl edit web3signer-enclave.service`):
+3. `run-enclave.sh` reads `ENCLAVE_CPUS`, `ENCLAVE_MEMORY_MIB`, `ENCLAVE_CID`, `EIF` and `BUNDLE`
+   from its environment. To change one, set it in a drop-in before you start the units
+   (`sudo systemctl edit web3signer-enclave.service`):
 
    ```ini
    [Service]
-   Environment=AWS_REGION=<region>
+   Environment=BUNDLE=/etc/web3signer-enclave/<other bundle>.json
    ```
 
-   The script reads `ENCLAVE_CPUS`, `ENCLAVE_MEMORY_MIB`, `ENCLAVE_CID`, `EIF` and `BUNDLE` the same
-   way.
+   The region comes from the bundle's KMS key, so it needs no setting.
 
 What happens:
 
 - **On a reboot**, both units start. The enclave is started and provisioned before Web3Signer starts.
 - **When the enclave stops**, `web3signer-enclave.service` starts and provisions a new one, about
-  8 s later with 10,000 keys. Web3Signer keeps running; signing requests fail with HTTP 500 until
+  8 s later with 10,000 keys. Web3Signer keeps running; signing requests fail with HTTP 503 until
   the keys are loaded again, then work without a Web3Signer restart.
 
 ## Operate
@@ -666,7 +684,8 @@ What happens:
 |---|---|
 | Add keys | Seal a bundle with the new keys (or all keys), install it as `$BUNDLE`, run `web3signer enclave provision` again (it is additive), then `curl -X POST http://127.0.0.1:9000/reload` |
 | Remove keys | Install a bundle without them, `sudo systemctl restart web3signer-enclave`, then `curl -X POST http://127.0.0.1:9000/reload` |
-| New enclave image | Build it, read its PCR0, have the key administrator update the production key policy (`policy w3s-enclave-prod "<new PCR0>"`, then `aws kms put-key-policy --key-id <key id> --policy-name default --policy file://w3s-enclave-prod-policy.json`; `put-key-policy` takes the key id or ARN, not an alias: `aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId`), install the EIF, `sudo systemctl restart web3signer-enclave`. The bundle stays valid |
+| New enclave image | Build it, read its PCR0, have the key administrator update the production key policy (`policy w3s-enclave-prod "<new PCR0>" "$(pcr4 "$INSTANCE_ID")"`, then `aws kms put-key-policy --key-id <key id> --policy-name default --policy file://w3s-enclave-prod-policy.json`; `put-key-policy` takes the key id or ARN, not an alias: `aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId`), install the EIF, `sudo systemctl restart web3signer-enclave`. The bundle stays valid |
+| Move to another instance | Stop both units on the old instance and terminate its enclave first, so that only one instance ever signs. Then have the key administrator write the production key policy with the new instance's PCR4 (`policy w3s-enclave-prod "<PCR0>" "$(pcr4 <new instance id>)"` and `put-key-policy` as above). Until then the new instance's `provision` gets `AccessDeniedException`. The bundle stays valid |
 | New Web3Signer version | Replace `/opt/web3signer`, apply any new migrations with Flyway as in step 6, `sudo systemctl restart web3signer` |
 
 What to back up:
@@ -681,13 +700,22 @@ What to watch:
 - `web3signer enclave status --address=vsock:16:5000 --min-keys=<expected keys>` exits non-zero when
   the enclave is unreachable or holds fewer keys.
 - `/healthcheck` asks the enclave for its status on every call. Its `enclave-signer` check is UP with
-  the enclave's `keys` and `boot-id` while the enclave answers and holds keys, and DOWN otherwise,
-  with an `error` when the enclave does not answer (within about 4 s for a missing enclave). Any
-  DOWN check makes the overall status DOWN (HTTP 503). It also reports
-  `keys-check/enclave-bulk-loading` with `keys-loaded` and `error-count` from the last key load,
-  and the database check.
+  the enclave's `keys`, `boot-id` and `loaded-signers` while the enclave answers and holds keys, and
+  DOWN otherwise, with the `error` `Signer unavailable` when the enclave does not answer (within
+  about 4 s for a missing enclave). Any DOWN check makes the overall status DOWN (HTTP 503).
+- `loaded-signers` compares Web3Signer's enclave signers with the enclave:
+
+  | Value | Meaning | Action |
+  |---|---|---|
+  | `CURRENT` | The signers match the keys the enclave holds | None |
+  | `KEYS_ADDED` | The enclave was provisioned with more keys since the last load | `curl -X POST http://127.0.0.1:9000/reload` |
+  | `RESTARTED` | The enclave restarted since the last load, so it may not hold every key that has a signer | Check that provisioning finished, then `/reload` |
+  | `NOT_LOADED` | No load has succeeded yet | Check that the enclave is up and provisioned, then `/reload` |
+
+- `/healthcheck` also reports `keys-check/enclave-bulk-loading` with `keys-loaded` and
+  `error-count` from the last key load, and the database check.
 - A `/reload` while the enclave is down keeps the enclave keys of the last successful load and
-  reports `error-count` 1; signing them answers `Signer unavailable` until the enclave is back.
+  reports `error-count` 1; signing them answers 503 `Signer unavailable` until the enclave is back.
 
 ## Troubleshoot
 
@@ -700,14 +728,14 @@ What to watch:
 | `nitro-cli` fails with a permission error under systemd | The service user is not in group `ne`, or cannot write `/var/log/nitro_enclaves` | Check `id web3signer`. As a fallback run `web3signer-enclave.service` as root |
 | `enclave status` cannot connect | The signer is not up yet, wrong CID or port, or the command runs inside a container | `nitro-cli describe-enclaves` shows the CID. Run the tools on the host |
 | `provision` stops with `EVIDENCE_FAILED` | The enclave could not obtain an attestation document; the text in parentheses after the result says why | Start the enclave in debug mode, run `provision` again and report the console output |
-| `provision` fails with `KMS refused to release the data key to the enclave ... KMS said: ... no resource-based policy allows the kms:Decrypt action` | The PCR0 in the key policy differs from the enclave's (debug mode reports zeros; the image was rebuilt), wrong role ARN, wrong encryption context, wrong region | Compare the policy with `nitro-cli describe-enclaves`. The CloudTrail `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` and the `attestationDocumentEnclavePCR…` fields ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)); the digest there is base64, the policy holds hex. Reading it needs `cloudtrail:LookupEvents` |
+| `provision` fails with `KMS refused to release the data key to the enclave ... KMS said: ... no resource-based policy allows the kms:Decrypt action` | The PCR0 in the key policy differs from the enclave's (debug mode reports zeros; the image was rebuilt), the PCR4 names another instance, wrong role ARN, or wrong encryption context | Compare the policy with `nitro-cli describe-enclaves`. The CloudTrail `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` and the `attestationDocumentEnclavePCR…` fields ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)); the digest there is base64, the policy holds hex. Reading it needs `cloudtrail:LookupEvents` |
 | `put-key-policy` fails with `MalformedPolicyDocumentException ... invalid principals` | A role ARN in the policy is wrong, for example `$ACCOUNT:role` in zsh, which expands as `$ACCOUNT` with the `:r` modifier | Write `${ACCOUNT}`, regenerate the policy and check the ARNs in it |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | Run `aws sso login --profile <profile>` again (step 4) |
 | `provision` aborts on the policy check | The parent role can decrypt the data key without an enclave | Remove every other statement or grant that allows `kms:Decrypt` on the key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file. It is encrypted to a key that no longer exists |
-| Every entry rejected | The bundle was sealed under another KMS key | Seal again with the key whose policy matches this enclave |
+| Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle. A bundle sealed under another KMS key fails at KMS instead | Seal the keys again into one bundle |
 | Web3Signer shows zero enclave keys | It started before provisioning finished | `curl -X POST http://127.0.0.1:9000/reload`. The systemd units avoid this |
-| Signing returns 500 `Signer unavailable: ...` while the enclave is down or restarting | The enclave is gone, or it was restarted and its keys are not loaded yet. Web3Signer logs one warning per request, for example `Signer unavailable: Enclave signer did not answer within 2000 ms` | Wait for `web3signer-enclave.service`; `/healthcheck` shows `enclave-signer` UP again once the keys are loaded. Web3Signer needs no restart |
+| Signing returns 503 `Signer unavailable` while the enclave is down or restarting | The enclave is gone, or it was restarted and its keys are not loaded yet. Web3Signer logs one warning per request with the cause, `Failed request: <url> (503): Signer unavailable: <cause>` | Wait for `web3signer-enclave.service`; `/healthcheck` shows `enclave-signer` UP again once the keys are loaded. Web3Signer needs no restart |
 | Web3Signer cannot reach the database | Security group, subnet routing, or a host name that does not match the certificate | Use the RDS endpoint name, never an IP address, with `sslmode=verify-full` |
 | Web3Signer reports a database version error | Migrations missing | Run Flyway again. The version must be 12 |
 
@@ -720,7 +748,7 @@ What to watch:
 | Option | Default | Meaning |
 |---|---|---|
 | `--platform=<PLATFORM>` | `aws-nitro` | Enclave platform the bundle is for: `aws-nitro` or `dev` |
-| `--aws-region=<REGION>` | | AWS region of the KMS key |
+| `--aws-region=<REGION>` | | AWS region of the KMS key. Not needed when `--aws-kms-key-id` is an ARN |
 | `--aws-kms-key-id=<KEY_ID>` | | KMS key id, ARN or alias that wraps the data key |
 | `--dev-master-key-file=<FILE>` | | File with a 64 hex character master key (dev platform, insecure) |
 | `--keystores-path=<DIRECTORY>` | | Directory of EIP-2335 keystores (`*.json`) |
@@ -734,12 +762,11 @@ What to watch:
 | Option | Default | Meaning |
 |---|---|---|
 | `--address=<ADDRESS>` | required | `vsock:<cid>:<port>` or `tcp:<host>:<port>` |
-| `--bundle=<FILE>` | required | Key bundle file written by `enclave seal` |
-| `--aws-region=<REGION>` | | AWS region of the KMS key |
+| `--bundle=<FILE>` | required | Key bundle file written by `enclave seal`. The KMS key and its region come from it |
 | `--dev-master-key-file=<FILE>` | | Master key the bundle was sealed with (dev platform) |
 | `--wait-seconds=<SECONDS>` | `60` | How long to wait for the enclave signer to answer |
-| `--response-timeout-seconds=<SECONDS>` | `30` | How long each provisioning response may take, for example while a key release waits for approval |
-| `--verify-key-policy=<BOOL>` | `true` | First check that this principal cannot decrypt the data key without the enclave's evidence |
+| `--response-timeout-seconds=<SECONDS>` | `30` | How long each enclave signer reply may take, for example while it loads a large bundle |
+| `--verify-key-policy=<BOOL>` | `true` for bundles sealed with AWS KMS | First check that this principal cannot decrypt the data key without the enclave's evidence |
 
 `web3signer enclave status` shows the signer's status and exits non-zero unless it answers and holds
 at least `--min-keys` keys.
@@ -749,16 +776,7 @@ at least `--min-keys` keys.
 | `--address=<ADDRESS>` | required | `vsock:<cid>:<port>` or `tcp:<host>:<port>` |
 | `--wait-seconds=<SECONDS>` | `0` | Keep asking until the condition holds or this many seconds have passed |
 | `--min-keys=<INTEGER>` | `0` | Number of keys the enclave must hold |
-
-`web3signer enclave bench` runs a signing benchmark against a signer that holds keys.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--address=<ADDRESS>` | required | `vsock:<cid>:<port>` or `tcp:<host>:<port>` |
-| `--connections=<INTEGER>` | `32` | Largest number of connections to the enclave |
-| `--callers=<INTEGER>` | `32` | Threads calling sign |
-| `--requests=<INTEGER>` | `20000` | Total number of signing requests |
-| `--verify=<BOOL>` | `true` | Verify the first 200 signatures |
+| `--response-timeout-seconds=<SECONDS>` | `10` | How long the enclave signer's answer may take, for example while it loads keys |
 
 ### `eth2` options
 
@@ -769,8 +787,8 @@ Hidden; `web3signer eth2 Xhelp` lists them. In the configuration file they take 
 |---|---|---|
 | `--Xenclave-signer-enabled=<BOOL>` | `false` | Load BLS keys from an enclave signer |
 | `--Xenclave-signer-address=<ADDRESS>` | | `vsock:<cid>:<port>` or `tcp:<host>:<port>` |
-| `--Xenclave-signer-connections=<INTEGER>` | `32` | Largest number of connections to the enclave signer, opened on demand |
-| `--Xenclave-signer-request-timeout-ms=<MILLISECONDS>` | `2000` | Timeout of one enclave signer request |
+| `--Xenclave-signer-max-connections=<INTEGER>` | `32` | Largest number of connections to the enclave signer, opened on demand. One is kept for the health check, so 2 to 63 |
+| `--Xenclave-signer-request-timeout-ms=<MILLISECONDS>` | `2000` | How long a request waits for a free connection, and the timeout of each connect, write and read. One request can take several times this |
 
 ### Installed files
 
