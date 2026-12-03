@@ -5,6 +5,8 @@
 # Every digest below changes the PCR0 that the KMS key policy trusts, so renovate.json leaves this
 # file alone: it changes together with the key policy, by hand.
 ARG JDK_IMAGE=eclipse-temurin:25-jdk@sha256:884a2f8692cc1e2c7e21f95914adf0ae0eafee9a7eb663a12169cc44468256ec
+# One file time for every build, so PCR0 repeats. No build date arg or label: it would change PCR0.
+ARG SOURCE_DATE_EPOCH=0
 
 # Gradle runs on the build machine, not under emulation: the jars do not depend on the architecture,
 # and -PenclaveArch picks the libblst.so of the target.
@@ -27,13 +29,17 @@ RUN --mount=type=bind,target=/src,rw \
     cp -r enclave-signer/build/enclave-image /enclave
 
 # jlink runs on the target platform: its runtime is the java.base of the target.
+# The whole tree is assembled here and copied in once, as a COPY stamps the directories it creates
+# with the build time.
 FROM ${JDK_IMAGE} AS jlink
+ARG SOURCE_DATE_EPOCH
+COPY --from=build /enclave /image/opt/enclave
 RUN jlink --add-modules java.base --strip-debug --no-header-files --no-man-pages --compress zip-6 \
-      --output /runtime
+      --output /image/opt/enclave/runtime && \
+    find /image -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
 
 FROM gcr.io/distroless/cc-debian13@sha256:809d04afa1be033c441f76bb0051878c342fb76d0ea236bc6dc94b655fa0fbd6 AS runtime
-COPY --from=build /enclave /opt/enclave
-COPY --from=jlink /runtime /opt/enclave/runtime
+COPY --from=jlink /image/ /
 
 # Local runs over TCP with the dev platform: docker build --target dev
 # The JVM flags and the class path must stay identical to the enclave stage below, so that this
