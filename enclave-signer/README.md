@@ -23,8 +23,7 @@ based on `distroless/cc`.
 
 Two builds of the same commit give the same image, and so the same PCR0. The jars are
 reproducible by Gradle's defaults, and the Dockerfile gives every file a fixed time
-(`SOURCE_DATE_EPOCH`, default 0). `docker/test-enclave-reproducible.sh` builds twice and fails if
-the images differ, and CI runs it. PCR0 also covers the Nitro CLI kernel and ramdisk blobs, so it
+(`SOURCE_DATE_EPOCH`, default 0). PCR0 also covers the Nitro CLI kernel and ramdisk blobs, so it
 only repeats with the same version of Nitro CLI.
 
 ## Command line
