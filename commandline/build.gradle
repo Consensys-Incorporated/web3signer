@@ -16,6 +16,7 @@ dependencies {
 
   implementation project(":common")
   implementation project(":core")
+  implementation project(":enclave-host")
   implementation project(":keystorage")
   implementation project(":slashing-protection")
   implementation project(":signing")
@@ -46,6 +47,7 @@ dependencies {
   testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine'
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 
+  testImplementation testFixtures(project(':enclave-host'))
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-junit-jupiter'
   testImplementation 'io.vertx:vertx-web'

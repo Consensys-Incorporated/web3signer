@@ -16,11 +16,30 @@ package tech.pegasys.web3signer.enclave.client;
 public class EnclaveUnavailableException extends RuntimeException {
   private static final long serialVersionUID = 1L;
 
+  private final boolean permanent;
+
   public EnclaveUnavailableException(final String message) {
     super(message);
+    this.permanent = false;
   }
 
   public EnclaveUnavailableException(final String message, final Throwable cause) {
+    this(message, cause, false);
+  }
+
+  public EnclaveUnavailableException(
+      final String message, final Throwable cause, final boolean permanent) {
     super(message, cause);
+    this.permanent = permanent;
+  }
+
+  /**
+   * Whether waiting and trying again cannot help: a connect failed for a reason other than a
+   * refusal, a timeout or a reset, such as a missing vsock driver, a denied permission or a host
+   * name that does not resolve. False when the enclave may just not be up yet, and whenever the
+   * reason is not known.
+   */
+  public boolean isPermanent() {
+    return permanent;
   }
 }

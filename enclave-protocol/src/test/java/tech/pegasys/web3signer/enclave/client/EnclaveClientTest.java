@@ -29,7 +29,9 @@ import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionExcept
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
@@ -232,7 +234,95 @@ class EnclaveClientTest {
           .isInstanceOf(IllegalArgumentException.class);
       assertThatThrownBy(() -> new EnclaveClient.Options(1, timeout))
           .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> new EnclaveClient.Options(1, Duration.ofSeconds(1), timeout))
+          .isInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  @Test
+  void connectsWithTheConnectTimeoutAndReadsWithTheRequestOrResponseTimeout() throws Exception {
+    final ScriptedTcpServer server = answeringServer(0);
+    final List<int[]> timeouts = new CopyOnWriteArrayList<>();
+    final EnclaveClient client =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              timeouts.add(new int[] {connectTimeout, ioTimeout});
+              return server.address().connect(connectTimeout, ioTimeout);
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(7), Duration.ofMillis(1500)));
+    client.sign(PUBLIC_KEY, root(1));
+    client.openProvisioningSession(Duration.ofSeconds(30)).close();
+    assertThat(timeouts).containsExactly(new int[] {1500, 7000}, new int[] {1500, 30_000});
+  }
+
+  @Test
+  void aConnectTimeoutIsReportedWithTheConnectTimeout() {
+    final EnclaveClient client =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              throw new SocketTimeoutException("Connect timed out");
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(10), Duration.ofMillis(300)));
+    assertThatThrownBy(client::status)
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .hasMessage("Could not connect to the enclave signer within 300 ms");
+    assertThatThrownBy(() -> client.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .hasMessage("Could not connect to the enclave signer within 300 ms");
+    // the permit was given back: a second request is not left waiting for a free connection
+    assertThatThrownBy(client::status)
+        .hasMessage("Could not connect to the enclave signer within 300 ms");
+  }
+
+  @Test
+  void aConnectThatCannotRecoverIsPermanentForRequestsAndProvisioning() {
+    final EnclaveClient unknownHost =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              throw new UnknownHostException("no-such-host");
+            },
+            EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(() -> unknownHost.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
+    assertThatThrownBy(unknownHost::status)
+        .hasMessage("Enclave signer unavailable")
+        .hasCauseInstanceOf(UnknownHostException.class)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
+    // the permit was given back
+    assertThatThrownBy(() -> unknownHost.sign(PUBLIC_KEY, root(1)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue());
+
+    final EnclaveClient refused =
+        client(
+            (connectTimeout, ioTimeout) -> {
+              throw new ConnectException("Connection refused");
+            },
+            EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(() -> refused.openProvisioningSession(Duration.ofSeconds(30)))
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+    assertThatThrownBy(refused::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+  }
+
+  @Test
+  void aRequestThatFailsAfterConnectingIsNotPermanent() throws IOException {
+    // answers nothing and closes: the connect worked, so the enclave may answer later
+    final ScriptedTcpServer server = server((scripted, connection, index) -> {});
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(client::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+  }
+
+  @Test
+  void oneTimeoutServesForConnectAndRequests() {
+    assertThat(new EnclaveClient.Options(1, Duration.ofSeconds(3)).connectTimeout())
+        .isEqualTo(Duration.ofSeconds(3));
   }
 
   // ------------------------------------------------------------------ closing

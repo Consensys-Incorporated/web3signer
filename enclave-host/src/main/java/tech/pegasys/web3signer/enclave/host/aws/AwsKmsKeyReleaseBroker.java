@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -54,6 +55,11 @@ import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   private static final Map<String, String> ENCRYPTION_CONTEXT =
       Map.of("purpose", "web3signer-enclave-bls-keys");
+
+  /** A KMS key or alias ARN, as --aws-kms-key-id may give it. */
+  private static final Pattern KMS_KEY_OR_ALIAS_ARN =
+      Pattern.compile(
+          "arn:[a-z0-9-]+:kms:(?<region>[a-z0-9-]+):\\d{12}:(?:key|alias)/[A-Za-z0-9/_-]+");
 
   private final KmsClient kms;
   private final StsClient sts;
@@ -97,6 +103,23 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     return create(keyArn(dek.keyId()).group("region"), null);
   }
 
+  /**
+   * The region of a KMS key or alias ARN, or empty for a bare key id or alias name.
+   *
+   * @throws IllegalArgumentException when {@code keyId} starts with {@code arn:} but is not a KMS
+   *     key or alias ARN
+   */
+  public static Optional<String> arnRegion(final String keyId) {
+    if (!keyId.startsWith("arn:")) {
+      return Optional.empty();
+    }
+    final Matcher arn = KMS_KEY_OR_ALIAS_ARN.matcher(keyId);
+    if (!arn.matches()) {
+      throw new IllegalArgumentException("Not a KMS key ARN: " + keyId);
+    }
+    return Optional.of(arn.group("region"));
+  }
+
   /** The root principal of the account that owns a KMS key ARN. */
   static String accountRootOf(final String keyArn) {
     final Matcher arn = keyArn(keyArn);
@@ -110,6 +133,11 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
       throw new IllegalArgumentException("Not a KMS key ARN: " + keyArn);
     }
     return arn;
+  }
+
+  /** Whether the key of {@code keyArn} is a multi-Region key, primary or replica. */
+  private static boolean isMultiRegion(final String keyArn) {
+    return keyArn(keyArn).group("keyId").startsWith("mrk-");
   }
 
   /** The regions the clients were built for. */
@@ -152,13 +180,23 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
         throw new IllegalStateException(
             "KMS returned a data key of " + plaintext.length + " bytes");
       }
-      return new DataKey(
-          plaintext,
+      final KeyBundle.Dek dek =
           new KeyBundle.Dek(
               KeyBundle.Provider.AWS_KMS,
               response.keyId(),
               ENCRYPTION_CONTEXT,
-              response.ciphertextBlob().asByteArray()));
+              response.ciphertextBlob().asByteArray());
+      // By the key ARN that KMS returns, so that an alias or a bare key id is covered too. Refused
+      // here and not only by assertEvidenceRequired, which runs on the enclave host, after the
+      // sealing was done.
+      if (isMultiRegion(dek.keyId())) {
+        throw new IllegalStateException(
+            "KMS key "
+                + dek.keyId()
+                + " is a multi-Region key, and its replicas have key policies the key policy"
+                + " check of provisioning can't see; seal with a single-Region key");
+      }
+      return new DataKey(plaintext, dek);
     } catch (final RuntimeException e) {
       Arrays.fill(plaintext, (byte) 0);
       throw e;
@@ -224,7 +262,7 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     // before any AWS call, so a key id that is not an ARN fails first
     final String accountRoot = accountRootOf(dek.keyId());
     // a replica in another region decrypts the same ciphertext under its own key policy
-    if (keyArn(dek.keyId()).group("keyId").startsWith("mrk-")) {
+    if (isMultiRegion(dek.keyId())) {
       throw new IllegalStateException(
           "The bundle's KMS key is a multi-Region key, and its replicas have key policies this"
               + " check can't see; seal with a single-Region key");

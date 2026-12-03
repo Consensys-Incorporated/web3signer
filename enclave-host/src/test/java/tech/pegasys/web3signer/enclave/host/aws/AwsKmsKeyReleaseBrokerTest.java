@@ -180,6 +180,29 @@ class AwsKmsKeyReleaseBrokerTest {
   }
 
   @Test
+  void newDataKeyRefusesAMultiRegionKeyByTheArnKmsReturns() {
+    // the broker was given a key id that does not show it, as an alias would not
+    final String multiRegion =
+        "arn:aws:kms:us-east-1:111122223333:key/mrk-1234abcd12ab34cd56ef1234567890ab";
+    final SdkBytes plaintext = SdkBytes.fromByteArray(filled32());
+    when(kms.generateDataKey(any(GenerateDataKeyRequest.class)))
+        .thenReturn(
+            GenerateDataKeyResponse.builder()
+                .keyId(multiRegion)
+                .plaintext(plaintext)
+                .ciphertextBlob(SdkBytes.fromByteArray(new byte[] {9}))
+                .build());
+    assertThatThrownBy(broker::newDataKey)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            "KMS key "
+                + multiRegion
+                + " is a multi-Region key, and its replicas have key policies the key policy"
+                + " check of provisioning can't see; seal with a single-Region key");
+    assertThat(plaintext.asByteArrayUnsafe()).containsOnly(0);
+  }
+
+  @Test
   void newDataKeyWipesThePlaintextWhenTheResponseIsIncomplete() {
     final SdkBytes plaintext = SdkBytes.fromByteArray(filled32());
     when(kms.generateDataKey(any(GenerateDataKeyRequest.class)))
@@ -720,6 +743,17 @@ class AwsKmsKeyReleaseBrokerTest {
         .isEmpty();
     assertThat(AwsKmsKeyReleaseBroker.roleOf("arn:aws:sts::111122223333:federated-user/x/s"))
         .isEmpty();
+  }
+
+  @Test
+  void arnRegionIsEmptyForABareKeyIdOrAlias() {
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion(KEY_ARN)).contains("us-east-1");
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion("arn:aws:kms:eu-west-1:111122223333:alias/test"))
+        .contains("eu-west-1");
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion("alias/test")).isEmpty();
+    assertThat(AwsKmsKeyReleaseBroker.arnRegion("1234abcd-12ab-34cd-56ef-1234567890ab")).isEmpty();
+    assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.arnRegion("arn:aws:s3:us-east-1:111:bucket/x"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
