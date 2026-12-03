@@ -35,6 +35,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -182,6 +183,8 @@ public class ImportKeystoresHandler implements Handler<RoutingContext> {
 
   private List<ImportKeystoreData> getKeystoreDataToProcess(
       final ImportKeystoresRequestBody requestBody, final Set<String> activePubKeys) {
+    // keys already loaded, plus the keys of earlier keystores of this request
+    final Set<String> knownPubKeys = new HashSet<>(activePubKeys);
     return IntStream.range(0, requestBody.getKeystores().size())
         .mapToObj(
             i -> {
@@ -204,7 +207,7 @@ public class ImportKeystoresHandler implements Handler<RoutingContext> {
                         "Failed to decrypt keystore: " + e.getMessage()));
               }
 
-              if (activePubKeys.contains(signer.getIdentifier())) {
+              if (!knownPubKeys.add(signer.getIdentifier())) {
                 return new ImportKeystoreData(
                     i, signer, null, new ImportKeystoreResult(DUPLICATE, null));
               }
