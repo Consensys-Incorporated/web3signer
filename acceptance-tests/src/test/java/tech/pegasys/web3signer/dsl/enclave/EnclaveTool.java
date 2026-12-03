@@ -12,6 +12,8 @@
  */
 package tech.pegasys.web3signer.dsl.enclave;
 
+import tech.pegasys.web3signer.dsl.utils.InstalledDistribution;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -25,9 +27,9 @@ import java.util.concurrent.TimeUnit;
  * Run outside the {@code acceptanceTest} task, it uses whatever {@code installDist} last built.
  */
 public class EnclaveTool {
-  private static final String EXECUTABLE = "build/install/web3signer/bin/web3signer";
   private static final long TIMEOUT_SECONDS = 60;
 
+  private final InstalledDistribution distribution = new InstalledDistribution();
   private final Path workDirectory;
 
   /** {@code workDirectory} holds the captured output of each run. */
@@ -50,12 +52,14 @@ public class EnclaveTool {
   }
 
   private Result run(final String command, final String... args) {
-    final List<String> commandLine = new ArrayList<>(List.of(executable(), "enclave", command));
+    final List<String> commandLine =
+        new ArrayList<>(List.of(distribution.executable().toString(), "enclave", command));
     commandLine.addAll(List.of(args));
+    Process process = null;
     try {
       final Path stdout = Files.createTempFile(workDirectory, command, ".out");
       final Path stderr = Files.createTempFile(workDirectory, command, ".err");
-      final Process process =
+      process =
           new ProcessBuilder(commandLine)
               .redirectOutput(stdout.toFile())
               .redirectError(stderr.toFile())
@@ -78,19 +82,11 @@ public class EnclaveTool {
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException(e);
-    }
-  }
-
-  // user.dir is the project root or acceptance-tests, as for Web3SignerProcessRunner
-  private String executable() {
-    final Path userDir = Path.of(System.getProperty("user.dir"));
-    for (final Path root : List.of(userDir, userDir.getParent())) {
-      final Path executable = root.resolve(EXECUTABLE);
-      if (Files.isExecutable(executable)) {
-        return executable.toString();
+    } finally {
+      // e.g. a run cancelled from the IDE, which would otherwise leave the command running
+      if (process != null && process.isAlive()) {
+        process.destroyForcibly();
       }
     }
-    throw new IllegalStateException(
-        EXECUTABLE + " does not exist. Make sure installDist task has been executed");
   }
 }

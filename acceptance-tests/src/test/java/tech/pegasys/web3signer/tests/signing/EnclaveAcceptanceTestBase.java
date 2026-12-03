@@ -29,7 +29,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.restassured.response.Response;
 import org.awaitility.Awaitility;
 
-/** Signing and health check assertions for Web3Signer with enclave keys. */
+/** Signing and health check helpers for Web3Signer with enclave keys. */
 public abstract class EnclaveAcceptanceTestBase extends SigningAcceptanceTestBase {
   protected static final String KEYS_CHECK = HealthCheckNames.KEYS_CHECK_ENCLAVE_BULK_LOADING;
   protected static final String ENCLAVE_CHECK = HealthCheckNames.ENCLAVE_SIGNER;

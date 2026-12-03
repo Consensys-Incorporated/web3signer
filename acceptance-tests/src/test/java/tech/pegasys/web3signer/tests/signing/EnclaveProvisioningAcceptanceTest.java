@@ -13,7 +13,6 @@
 package tech.pegasys.web3signer.tests.signing;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.containsInAnyOrder;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.spec.SpecMilestone;
@@ -30,15 +29,21 @@ import tech.pegasys.web3signer.enclave.signer.InProcessEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,6 +60,10 @@ import org.junit.jupiter.api.io.TempDir;
  */
 public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase {
   private static final Pattern BOOT_ID = Pattern.compile("(?m)^boot id (\\S+)$");
+  private static final int NONCE_SIZE = 12;
+  // DevKeyReleaseBroker wraps the data key with this as additional data
+  private static final byte[] DEV_DEK_AAD =
+      "web3signer-enclave-dev-dek".getBytes(StandardCharsets.US_ASCII);
 
   private final List<BLSKeyPair> keys = randomKeys(0, 3);
   private final SecureRandom random = new SecureRandom();
@@ -86,15 +95,11 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
     assertProvisioned(bundle, "3 loaded, 0 duplicates, 0 rejected of 3; the enclave holds 3 keys");
     final EnclaveTool.Result status = tool.status("--address", address(), "--min-keys", "3");
     assertThat(status.exitCode()).as(status.stderr()).isZero();
-    assertThat(status.stdout()).contains("platform dev", "keys 3");
+    assertThat(status.stdout().lines()).contains("platform dev", "keys 3");
 
     startWeb3Signer();
 
-    signer
-        .callApiPublicKeys(KeyType.BLS)
-        .then()
-        .statusCode(200)
-        .body("", containsInAnyOrder(publicKeys(keys)));
+    assertThat(signer.listPublicKeys(KeyType.BLS)).containsExactlyInAnyOrder(publicKeys(keys));
     for (final BLSKeyPair key : keys) {
       assertSignsWith(key, request);
     }
@@ -126,6 +131,8 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("UP");
     assertThat(HealthCheckResultUtil.getHealtcheckKeysLoaded(body, KEYS_CHECK)).isEqualTo(3);
+    // the load before provisioning failed; the reload clears its error
+    assertThat(HealthCheckResultUtil.getHealthcheckErrorCount(body, KEYS_CHECK)).isZero();
     assertThat(enclaveCheck(body).get("data").get("loaded-signers").asText()).isEqualTo("CURRENT");
   }
 
@@ -180,18 +187,58 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
     assertSignsWith(intactKey, request);
   }
 
+  @Test
+  void aSecretSealedUnderAnotherPublicKeyIsRejected() throws Exception {
+    final Bundle bundle = seal("bundle", keys);
+    final BLSKeyPair impersonated = keys.get(0);
+    sealSecretUnderPublicKey(bundle, keys.get(1), impersonated);
+
+    final EnclaveTool.Result result = provision(bundle);
+
+    assertThat(result.exitCode()).as(result.stdout() + result.stderr()).isEqualTo(1);
+    assertThat(result.stderr())
+        .contains("Provisioning incomplete: 2 loaded, 0 duplicates, 1 rejected of 3");
+    startWeb3Signer();
+    assertThat(signer.listPublicKeys(KeyType.BLS))
+        .containsExactlyInAnyOrder(publicKeys(keys.subList(1, 3)));
+  }
+
+  @Test
+  void aBundleWithTheWrongDataKeyLoadsNothingAndTheRightOneStillProvisions() throws Exception {
+    final Path masterKeyFile = newMasterKeyFile("master.key");
+    final Bundle other = seal("other", randomKeys(3, 2), masterKeyFile);
+    final Bundle bundle = seal("bundle", keys, masterKeyFile);
+    final Bundle wrongDataKey = withDataKeyOf(bundle, other);
+
+    final EnclaveTool.Result result = provision(wrongDataKey);
+
+    assertThat(result.exitCode()).as(result.stdout() + result.stderr()).isEqualTo(1);
+    assertThat(result.stderr())
+        .contains(
+            "The enclave loaded no key and rejected 3: the data key most likely does not match");
+    assertProvisioned(bundle, "3 loaded, 0 duplicates, 0 rejected of 3; the enclave holds 3 keys");
+    startWeb3Signer();
+    assertThat(signer.listPublicKeys(KeyType.BLS)).containsExactlyInAnyOrder(publicKeys(keys));
+    assertSignsWith(keys.get(0), request);
+  }
+
   private Bundle seal(final String name, final List<BLSKeyPair> keyPairs) throws IOException {
+    return seal(name, keyPairs, newMasterKeyFile(name + ".master.key"));
+  }
+
+  private Path newMasterKeyFile(final String name) throws IOException {
+    final byte[] masterKey = new byte[32];
+    random.nextBytes(masterKey);
+    return Files.writeString(workDirectory.resolve(name), HexFormat.of().formatHex(masterKey));
+  }
+
+  private Bundle seal(final String name, final List<BLSKeyPair> keyPairs, final Path masterKeyFile)
+      throws IOException {
     final Path directory = Files.createDirectory(workDirectory.resolve(name));
     final Path keystores = Files.createDirectory(directory.resolve("keystores"));
     final Path passwords = Files.createDirectory(directory.resolve("passwords"));
     keyPairs.forEach(key -> KeystoreUtil.createKeystore(key, keystores, passwords, "password"));
-    final byte[] masterKey = new byte[32];
-    random.nextBytes(masterKey);
-    final Bundle bundle =
-        new Bundle(
-            directory.resolve("bundle.json"),
-            Files.writeString(
-                directory.resolve("master.key"), HexFormat.of().formatHex(masterKey)));
+    final Bundle bundle = new Bundle(directory.resolve("bundle.json"), masterKeyFile);
 
     final EnclaveTool.Result result =
         tool.seal(
@@ -253,6 +300,58 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
         .filter(key -> key.getPublicKey().toBytesCompressed().equals(intactPublicKey))
         .findFirst()
         .orElseThrow();
+  }
+
+  /**
+   * Replaces the sealed secret of {@code publicKey}'s entry with {@code secret}'s, sealed under the
+   * bundle's data key, so that it decrypts but the secret does not match the public key.
+   */
+  private void sealSecretUnderPublicKey(
+      final Bundle bundle, final BLSKeyPair secret, final BLSKeyPair publicKey) throws Exception {
+    final ObjectMapper mapper = new ObjectMapper();
+    final JsonNode tree = mapper.readTree(bundle.file().toFile());
+    final Bytes pubKey = publicKey.getPublicKey().toBytesCompressed();
+    final ObjectNode entry =
+        StreamSupport.stream(tree.get("keys").spliterator(), false)
+            .map(ObjectNode.class::cast)
+            .filter(key -> Bytes.fromHexString(key.get("pubkey").asText()).equals(pubKey))
+            .findFirst()
+            .orElseThrow();
+    final byte[] nonce = new byte[NONCE_SIZE];
+    random.nextBytes(nonce);
+    final byte[] ciphertext =
+        aesGcm(Cipher.ENCRYPT_MODE, dataKey(bundle, tree), nonce, pubKey.toArray())
+            .doFinal(secret.getSecretKey().toBytes().toArrayUnsafe());
+    entry.put("nonce", Bytes.wrap(nonce).toHexString());
+    entry.put("ciphertext", Bytes.wrap(ciphertext).toHexString());
+    mapper.writeValue(bundle.file().toFile(), tree);
+  }
+
+  /** Opens the bundle's data key as the dev broker does. */
+  private byte[] dataKey(final Bundle bundle, final JsonNode tree) throws Exception {
+    final byte[] wrapped = Bytes.fromHexString(tree.get("dek").get("wrapped").asText()).toArray();
+    final byte[] masterKey =
+        HexFormat.of().parseHex(Files.readString(bundle.masterKeyFile()).trim());
+    return aesGcm(Cipher.DECRYPT_MODE, masterKey, Arrays.copyOf(wrapped, NONCE_SIZE), DEV_DEK_AAD)
+        .doFinal(wrapped, NONCE_SIZE, wrapped.length - NONCE_SIZE);
+  }
+
+  private Cipher aesGcm(final int mode, final byte[] key, final byte[] nonce, final byte[] aad)
+      throws Exception {
+    final Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");
+    gcm.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+    gcm.updateAAD(aad);
+    return gcm;
+  }
+
+  /** A copy of {@code bundle} that carries the data key of {@code other}. */
+  private Bundle withDataKeyOf(final Bundle bundle, final Bundle other) throws IOException {
+    final ObjectMapper mapper = new ObjectMapper();
+    final ObjectNode tree = (ObjectNode) mapper.readTree(bundle.file().toFile());
+    tree.set("dek", mapper.readTree(other.file().toFile()).get("dek"));
+    final Path file = workDirectory.resolve("wrong-data-key.json");
+    mapper.writeValue(file.toFile(), tree);
+    return new Bundle(file, bundle.masterKeyFile());
   }
 
   private void startWeb3Signer() throws Exception {

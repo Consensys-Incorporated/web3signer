@@ -16,6 +16,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import tech.pegasys.web3signer.dsl.signer.SignerConfiguration;
 import tech.pegasys.web3signer.dsl.tls.TlsCertificateDefinition;
+import tech.pegasys.web3signer.dsl.utils.InstalledDistribution;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -53,9 +54,10 @@ public class Web3SignerProcessRunner extends Web3SignerRunner {
     final StringJoiner javaOpts = new StringJoiner(" ");
 
     final String[] paramsAsArray = params.toArray(new String[0]);
-    final List<String> paramsWithCmd = Lists.asList(executableLocation(), paramsAsArray);
+    final List<String> paramsWithCmd =
+        Lists.asList(InstalledDistribution.EXECUTABLE, paramsAsArray);
 
-    final Path web3signerDir = getProjectRootPath();
+    final Path web3signerDir = new InstalledDistribution().projectRoot();
     LOG.info("Web3Signer process dir: {}", web3signerDir);
 
     final ProcessBuilder processBuilder =
@@ -88,20 +90,6 @@ public class Web3SignerProcessRunner extends Web3SignerRunner {
     }
   }
 
-  private Path getProjectRootPath() {
-    final Path userDir = Path.of(System.getProperty("user.dir"));
-    // project path from where build directory resolves.
-    // user.dir can either return projectRoot or projectRoot/acceptance-tests
-    if (userDir.resolve(executableLocation()).toFile().exists()) {
-      return userDir;
-    } else if (userDir.getParent().resolve(executableLocation()).toFile().exists()) {
-      return userDir.getParent();
-    } else {
-      throw new RuntimeException(
-          executableLocation() + " does not exist. Make sure installDist task has been executed");
-    }
-  }
-
   private String createTrustStoreOptions() {
     final StringJoiner javaOpts = new StringJoiner(" ");
     if (getSignerConfig().getOverriddenCaTrustStore().isPresent()) {
@@ -112,10 +100,6 @@ public class Web3SignerProcessRunner extends Web3SignerRunner {
       javaOpts.add("-Djavax.net.ssl.trustStorePassword=" + caTrustStore.getPassword());
     }
     return javaOpts.toString();
-  }
-
-  private String executableLocation() {
-    return "build/install/web3signer/bin/web3signer";
   }
 
   private void printOutput() {
