@@ -111,9 +111,12 @@ and where, and ends with what to check before you go on.
 | [3. Create the KMS keys](#3-create-the-kms-key) | Key administrator | Any machine with this repository | PCR0, instance id, the three role ARNs | `alias/w3s-enclave-debug` and `alias/w3s-enclave-prod`, which go to the operator |
 | [4. Seal](#4-seal-the-validator-keys) | Operator | Operator's machine | Keystores and passwords | `keys.bundle.json`, kept for now. `debug.bundle.json` and `check.bundle.json` go to the parent |
 | [5. Start and check the enclave](#5-start-the-enclave-and-load-the-keys) | Parent administrator | Parent | EIF, debug and check bundles | The key policy proven, an enclave with the throwaway keys running |
-| [6. Database](#6-create-the-slashing-protection-database) | RDS administrator, then parent administrator | Any machine, then parent | The parent's VPC and security group | The schema at version 12, the application password on the parent |
-| [7. Configure Web3Signer](#7-configure-and-start-web3signer) | Parent administrator | Parent | The database endpoint | `config.yaml`, signing tested with the throwaway keys |
-| [8. Run as services](#8-run-as-services) | Parent administrator | Parent | `keys.bundle.json` from the operator | Both units running with your real keys |
+| [6. Configure Web3Signer](#6-configure-and-start-web3signer) | Parent administrator | Parent | The slashing protection database | `config.yaml`, signing tested with the throwaway keys |
+| [7. Run as services](#7-run-as-services) | Parent administrator | Parent | `keys.bundle.json` from the operator | Both units running with your real keys |
+
+The slashing protection database is a prerequisite, not a step: it is the same PostgreSQL database
+as for any Web3Signer. The [appendix](#appendix-slashing-protection-database-on-amazon-rds) creates
+one on Amazon RDS.
 
 ## Before you start
 
@@ -128,8 +131,11 @@ Supported set-up:
 Have ready:
 
 - Your validator keystores (EIP-2335) and their passwords.
-- A PostgreSQL database the parent can reach (version 17 was tested), or the right to create one on
-  Amazon RDS.
+- A PostgreSQL database for slashing protection that the parent can reach over TLS (version 17 was
+  tested), with the Web3Signer schema at version 12, an application role, and its password in
+  `/etc/web3signer/web3signer.env` on the parent. The
+  [appendix](#appendix-slashing-protection-database-on-amazon-rds) creates one on Amazon RDS. A
+  replacement instance must use the same database.
 - Three IAM identities for the roles above, with the permissions listed in step 3.
 
 Sizing, as measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 keys in the enclave:
@@ -149,25 +155,40 @@ Sizing, as measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 ke
 
 ## Names
 
-The commands below use these variables. Set them in every shell you use and fill in the values in
-`<angle brackets>`. The commands work in bash and zsh.
+The commands below use these variables. Each role sets only its own, in every shell it uses, and
+fills in the values in `<angle brackets>`. The commands work in bash and zsh.
+
+Everyone:
 
 ```bash
 export AWS_REGION=<region>                       # region of the instance and of the KMS keys
-ACCOUNT=<account id>
+```
+
+Parent administrator:
+
+```bash
 ENCLAVE_NAME=web3signer-enclave
 ENCLAVE=vsock:16:5000                            # enclave CID 16, signer port 5000
 EIF=/opt/web3signer-enclave/web3signer-enclave.eif
 BUNDLE=/etc/web3signer-enclave/keys.bundle.json
 W3S=/opt/web3signer/bin/web3signer
+```
+
+KMS key administrator:
+
+```bash
+ACCOUNT=<account id>
 export ADMIN_ARN=<ARN of the KMS key administrator role>
 export OPERATOR_ARN=<ARN of the sealing operator role>
 export PARENT_ROLE_ARN=arn:aws:iam::${ACCOUNT}:role/<role of the parent instance profile>   # braces: zsh reads $ACCOUNT:r as a modifier
-INSTANCE_ID=<instance id of the parent instance>
+INSTANCE_ID=<instance id of the parent instance, from step 1>
+PCR0=<PCR0 of the enclave image, from step 2>
 ```
 
 `PARENT_ROLE_ARN` is the IAM role of the instance profile, not the session ARN that
 `aws sts get-caller-identity` prints on the instance (`…:assumed-role/<role>/<instance id>`).
+
+The operator needs only `AWS_REGION`, and the AWS profile of step 4.
 
 If you paste commands into a terminal that wraps long lines, for example an SSM Session Manager
 session, paste one command at a time. A command broken across lines with `\` needs Unix line endings
@@ -242,8 +263,8 @@ so Web3Signer in a container cannot reach the enclave.
 **Who:** parent administrator, or a trusted builder in production · **Where:** the parent instance,
 or a trusted build machine
 
-The enclave image must be built on a machine with `nitro-cli`; the Web3Signer distribution can also be built elsewhere and copied over.
-In production, build the image from a reviewed tag on a machine the key administrator trusts, and
+The enclave image must be built on a machine with `nitro-cli`; the Web3Signer distribution can also
+be built elsewhere and copied over. In production, build the image from a reviewed tag on a machine the key administrator trusts, and
 copy the EIF to the parent: the key administrator approves whatever PCR0 the builder reports.
 
 1. Build and install the distribution:
@@ -271,13 +292,14 @@ copy the EIF to the parent: the key administrator approves whatever PCR0 the bui
 
    Keep the EIF out of `/tmp`: on Amazon Linux 2023 it is held in memory.
 
-3. Read the measurement of the image:
+3. Read the measurement of the image and send it to the key administrator, who sets it as `PCR0`:
 
    ```bash
-   nitro-cli describe-eif --eif-path "$EIF" | jq -r '.Measurements.PCR0'
+   PCR0=$(nitro-cli describe-eif --eif-path "$EIF" | jq -r '.Measurements.PCR0')
+   echo "$PCR0"
    ```
 
-   Write the PCR0 down. It identifies this exact image, and every rebuild changes it. An enclave
+   The PCR0 identifies this exact image, and every rebuild changes it. An enclave
    started from this EIF in production mode reports exactly this value; in debug mode it reports 96
    zeros.
 
@@ -291,6 +313,16 @@ copy the EIF to the parent: the key administrator approves whatever PCR0 the bui
 
 **Who:** KMS key administrator · **Where:** any machine with this repository checked out
 
+You create two keys:
+
+- a **debug key** whose PCR0 is 96 zeros and that is not pinned to an instance, for a trial with
+  throwaway keys: any debug enclave started by the parent role can open it;
+- a **production key** with the PCR0 of your image and the PCR4 of your parent instance.
+
+Two rules before you start: `ADMIN_ARN` must be a dedicated IAM role that you never delete, and
+`OPERATOR_ARN` must not be the parent role. [What the key policy allows](#what-the-key-policy-allows)
+explains both.
+
 Who needs which permission:
 
 | Identity | In an IAM policy | From the key policy |
@@ -301,39 +333,6 @@ Who needs which permission:
 
 An alias needs both sides: IAM for the alias, the key policy for the key
 ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/alias-access.html)).
-
-The policy template `deployments/aws-nitro/kms-key-policy.json.tmpl` has four statements and no
-statement that delegates to IAM, so only the principals it names can use the key:
-
-- `KeyAdministration` gives `ADMIN_ARN` the management actions, and no use of the key.
-- `SealWithADataKey` lets `OPERATOR_ARN` create data keys with the encryption context
-  `purpose=web3signer-enclave-bls-keys`. The operator cannot decrypt them later.
-- `DecryptOnlyForTheMeasuredEnclave` lets `PARENT_ROLE_ARN` decrypt a data key only with that
-  encryption context and only for an attestation document whose PCR0 and PCR4 equal the policy's.
-  PCR0 names the image and PCR4 the parent instance. KMS then encrypts the answer to the enclave's
-  own key.
-- `NoGrantsExceptByTheKeyAdministrator` refuses `kms:CreateGrant` to everyone but `ADMIN_ARN`. A
-  grant carries no attestation condition, so a principal that could create one could give itself
-  `Decrypt` without an enclave, even if someone later adds a statement that lets IAM policies apply
-  to the key.
-
-`OPERATOR_ARN` must not be the parent role.
-
-`ADMIN_ARN` is the only principal that can ever change the key policy. Make it a dedicated IAM role
-that you never delete. If it is deleted or recreated, a new role with the same name is a different
-principal, and nobody can change the policy again without AWS Support. The next image rebuild or
-instance move then leaves you with no keys until you seal them again under a new KMS key.
-
-You create two keys:
-
-- a **debug key** whose PCR0 is 96 zeros and that is not pinned to an instance, for a trial with
-  throwaway keys: any debug enclave started by the parent role can open it;
-- a **production key** with the PCR0 of your image and the PCR4 of your parent instance.
-
-PCR4 is the SHA-384 of 48 zero bytes followed by the instance id
-([reference](https://docs.aws.amazon.com/enclaves/latest/user/set-up-attestation.html#pcr4)). It
-pins the production key to one instance: a replacement instance gets nothing until you move the
-policy to it, as in [Operate](#operate).
 
 1. Create the helpers that fill in the template. `envsubst` comes with the `gettext` package:
 
@@ -362,10 +361,10 @@ policy to it, as in [Operate](#operate).
    aws kms create-alias --alias-name alias/w3s-enclave-debug --target-key-id "$id"
    ```
 
-3. Create the production key with the PCR0 of step 2 and the PCR4 of the parent instance:
+3. Create the production key with the PCR0 of the image and the PCR4 of the parent instance:
 
    ```bash
-   policy w3s-enclave-prod "<PCR0 of your image>" "$(pcr4 "$INSTANCE_ID")"
+   policy w3s-enclave-prod "$PCR0" "$(pcr4 "$INSTANCE_ID")"
    id=$(aws kms create-key --description "web3signer enclave signer: production" \
           --policy file://w3s-enclave-prod-policy.json --query KeyMetadata.KeyId --output text)
    aws kms create-alias --alias-name alias/w3s-enclave-prod --target-key-id "$id"
@@ -390,6 +389,7 @@ Options:
   allows `kms:Decrypt` on that key; neither policy is enough alone
   ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-modifying-external-accounts.html)).
   Pass `seal` the key or alias ARN, not `alias/…`, which KMS resolves only in the caller's account.
+  This has not been tried with this deployment.
 
 **Before you go on:**
 
@@ -397,14 +397,42 @@ Options:
   `alias/w3s-enclave-prod`.
 - [ ] You have kept the production key id.
 - [ ] The operator has both aliases.
-  This has not been tried with this deployment.
+
+
+### What the key policy allows
+
+The policy template `deployments/aws-nitro/kms-key-policy.json.tmpl` has four statements and no
+statement that delegates to IAM, so only the principals it names can use the key:
+
+- `KeyAdministration` gives `ADMIN_ARN` the management actions, and no use of the key.
+- `SealWithADataKey` lets `OPERATOR_ARN` create data keys with the encryption context
+  `purpose=web3signer-enclave-bls-keys`. The operator cannot decrypt them later.
+- `DecryptOnlyForTheMeasuredEnclave` lets `PARENT_ROLE_ARN` decrypt a data key only with that
+  encryption context and only for an attestation document whose PCR0 and PCR4 equal the policy's.
+  PCR0 names the image and PCR4 the parent instance. KMS then encrypts the answer to the enclave's
+  own key.
+- `NoGrantsExceptByTheKeyAdministrator` refuses `kms:CreateGrant` to everyone but `ADMIN_ARN`. A
+  grant carries no attestation condition, so a principal that could create one could give itself
+  `Decrypt` without an enclave, even if someone later adds a statement that lets IAM policies apply
+  to the key.
+
+`OPERATOR_ARN` must not be the parent role, or the parent could seal keys itself.
+
+`ADMIN_ARN` is the only principal that can ever change the key policy. If it is deleted or
+recreated, a new role with the same name is a different principal, and nobody can change the policy
+again without AWS Support. The next image rebuild or instance move then leaves you with no keys
+until you seal them again under a new KMS key.
+
+PCR4 is the SHA-384 of 48 zero bytes followed by the instance id
+([reference](https://docs.aws.amazon.com/enclaves/latest/user/set-up-attestation.html#pcr4)). It
+pins the production key to one instance: a replacement instance gets nothing until you move the
+policy to it, as in [Operate](#operate).
 
 ## 4. Seal the validator keys
 
 **Who:** operator · **Where:** a machine you trust that holds the keystores
 
-**Never seal on the
-parent instance**: while sealing, the BLS secrets and the plaintext data key are in memory together,
+**Never seal on the parent instance**: while sealing, the BLS secrets and the plaintext data key are in memory together,
 and the parent must never see either. The key policy stops the parent role from creating data keys,
 but not an operator who logs in on the parent with their own credentials.
 
@@ -444,7 +472,7 @@ The bundle must hold every key the enclave should sign with: after each restart 
 only `$BUNDLE`. To add keys later, seal all of them, old and new, into a new bundle.
 
 For the checks in step 5, also seal throwaway keys: one bundle under the debug key for the trial,
-and one under the production key for the production checks and the signing test of step 7.
+and one under the production key for the production checks and the signing test of step 6.
 `--raw-keys-file` reads one hex secret per line and is meant for test keys only:
 
 ```bash
@@ -462,7 +490,7 @@ are skipped with a warning. It prints the number of keys and the KMS key ARN, ne
 
 A bundle holds no plaintext secret and can live on the parent's disk. Copy `debug.bundle.json` and
 `check.bundle.json` to the parent's home directory now. Keep `keys.bundle.json` on the operator's
-machine until the production checks of step 5 have passed; step 8 installs it.
+machine until the production checks of step 5 have passed; step 7 installs it.
 
 **Before you go on:**
 
@@ -556,8 +584,8 @@ keys reach the parent only once all of them have passed.
    `~/changed.eif` and the image `web3signer-enclave:changed`.
 
 3. Terminate the test enclave, then start the production enclave again with the commands of item 1
-   and load the check bundle. Leave it running: step 7 tests Web3Signer against these throwaway
-   keys, and step 8 replaces the enclave with one that holds your real keys.
+   and load the check bundle. Leave it running: step 6 tests Web3Signer against these throwaway
+   keys, and step 7 replaces the enclave with one that holds your real keys.
 
 **Before you go on:**
 
@@ -567,106 +595,7 @@ keys reach the parent only once all of them have passed.
 - [ ] `$W3S enclave status --address=$ENCLAVE --min-keys=100` passes against a production-mode
   enclave.
 
-## 6. Create the slashing protection database
-
-**Who:** an identity that may manage RDS and security groups, then the parent administrator ·
-**Where:** any machine with the AWS CLI, then the parent instance
-
-Nothing here is specific to Nitro; any PostgreSQL the parent
-can reach over TLS works the same way.
-
-1. Create the database in the parent's VPC, reachable only from the parent's security group. Use
-   the Availability Zone of the parent: the database round trip is on every slashable signature.
-
-   ```bash
-   VPC_ID=<VPC of the parent instance>
-   AZ=<Availability Zone of the parent instance>
-   PARENT_SG=<security group of the parent instance>
-
-   DB_SG=$(aws ec2 create-security-group --group-name w3s-slashing-db \
-     --description "Web3Signer slashing protection DB" --vpc-id "$VPC_ID" --query GroupId --output text)
-   aws ec2 authorize-security-group-ingress --group-id "$DB_SG" --protocol tcp --port 5432 \
-     --source-group "$PARENT_SG"
-
-   aws rds create-db-subnet-group --db-subnet-group-name w3s-slashing \
-     --db-subnet-group-description "Web3Signer slashing protection DB" \
-     --subnet-ids $(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC_ID" \
-                      --query 'Subnets[].SubnetId' --output text)
-
-   PG_VERSION=$(aws rds describe-db-engine-versions --engine postgres \
-     --query 'DBEngineVersions[?starts_with(EngineVersion, `17.`)].EngineVersion | [-1]' --output text)
-   (umask 077; openssl rand -hex 24 > rds-master-password)
-
-   aws rds create-db-instance --db-instance-identifier w3s-slashing \
-     --engine postgres --engine-version "$PG_VERSION" --db-instance-class db.t4g.medium \
-     --allocated-storage 20 --storage-type gp3 --storage-encrypted \
-     --db-name web3signer --master-username w3sadmin --master-user-password "$(cat rds-master-password)" \
-     --vpc-security-group-ids "$DB_SG" --db-subnet-group-name w3s-slashing --availability-zone "$AZ" \
-     --no-publicly-accessible --no-multi-az --backup-retention-period 7
-   aws rds wait db-instance-available --db-instance-identifier w3s-slashing
-   aws rds describe-db-instances --db-instance-identifier w3s-slashing \
-     --query 'DBInstances[0].Endpoint.Address' --output text
-   ```
-
-   A DB subnet group needs subnets in at least two Availability Zones. RDS for PostgreSQL 15 and
-   later refuses connections without TLS by default.
-
-2. On the parent, load the schema and create the application role. `psql` and Flyway run from their
-   Docker images; the migration files come with the Web3Signer distribution:
-
-   ```bash
-   DB_HOST=<endpoint printed above>
-   export PGPASSWORD=<content of rds-master-password>
-   APP_PASSWORD=$(openssl rand -hex 24)
-   curl -fsS https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem |
-     sudo install -m 0644 /dev/stdin /etc/web3signer/rds-global-bundle.pem
-
-   psql_rds() {
-     docker run --rm -i -e PGPASSWORD -v /etc/web3signer/rds-global-bundle.pem:/rds.pem:ro postgres:17 \
-       psql "host=$DB_HOST port=5432 dbname=web3signer user=w3sadmin sslmode=verify-full sslrootcert=/rds.pem" \
-       -v ON_ERROR_STOP=1 "$@"
-   }
-
-   # the password goes through stdin, so it never shows in the process list
-   printf "CREATE ROLE web3signer LOGIN PASSWORD '%s';\n" "$APP_PASSWORD" | psql_rds
-   psql_rds -c "GRANT CONNECT ON DATABASE web3signer TO web3signer"
-
-   flyway_rds() {
-     FLYWAY_PASSWORD="$PGPASSWORD" docker run --rm -e FLYWAY_PASSWORD \
-       -v /opt/web3signer/migrations/postgresql:/flyway/sql:ro \
-       -v /etc/web3signer/rds-global-bundle.pem:/rds.pem:ro flyway/flyway \
-       -url="jdbc:postgresql://$DB_HOST:5432/web3signer?sslmode=verify-full&sslrootcert=/rds.pem" \
-       -user=w3sadmin -locations=filesystem:/flyway/sql migrate
-   }
-   flyway_rds
-
-   # the default privileges cover tables and sequences that later migrations create
-   psql_rds -c "GRANT USAGE ON SCHEMA public TO web3signer" \
-            -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO web3signer" \
-            -c "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO web3signer" \
-            -c "ALTER DEFAULT PRIVILEGES FOR ROLE w3sadmin IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO web3signer" \
-            -c "ALTER DEFAULT PRIVILEGES FOR ROLE w3sadmin IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO web3signer" \
-            -c "REVOKE ALL ON flyway_schema_history FROM web3signer" \
-            -c "SELECT version FROM database_version WHERE id = 1"          # 12
-   ```
-
-   Web3Signer refuses to start unless the schema version is 12.
-
-3. Store the application password where only the service can read it:
-
-   ```bash
-   printf 'WEB3SIGNER_ETH2_SLASHING_PROTECTION_DB_PASSWORD=%s\n' "$APP_PASSWORD" |
-     sudo install -m 0640 -o root -g web3signer /dev/stdin /etc/web3signer/web3signer.env
-   ```
-
-**Before you go on:**
-
-- [ ] The last `psql_rds` command printed `12`.
-- [ ] `/etc/web3signer/web3signer.env` is mode 0640, owner `root`, group `web3signer`, and
-  `/etc/web3signer/rds-global-bundle.pem` is mode 0644.
-- [ ] `rds-master-password` is kept somewhere safe: upgrades need it to run Flyway.
-
-## 7. Configure and start Web3Signer
+## 6. Configure and start Web3Signer
 
 **Who:** parent administrator · **Where:** the parent instance
 
@@ -674,6 +603,7 @@ can reach over TLS works the same way.
    database endpoint:
 
    ```bash
+   DB_HOST=<database endpoint>
    sudo install -m 0644 ~/web3signer/deployments/aws-nitro/config.yaml.example /etc/web3signer/config.yaml
    sudo sed -i "s/<db-host>/$DB_HOST/" /etc/web3signer/config.yaml
    grep db-url /etc/web3signer/config.yaml
@@ -746,7 +676,7 @@ can reach over TLS works the same way.
 - [ ] The RANDAO reveal returned a signature, and the two attestations returned `200` then `412`.
 - [ ] Web3Signer is stopped.
 
-## 8. Run as services
+## 7. Run as services
 
 **Who:** parent administrator · **Where:** the parent instance
 
@@ -853,7 +783,8 @@ never leaves you without keys, and you can go back to the old EIF until the last
    `put-key-policy` takes the key id or ARN, not an alias:
 
    ```bash
-   policy w3s-enclave-prod "<old PCR0>,<new PCR0>" "$(pcr4 "$INSTANCE_ID")"
+   NEW_PCR0=<PCR0 of the new image>
+   policy w3s-enclave-prod "$PCR0,$NEW_PCR0" "$(pcr4 "$INSTANCE_ID")"
    id=$(aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId --output text)
    aws kms put-key-policy --key-id "$id" --policy-name default --policy file://w3s-enclave-prod-policy.json
    ```
@@ -867,8 +798,13 @@ never leaves you without keys, and you can go back to the old EIF until the last
    $W3S enclave status --address=$ENCLAVE --wait-seconds=60 --min-keys=<number of your keys>
    ```
 
-4. **Key administrator:** write the policy with the new PCR0 only, with the commands of item 2 and
-   `"<new PCR0>"`.
+4. **Key administrator:** write the policy with the new PCR0 only, then `put-key-policy` as in
+   item 2:
+
+   ```bash
+   PCR0=$NEW_PCR0
+   policy w3s-enclave-prod "$PCR0" "$(pcr4 "$INSTANCE_ID")"
+   ```
 
 ### Move to another instance
 
@@ -886,7 +822,8 @@ The bundle stays valid.
    `put-key-policy` as in [Switch to a new enclave image](#switch-to-a-new-enclave-image):
 
    ```bash
-   policy w3s-enclave-prod "<PCR0>" "$(pcr4 <new instance id>)"
+   INSTANCE_ID=<new instance id>
+   policy w3s-enclave-prod "$PCR0" "$(pcr4 "$INSTANCE_ID")"
    ```
 
    Until then `provision` on the new instance gets `AccessDeniedException`.
@@ -895,13 +832,13 @@ The bundle stays valid.
    distribution as in step 2, and copy the EIF, `/etc/web3signer` and the bundle from the old
    instance. Use the same EIF rather than building it again, since a rebuild changes the PCR0. The
    copied `config.yaml` points at the same slashing protection database. Then install the units as
-   in step 8.
+   in step 7.
 
 ### Upgrade Web3Signer
 
 1. **Parent administrator:** install the new distribution into an empty `/opt/web3signer`, as in
    step 2.
-2. Apply any new migrations with `flyway_rds` from step 6. It needs `DB_HOST` and `PGPASSWORD`.
+2. Apply any new migrations with `flyway_rds` from the [database appendix](#appendix-slashing-protection-database-on-amazon-rds). It needs `DB_HOST` and `PGPASSWORD`.
 3. Restart Web3Signer:
 
    ```bash
@@ -962,6 +899,105 @@ What to watch:
 | Signing returns 503 `Signer unavailable` while the enclave is down or restarting | The enclave is gone, or it was restarted and its keys are not loaded yet. Web3Signer logs one warning per request with the cause, `Failed request: <url> (503): Signer unavailable: <cause>` | Wait for `web3signer-enclave.service`; `/healthcheck` shows `enclave-signer` UP again once the keys are loaded. Web3Signer needs no restart |
 | Web3Signer cannot reach the database | Security group, subnet routing, or a host name that does not match the certificate | Use the RDS endpoint name, never an IP address, with `sslmode=verify-full` |
 | Web3Signer reports a database version error | Migrations missing | Run Flyway again. The version must be 12 |
+
+## Appendix: slashing protection database on Amazon RDS
+
+**Who:** an identity that may manage RDS and security groups, then the parent administrator ·
+**Where:** any machine with the AWS CLI, then the parent instance
+
+Nothing here is specific to Nitro or to the enclave's KMS keys;
+any PostgreSQL the parent can reach over TLS works the same way. Do this before step 6.
+
+1. Create the database in the parent's VPC, reachable only from the parent's security group. Use
+   the Availability Zone of the parent: the database round trip is on every slashable signature.
+
+   ```bash
+   VPC_ID=<VPC of the parent instance>
+   AZ=<Availability Zone of the parent instance>
+   PARENT_SG=<security group of the parent instance>
+
+   DB_SG=$(aws ec2 create-security-group --group-name w3s-slashing-db \
+     --description "Web3Signer slashing protection DB" --vpc-id "$VPC_ID" --query GroupId --output text)
+   aws ec2 authorize-security-group-ingress --group-id "$DB_SG" --protocol tcp --port 5432 \
+     --source-group "$PARENT_SG"
+
+   aws rds create-db-subnet-group --db-subnet-group-name w3s-slashing \
+     --db-subnet-group-description "Web3Signer slashing protection DB" \
+     --subnet-ids $(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC_ID" \
+                      --query 'Subnets[].SubnetId' --output text)
+
+   PG_VERSION=$(aws rds describe-db-engine-versions --engine postgres \
+     --query 'DBEngineVersions[?starts_with(EngineVersion, `17.`)].EngineVersion | [-1]' --output text)
+   (umask 077; openssl rand -hex 24 > rds-master-password)
+
+   aws rds create-db-instance --db-instance-identifier w3s-slashing \
+     --engine postgres --engine-version "$PG_VERSION" --db-instance-class db.t4g.medium \
+     --allocated-storage 20 --storage-type gp3 --storage-encrypted \
+     --db-name web3signer --master-username w3sadmin --master-user-password "$(cat rds-master-password)" \
+     --vpc-security-group-ids "$DB_SG" --db-subnet-group-name w3s-slashing --availability-zone "$AZ" \
+     --no-publicly-accessible --no-multi-az --backup-retention-period 7
+   aws rds wait db-instance-available --db-instance-identifier w3s-slashing
+   aws rds describe-db-instances --db-instance-identifier w3s-slashing \
+     --query 'DBInstances[0].Endpoint.Address' --output text
+   ```
+
+   A DB subnet group needs subnets in at least two Availability Zones. RDS for PostgreSQL 15 and
+   later refuses connections without TLS by default.
+
+2. On the parent, load the schema and create the application role. `psql` and Flyway run from their
+   Docker images; the migration files come with the Web3Signer distribution:
+
+   ```bash
+   DB_HOST=<endpoint printed above>
+   export PGPASSWORD=<content of rds-master-password>
+   APP_PASSWORD=$(openssl rand -hex 24)
+   curl -fsS https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem |
+     sudo install -m 0644 /dev/stdin /etc/web3signer/rds-global-bundle.pem
+
+   psql_rds() {
+     docker run --rm -i -e PGPASSWORD -v /etc/web3signer/rds-global-bundle.pem:/rds.pem:ro postgres:17 \
+       psql "host=$DB_HOST port=5432 dbname=web3signer user=w3sadmin sslmode=verify-full sslrootcert=/rds.pem" \
+       -v ON_ERROR_STOP=1 "$@"
+   }
+
+   # the password goes through stdin, so it never shows in the process list
+   printf "CREATE ROLE web3signer LOGIN PASSWORD '%s';\n" "$APP_PASSWORD" | psql_rds
+   psql_rds -c "GRANT CONNECT ON DATABASE web3signer TO web3signer"
+
+   flyway_rds() {
+     FLYWAY_PASSWORD="$PGPASSWORD" docker run --rm -e FLYWAY_PASSWORD \
+       -v /opt/web3signer/migrations/postgresql:/flyway/sql:ro \
+       -v /etc/web3signer/rds-global-bundle.pem:/rds.pem:ro flyway/flyway \
+       -url="jdbc:postgresql://$DB_HOST:5432/web3signer?sslmode=verify-full&sslrootcert=/rds.pem" \
+       -user=w3sadmin -locations=filesystem:/flyway/sql migrate
+   }
+   flyway_rds
+
+   # the default privileges cover tables and sequences that later migrations create
+   psql_rds -c "GRANT USAGE ON SCHEMA public TO web3signer" \
+            -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO web3signer" \
+            -c "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO web3signer" \
+            -c "ALTER DEFAULT PRIVILEGES FOR ROLE w3sadmin IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO web3signer" \
+            -c "ALTER DEFAULT PRIVILEGES FOR ROLE w3sadmin IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO web3signer" \
+            -c "REVOKE ALL ON flyway_schema_history FROM web3signer" \
+            -c "SELECT version FROM database_version WHERE id = 1"          # 12
+   ```
+
+   Web3Signer refuses to start unless the schema version is 12.
+
+3. Store the application password where only the service can read it:
+
+   ```bash
+   printf 'WEB3SIGNER_ETH2_SLASHING_PROTECTION_DB_PASSWORD=%s\n' "$APP_PASSWORD" |
+     sudo install -m 0640 -o root -g web3signer /dev/stdin /etc/web3signer/web3signer.env
+   ```
+
+**When you are done:**
+
+- [ ] The last `psql_rds` command printed `12`.
+- [ ] `/etc/web3signer/web3signer.env` is mode 0640, owner `root`, group `web3signer`, and
+  `/etc/web3signer/rds-global-bundle.pem` is mode 0644.
+- [ ] `rds-master-password` is kept somewhere safe: upgrades need it to run Flyway.
 
 ## Reference
 
