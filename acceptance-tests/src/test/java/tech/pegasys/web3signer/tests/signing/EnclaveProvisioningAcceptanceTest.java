@@ -57,6 +57,7 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
   private static final Pattern BOOT_ID = Pattern.compile("(?m)^boot id (\\S+)$");
 
   private final List<BLSKeyPair> keys = randomKeys(0, 3);
+  private final SecureRandom random = new SecureRandom();
   private final Eth2SigningRequestBody request =
       Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK);
 
@@ -185,7 +186,7 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
     final Path passwords = Files.createDirectory(directory.resolve("passwords"));
     keyPairs.forEach(key -> KeystoreUtil.createKeystore(key, keystores, passwords, "password"));
     final byte[] masterKey = new byte[32];
-    new SecureRandom().nextBytes(masterKey);
+    random.nextBytes(masterKey);
     final Bundle bundle =
         new Bundle(
             directory.resolve("bundle.json"),
