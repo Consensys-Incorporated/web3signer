@@ -71,8 +71,10 @@ From step 2 on, also set `PCR0`, the image measurement that step gives, in every
 `aws sts get-caller-identity` prints on the instance (`…:assumed-role/<role>/<instance id>`).
 `ADMIN_ARN` is the role your AWS credentials on your machine use. `aws sts get-caller-identity`
 there prints `…:assumed-role/<name>/…`, and
-`aws iam get-role --role-name <name> --query Role.Arn --output text` prints its ARN, with the path
-that an IAM Identity Center role has.
+`aws iam get-role --role-name <name> --query Role.Arn --output text` prints its ARN. If you may not
+call `iam:GetRole`, an IAM Identity Center role's ARN is
+`arn:aws:iam::<account>:role/aws-reserved/sso.amazonaws.com/<region>/<name>`, without the region
+part when Identity Center is hosted in `us-east-1`.
 
 `ADMIN_ARN` is the only role that can ever change the key policy. Never delete it. For an IAM
 Identity Center role, never remove the last assignment of its permission set: the role is then
@@ -341,7 +343,7 @@ On the instance.
 2. Start Web3Signer in the foreground, as the service will run it:
 
    ```bash
-   sudo systemd-run --pty --quiet --uid=web3signer --gid=web3signer \
+   sudo systemd-run --pty --quiet --collect --uid=web3signer --gid=web3signer \
      -p EnvironmentFile=/etc/web3signer/web3signer.env \
      -p Environment=JAVA_HOME=/usr/lib/jvm/java-25-amazon-corretto.x86_64 \
      $W3S --config-file=/etc/web3signer/config.yaml eth2
@@ -404,10 +406,10 @@ sequence when the enclave stops. `web3signer.service` starts Web3Signer once the
 What happens next:
 
 - **On a reboot**, the enclave is started and provisioned before Web3Signer starts.
-- **When the enclave stops**, a new one is started and provisioned about 10 to 15 s later.
+- **When the enclave stops**, a new one is started and provisioned about 15 to 20 s later.
   Web3Signer keeps running; signing answers 503 `Signer unavailable` until the keys are back.
-- **Web3Signer reloads its signers by itself** within about 10 s of the enclave restarting or
-  gaining keys. You never need to restart Web3Signer or call `/reload` for enclave keys.
+- **Web3Signer reloads its signers by itself** within about 10 s of the enclave getting keys, after
+  a restart or a `provision`. You never need to restart Web3Signer or call `/reload` for enclave keys.
 
 **Before you go on:**
 
@@ -431,7 +433,7 @@ What happens next:
    sudo systemctl restart web3signer-enclave                       # to remove keys
    ```
 
-   Web3Signer picks up the change within about 10 s.
+   Web3Signer picks up the change within about 10 s of `provision`, or 20 s of the restart.
 
 When a key leaves the enclave while Web3Signer runs, Web3Signer disables it in the slashing
 protection database, as it does for a keystore removed before a `/reload`. A key you seal in again
@@ -526,7 +528,7 @@ the enclave: switch to an enclave image built from the same release, as above.
 - `/healthcheck` has an `enclave-signer` check with the enclave's `keys`, `boot-id` and
   `loaded-signers`. It is UP when the enclave answers, holds keys, and `loaded-signers` is `CURRENT`
   or `KEYS_ADDED`. It is DOWN otherwise, and `/healthcheck` then answers 503. That includes about
-  10 s after every enclave restart. It reports the `error` `Signer unavailable` when the enclave
+  20 s after every enclave restart. It reports the `error` `Signer unavailable` when the enclave
   does not answer.
 - `loaded-signers` is `CURRENT` when Web3Signer's signers match the enclave's keys. `KEYS_ADDED`,
   `RESTARTED` or `NOT_LOADED` for more than about 15 s means the enclave is not provisioned or not
