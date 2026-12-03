@@ -397,9 +397,8 @@ jobs:
           PRIMARY_TAG="${IMAGE_NAME}:${PUBLISH_VERSION}${SUFFIX}"
           TAGS="$PRIMARY_TAG"
           # `latest` follows final releases only: not master builds (develop) or release candidates,
-          # matching the pre-release rule of the release job. The enclave image gets none: a new
-          # image has a new PCR0, which KMS refuses until the operator updates the key policy.
-          if [ "$VARIANT" != "enclave" ] && [ "$PUBLISH_VERSION" != "develop" ] && [[ "$PUBLISH_VERSION" != *-RC* ]]; then
+          # matching the pre-release rule of the release job
+          if [ "$PUBLISH_VERSION" != "develop" ] && [[ "$PUBLISH_VERSION" != *-RC* ]]; then
             TAGS="$TAGS,${IMAGE_NAME}:latest${SUFFIX}"
           fi
           echo "primary-tag=$PRIMARY_TAG" >> $GITHUB_OUTPUT

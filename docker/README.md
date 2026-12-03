@@ -13,7 +13,7 @@ Pick the distroless variant when you want a smaller attack surface (no shell, no
 
 The enclave signer for AWS Nitro Enclaves is published from [`docker/Dockerfile.enclave`](Dockerfile.enclave) with the `-enclave` tag suffix, e.g. `consensys/web3signer:26.12.0-enclave`, for `linux/amd64` and `linux/arm64`. It is not run with `docker run`: `nitro-cli build-enclave` turns it into an enclave image file (EIF) and prints its PCR0, which goes in the KMS key policy.
 
-Pull it by the digest given in the release notes, so the key policy trusts exactly that image. There is no `latest-enclave` tag: a new image has a new PCR0, which KMS refuses until the key policy has it.
+Pull it by the digest given in the release notes, so the key policy trusts exactly that image. Tags such as `latest-enclave` move to each new release, whose image has a new PCR0 that KMS refuses until the key policy has it.
 
 ```sh
 docker pull consensys/web3signer@sha256:<digest>
