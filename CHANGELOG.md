@@ -11,7 +11,7 @@
 
 ### Features Added
 - Added Hoodi configuration for the Gloas (Glamsterdam) fork at epoch 143616 (15 Dec 2026 19:12:24 UTC). Required update for nodes running on the Hoodi network. [#1324][PR_1324]
-- Experimental enclave signer for eth2 (AWS Nitro Enclaves): BLS keys exist in plaintext only inside the enclave, and Web3Signer signs through it. Enabled with the hidden `--Xenclave-signer-*` options of `eth2`; keys are sealed, loaded and checked with the `web3signer enclave` subcommands (`seal`, `provision`, `status`). Slashing protection stays in Web3Signer. Enclave keys sign 32-byte signing roots only, so the signing extension endpoint refuses them with 400. `/healthcheck` reports the enclave's live status as `enclave-signer`, and signing while the enclave is down answers 503 with `Signer unavailable`. The options can change without notice. Deployment guide: `deployments/aws-nitro/README.md`. [#1308][PR_1308]
+- Experimental enclave signer for eth2 on AWS Nitro Enclaves, which keeps BLS keys in plaintext only inside the enclave. Enabled with the hidden `--Xenclave-signer-*` options, and keys are managed with the `web3signer enclave` subcommands. Enclave keys can't be used with the signing extension endpoint. See `deployments/aws-nitro/README.md`. [#1308][PR_1308]
 
 ### CI/Build Enhancements
 
