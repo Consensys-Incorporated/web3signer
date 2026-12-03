@@ -12,9 +12,11 @@
  */
 package tech.pegasys.web3signer.core;
 
+import static tech.pegasys.web3signer.core.config.HealthCheckNames.ENCLAVE_SIGNER;
 import static tech.pegasys.web3signer.core.config.HealthCheckNames.KEYS_CHECK_AWS_BULK_LOADING;
 import static tech.pegasys.web3signer.core.config.HealthCheckNames.KEYS_CHECK_AZURE_BULK_LOADING;
 import static tech.pegasys.web3signer.core.config.HealthCheckNames.KEYS_CHECK_CONFIG_FILE_LOADING;
+import static tech.pegasys.web3signer.core.config.HealthCheckNames.KEYS_CHECK_ENCLAVE_BULK_LOADING;
 import static tech.pegasys.web3signer.core.config.HealthCheckNames.KEYS_CHECK_GCP_BULK_LOADING;
 import static tech.pegasys.web3signer.core.config.HealthCheckNames.KEYS_CHECK_KEYSTORE_BULK_LOADING;
 import static tech.pegasys.web3signer.core.config.HealthCheckNames.SLASHING_PROTECTION_DB;
@@ -42,12 +44,14 @@ import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.BlsArtifactSigner;
 import tech.pegasys.web3signer.signing.bulkloading.BlsAwsBulkLoader;
+import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader;
 import tech.pegasys.web3signer.signing.bulkloading.BlsGcpBulkLoader;
 import tech.pegasys.web3signer.signing.bulkloading.BlsKeystoreBulkLoader;
 import tech.pegasys.web3signer.signing.config.AwsVaultParameters;
 import tech.pegasys.web3signer.signing.config.AzureKeyVaultFactory;
 import tech.pegasys.web3signer.signing.config.AzureKeyVaultParameters;
 import tech.pegasys.web3signer.signing.config.DefaultArtifactSignerProvider;
+import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 import tech.pegasys.web3signer.signing.config.GcpSecretManagerParameters;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
 import tech.pegasys.web3signer.signing.config.SignerLoader;
@@ -73,6 +77,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
+import io.vertx.core.WorkerExecutor;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.healthchecks.Status;
 import org.apache.logging.log4j.LogManager;
@@ -95,6 +100,7 @@ public class Eth2Runner extends Runner {
   private final KeyManagerApiConfig keyManagerApiConfig;
   private final boolean signingExtEnabled;
   private final KeystoresParameters commitBoostApiParameters;
+  private final Optional<BlsEnclaveBulkLoader> enclaveBulkLoader;
 
   public Eth2Runner(
       final BaseConfig baseConfig,
@@ -106,7 +112,8 @@ public class Eth2Runner extends Runner {
       final Spec eth2Spec,
       final KeyManagerApiConfig keyManagerApiConfig,
       final boolean signingExtEnabled,
-      final KeystoresParameters commitBoostApiParameters) {
+      final KeystoresParameters commitBoostApiParameters,
+      final EnclaveSignerParameters enclaveSignerParameters) {
     super(baseConfig);
     this.slashingProtectionContext = createSlashingProtection(slashingProtectionParameters);
     this.azureKeyVaultParameters = azureKeyVaultParameters;
@@ -119,6 +126,11 @@ public class Eth2Runner extends Runner {
     this.gcpSecretManagerParameters = gcpSecretManagerParameters;
     this.signingExtEnabled = signingExtEnabled;
     this.commitBoostApiParameters = commitBoostApiParameters;
+    // connects on demand, so nothing to close if run() is never called
+    this.enclaveBulkLoader =
+        enclaveSignerParameters.isEnabled()
+            ? Optional.of(new BlsEnclaveBulkLoader(enclaveSignerParameters))
+            : Optional.empty();
   }
 
   private Optional<SlashingProtectionContext> createSlashingProtection(
@@ -136,6 +148,11 @@ public class Eth2Runner extends Runner {
 
   @Override
   public void populateRouter(final Context context) {
+    enclaveBulkLoader.ifPresent(
+        loader -> {
+          registerEnclaveSignerHealthCheck(context, loader);
+          scheduleEnclaveSignerReload(context, loader);
+        });
     new PublicKeysListRoute(context, "eth2").register();
     new Eth2SignRoute(context, eth2Spec, slashingProtectionContext).register();
     new ReloadRoute(context).register();
@@ -279,6 +296,17 @@ public class Eth2Runner extends Runner {
       results = MappedResults.merge(results, gcpResult);
     }
 
+    if (enclaveBulkLoader.isPresent()) {
+      LOG.info("Bulk loading keys from the enclave signer ... ");
+      final MappedResults<ArtifactSigner> enclaveResult = enclaveBulkLoader.get().load();
+      LOG.info(
+          "Keys loaded from the enclave signer: [{}], with error count: [{}]",
+          enclaveResult.getValues().size(),
+          enclaveResult.getErrorCount());
+      registerSignerLoadingHealthCheck(KEYS_CHECK_ENCLAVE_BULK_LOADING, enclaveResult);
+      results = MappedResults.merge(results, enclaveResult);
+    }
+
     return results;
   }
 
@@ -298,9 +326,38 @@ public class Eth2Runner extends Runner {
 
   @Override
   public void run() {
-    super.run();
+    try {
+      super.run();
+    } catch (final RuntimeException | Error e) {
+      enclaveBulkLoader.ifPresent(BlsEnclaveBulkLoader::close);
+      throw e;
+    }
+    // after Runner.run() registered the Vert.x shutdown, so the enclave client only closes once the
+    // HTTP server no longer takes requests
+    enclaveBulkLoader.ifPresent(this::registerClose);
     scheduleAndExecuteInitialDbPruning();
     slashingProtectionContext.ifPresent(this::scheduleDbHealthCheck);
+  }
+
+  private void registerEnclaveSignerHealthCheck(
+      final Context context, final BlsEnclaveBulkLoader loader) {
+    final WorkerExecutor executor =
+        context.getVertx().createSharedWorkerExecutor("enclave-signer-health-check", 1);
+    registerClose(executor::close);
+    registerHealthCheckProcedure(
+        ENCLAVE_SIGNER,
+        EnclaveSignerHealthCheck.TIMEOUT_MILLIS,
+        new EnclaveSignerHealthCheck(loader, executor));
+  }
+
+  private void scheduleEnclaveSignerReload(
+      final Context context, final BlsEnclaveBulkLoader loader) {
+    createSingleThreadScheduledExecutor("enclave-signer-reload")
+        .scheduleWithFixedDelay(
+            new EnclaveSignerReloader(loader, context.getArtifactSignerProviders()),
+            EnclaveSignerReloader.POLL_INTERVAL_MILLIS,
+            EnclaveSignerReloader.POLL_INTERVAL_MILLIS,
+            TimeUnit.MILLISECONDS);
   }
 
   private void scheduleDbHealthCheck(final SlashingProtectionContext protectionContext) {

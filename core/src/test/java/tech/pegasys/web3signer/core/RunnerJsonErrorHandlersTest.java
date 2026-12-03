@@ -14,7 +14,10 @@ package tech.pegasys.web3signer.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import tech.pegasys.web3signer.TrackingLogAppender;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
+import tech.pegasys.web3signer.core.service.http.handlers.JsonErrorHandler;
+import tech.pegasys.web3signer.signing.SignerUnavailableException;
 
 import java.util.concurrent.TimeUnit;
 
@@ -28,6 +31,9 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,6 +62,13 @@ class RunnerJsonErrorHandlersTest {
     router
         .get("/custom")
         .handler(ctx -> ctx.fail(404, new ErrorResponseException("Unknown pubkey")));
+    router
+        .get("/signer-unavailable")
+        .blockingHandler(
+            ctx -> {
+              throw new SignerUnavailableException(
+                  new IllegalStateException("Enclave signer did not answer within 2000 ms"));
+            });
     router.post("/consumes").consumes("application/json").handler(ctx -> ctx.response().end());
     server =
         vertx
@@ -94,6 +107,45 @@ class RunnerJsonErrorHandlersTest {
 
     assertThat(reply.status()).isEqualTo(404);
     assertThat(reply.body()).isEqualTo("{\"code\":404,\"message\":\"Unknown pubkey\"}");
+  }
+
+  @Test
+  void signerUnavailableIsServiceUnavailableWithoutTellingTheCallerTheCause() throws Exception {
+    final Reply reply = send(HttpMethod.GET, "/signer-unavailable", null, null);
+
+    assertThat(reply.status()).isEqualTo(503);
+    assertThat(reply.body()).isEqualTo("{\"code\":503,\"message\":\"Signer unavailable\"}");
+  }
+
+  @Test
+  void signerUnavailableIsLoggedAsOneWarningWithoutStackTrace() throws Exception {
+    final Logger logger = (Logger) LogManager.getLogger(JsonErrorHandler.class);
+    final Level level = logger.getLevel();
+    final TrackingLogAppender appender = new TrackingLogAppender();
+    appender.start();
+    logger.addAppender(appender);
+    // no log4j config in these tests, so the default level would drop warnings
+    logger.setLevel(Level.WARN);
+    try {
+      send(HttpMethod.GET, "/signer-unavailable", null, null);
+    } finally {
+      logger.removeAppender(appender);
+      logger.setLevel(level);
+      appender.stop();
+    }
+
+    assertThat(appender.getLogMessagesReceived())
+        .singleElement()
+        .satisfies(
+            event -> {
+              assertThat(event.getLevel()).isEqualTo(Level.WARN);
+              assertThat(event.getThrown()).isNull();
+              assertThat(event.getMessage().getFormattedMessage())
+                  .startsWith("Failed request: http://")
+                  .endsWith(
+                      "/signer-unavailable (503): Signer unavailable: Enclave signer did not"
+                          + " answer within 2000 ms");
+            });
   }
 
   @Test
