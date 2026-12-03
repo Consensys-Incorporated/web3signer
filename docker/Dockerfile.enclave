@@ -29,8 +29,7 @@ RUN --mount=type=bind,target=/src,rw \
     cp -r enclave-signer/build/enclave-image /enclave
 
 # jlink runs on the target platform: its runtime is the java.base of the target.
-# The whole tree is assembled here and copied in once, as a COPY stamps the directories it creates
-# with the build time.
+# The tree is copied in once, as a COPY stamps the directories it creates with the build time.
 FROM ${JDK_IMAGE} AS jlink
 ARG SOURCE_DATE_EPOCH
 COPY --from=build /enclave /image/opt/enclave
