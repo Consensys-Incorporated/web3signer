@@ -170,7 +170,7 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
 
     final EnclaveTool.Result result = provision(bundle);
 
-    assertThat(result.exitCode()).as(result.stdout()).isEqualTo(1);
+    assertThat(result.exitCode()).as(result.stdout() + result.stderr()).isEqualTo(1);
     assertThat(result.stderr())
         .contains("Provisioning incomplete: 1 loaded, 0 duplicates, 2 rejected of 3");
     startWeb3Signer();
@@ -216,7 +216,10 @@ public class EnclaveProvisioningAcceptanceTest extends EnclaveAcceptanceTestBase
         "--bundle",
         bundle.file().toString(),
         "--dev-master-key-file",
-        bundle.masterKeyFile().toString());
+        bundle.masterKeyFile().toString(),
+        // well inside EnclaveTool's timeout, so a signer that never answers fails with its error
+        "--wait-seconds",
+        "10");
   }
 
   private void assertProvisioned(final Bundle bundle, final String counts) {

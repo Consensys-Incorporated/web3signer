@@ -61,9 +61,16 @@ public class EnclaveTool {
               .redirectError(stderr.toFile())
               .start();
       if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-        process.destroyForcibly();
+        process.destroyForcibly().waitFor();
         throw new IllegalStateException(
-            "enclave " + command + " did not finish in " + TIMEOUT_SECONDS + " seconds");
+            "enclave "
+                + command
+                + " did not finish in "
+                + TIMEOUT_SECONDS
+                + " seconds. stdout: "
+                + Files.readString(stdout)
+                + " stderr: "
+                + Files.readString(stderr));
       }
       return new Result(process.exitValue(), Files.readString(stdout), Files.readString(stderr));
     } catch (final IOException e) {
