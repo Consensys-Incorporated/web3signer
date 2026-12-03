@@ -99,6 +99,22 @@ identity, and never let the parent role act as operator or key administrator:
 | Operator | Seals validator keys into a bundle | Create data keys | Open a bundle later |
 | Administrator of the parent instance | Runs the enclave and Web3Signer | Ask KMS to release the data key to an attested enclave | Obtain the data key or a BLS key, as long as it does not build the image the key administrator approves |
 
+## The set-up at a glance
+
+The set-up moves between three people and up to three machines. Each step starts with who runs it
+and where, and ends with what to check before you go on.
+
+| Step | Who | Where | Needs | Produces |
+|---|---|---|---|---|
+| [1. Prepare the parent instance](#1-prepare-the-parent-instance) | Parent administrator | Parent | An EC2 instance | Enclaves enabled, the `web3signer` user. The instance id goes to the key administrator |
+| [2. Build](#2-build-web3signer-and-the-enclave-image) | Parent administrator, or a trusted builder in production | Parent, or a trusted build machine | A reviewed tag | The Web3Signer distribution and the EIF on the parent. The PCR0 goes to the key administrator |
+| [3. Create the KMS keys](#3-create-the-kms-key) | Key administrator | Any machine with this repository | PCR0, instance id, the three role ARNs | `alias/w3s-enclave-debug` and `alias/w3s-enclave-prod`, which go to the operator |
+| [4. Seal](#4-seal-the-validator-keys) | Operator | Operator's machine | Keystores and passwords | `keys.bundle.json`, kept for now. `debug.bundle.json` and `check.bundle.json` go to the parent |
+| [5. Start and check the enclave](#5-start-the-enclave-and-load-the-keys) | Parent administrator | Parent | EIF, debug and check bundles | The key policy proven, an enclave with the throwaway keys running |
+| [6. Database](#6-create-the-slashing-protection-database) | RDS administrator, then parent administrator | Any machine, then parent | The parent's VPC and security group | The schema at version 12, the application password on the parent |
+| [7. Configure Web3Signer](#7-configure-and-start-web3signer) | Parent administrator | Parent | The database endpoint | `config.yaml`, signing tested with the throwaway keys |
+| [8. Run as services](#8-run-as-services) | Parent administrator | Parent | `keys.bundle.json` from the operator | Both units running with your real keys |
+
 ## Before you start
 
 Supported set-up:
@@ -159,7 +175,7 @@ to work.
 
 ## 1. Prepare the parent instance
 
-Run this step as the administrator of the parent instance.
+**Who:** parent administrator · **Where:** the parent instance
 
 1. Enable enclaves on the instance. For a new instance add `--enclave-options 'Enabled=true'` to
    `aws ec2 run-instances`. For an existing one, stop it and run:
@@ -214,10 +230,19 @@ Run this step as the administrator of the parent instance.
 Run Web3Signer directly on the host. Docker's default seccomp profile does not allow vsock sockets,
 so Web3Signer in a container cannot reach the enclave.
 
+**Before you go on:**
+
+- [ ] `nitro-cli describe-enclaves` prints `[]`.
+- [ ] `systemctl is-active nitro-enclaves-allocator docker` prints `active` twice.
+- [ ] `id web3signer` lists the group `ne`.
+- [ ] The key administrator has the instance id.
+
 ## 2. Build Web3Signer and the enclave image
 
-Run this step as the administrator of the parent instance. The enclave image must be built on a
-machine with `nitro-cli`; the Web3Signer distribution can also be built elsewhere and copied over.
+**Who:** parent administrator, or a trusted builder in production · **Where:** the parent instance,
+or a trusted build machine
+
+The enclave image must be built on a machine with `nitro-cli`; the Web3Signer distribution can also be built elsewhere and copied over.
 In production, build the image from a reviewed tag on a machine the key administrator trusts, and
 copy the EIF to the parent: the key administrator approves whatever PCR0 the builder reports.
 
@@ -256,9 +281,15 @@ copy the EIF to the parent: the key administrator approves whatever PCR0 the bui
    started from this EIF in production mode reports exactly this value; in debug mode it reports 96
    zeros.
 
+**Before you go on:**
+
+- [ ] `$W3S --version` prints the version you built.
+- [ ] `$EIF` and `/opt/web3signer-enclave/run-enclave.sh` are installed on the parent.
+- [ ] The key administrator has the PCR0.
+
 ## 3. Create the KMS key
 
-Run this step as the KMS key administrator, from a machine with this repository checked out.
+**Who:** KMS key administrator · **Where:** any machine with this repository checked out
 
 Who needs which permission:
 
@@ -359,11 +390,20 @@ Options:
   allows `kms:Decrypt` on that key; neither policy is enough alone
   ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-modifying-external-accounts.html)).
   Pass `seal` the key or alias ARN, not `alias/…`, which KMS resolves only in the caller's account.
+
+**Before you go on:**
+
+- [ ] `describe-key` prints `"Enabled"` for both `alias/w3s-enclave-debug` and
+  `alias/w3s-enclave-prod`.
+- [ ] You have kept the production key id.
+- [ ] The operator has both aliases.
   This has not been tried with this deployment.
 
 ## 4. Seal the validator keys
 
-Run this step as the operator, on a machine you trust that holds the keystores. **Never seal on the
+**Who:** operator · **Where:** a machine you trust that holds the keystores
+
+**Never seal on the
 parent instance**: while sealing, the BLS secrets and the plaintext data key are in memory together,
 and the parent must never see either. The key policy stops the parent role from creating data keys,
 but not an operator who logs in on the parent with their own credentials.
@@ -424,9 +464,16 @@ A bundle holds no plaintext secret and can live on the parent's disk. Copy `debu
 `check.bundle.json` to the parent's home directory now. Keep `keys.bundle.json` on the operator's
 machine until the production checks of step 5 have passed; step 8 installs it.
 
+**Before you go on:**
+
+- [ ] `seal` printed the number of keys you expected for `keys.bundle.json`, and 100 for each of
+  the two throwaway bundles.
+- [ ] `debug.bundle.json` and `check.bundle.json` are in the parent administrator's home directory.
+- [ ] `raw-keys.txt` is gone.
+
 ## 5. Start the enclave and load the keys
 
-Run this step as the administrator of the parent instance.
+**Who:** parent administrator · **Where:** the parent instance
 
 ### Trial in debug mode
 
@@ -512,10 +559,20 @@ keys reach the parent only once all of them have passed.
    and load the check bundle. Leave it running: step 7 tests Web3Signer against these throwaway
    keys, and step 8 replaces the enclave with one that holds your real keys.
 
+**Before you go on:**
+
+- [ ] In the trial, the debug enclave loaded 100 keys and the parent's own `aws kms decrypt` got
+  `AccessDeniedException`.
+- [ ] All three production checks were refused.
+- [ ] `$W3S enclave status --address=$ENCLAVE --min-keys=100` passes against a production-mode
+  enclave.
+
 ## 6. Create the slashing protection database
 
-Run the creation as an identity that may manage RDS and security groups, and the schema steps as the
-administrator of the parent instance. Nothing here is specific to Nitro; any PostgreSQL the parent
+**Who:** an identity that may manage RDS and security groups, then the parent administrator ·
+**Where:** any machine with the AWS CLI, then the parent instance
+
+Nothing here is specific to Nitro; any PostgreSQL the parent
 can reach over TLS works the same way.
 
 1. Create the database in the parent's VPC, reachable only from the parent's security group. Use
@@ -602,9 +659,16 @@ can reach over TLS works the same way.
      sudo install -m 0640 -o root -g web3signer /dev/stdin /etc/web3signer/web3signer.env
    ```
 
+**Before you go on:**
+
+- [ ] The last `psql_rds` command printed `12`.
+- [ ] `/etc/web3signer/web3signer.env` is mode 0640, owner `root`, group `web3signer`, and
+  `/etc/web3signer/rds-global-bundle.pem` is mode 0644.
+- [ ] `rds-master-password` is kept somewhere safe: upgrades need it to run Flyway.
+
 ## 7. Configure and start Web3Signer
 
-Run this step as the administrator of the parent instance.
+**Who:** parent administrator · **Where:** the parent instance
 
 1. Install the configuration file from `deployments/aws-nitro/config.yaml.example` and put in your
    database endpoint:
@@ -676,9 +740,17 @@ Run this step as the administrator of the parent instance.
 
 5. Stop the foreground Web3Signer with Ctrl-C.
 
+**Before you go on:**
+
+- [ ] `/upcheck` answered `OK`, `/publicKeys` listed 100 keys and `/healthcheck` was UP.
+- [ ] The RANDAO reveal returned a signature, and the two attestations returned `200` then `412`.
+- [ ] Web3Signer is stopped.
+
 ## 8. Run as services
 
-Run this step as the administrator of the parent instance. Three files in `deployments/aws-nitro/`
+**Who:** parent administrator · **Where:** the parent instance
+
+Three files in `deployments/aws-nitro/`
 make the set-up permanent:
 
 - `run-enclave.sh` starts the enclave, provisions it from `$BUNDLE`, and stays in the foreground
@@ -735,15 +807,106 @@ What happens:
   10 to 15 s later with 10,000 keys. Web3Signer keeps running; signing requests fail with HTTP 503
   until the keys are loaded again, and about 10 s after that Web3Signer has reloaded its signers.
 
+**Before you go on:**
+
+- [ ] `systemctl is-active web3signer-enclave web3signer` prints `active` twice.
+- [ ] `$W3S enclave status --address=$ENCLAVE --min-keys=<number of your keys>` passes.
+- [ ] `curl -s http://127.0.0.1:9000/api/v1/eth2/publicKeys | jq length` prints the number of your
+  keys, not 100: the throwaway keys are gone.
+- [ ] `curl -s http://127.0.0.1:9000/healthcheck | jq .status` prints `"UP"`.
+
 ## Operate
 
-| Task | Steps |
-|---|---|
-| Add keys | Seal all keys, old and new, into one new bundle: after a restart the enclave loads only `$BUNDLE`, so a bundle with only the new keys loses the old ones. Install it as `$BUNDLE` and run `$W3S enclave provision --address=$ENCLAVE --bundle="$BUNDLE"` (keys already loaded count as duplicates). Web3Signer picks up the new keys within about 10 s |
-| Remove keys | Install a bundle without them and `sudo systemctl restart web3signer-enclave`. Web3Signer drops their signers about 10 s after the enclave is provisioned again |
-| New enclave image | Build it as in step 2 and read its PCR0. Have the key administrator allow both the old and the new PCR0 (`policy w3s-enclave-prod "<old PCR0>,<new PCR0>" "$(pcr4 "$INSTANCE_ID")"`, then `aws kms put-key-policy --key-id <key id> --policy-name default --policy file://w3s-enclave-prod-policy.json`; `put-key-policy` takes the key id or ARN, not an alias: `aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId`). Install the EIF, `sudo systemctl restart web3signer-enclave`, and check that the keys are back. Then have the key administrator write the policy with the new PCR0 only. Allowing both meanwhile means an enclave restart never leaves you without keys, and you can go back to the old EIF. The bundle stays valid |
-| Move to another instance | Run `sudo systemctl disable --now web3signer.service web3signer-enclave.service` on the old instance first, so that it does not start again on a reboot and only one instance ever signs. Then have the key administrator write the production key policy with the new instance's PCR4 (`policy w3s-enclave-prod "<PCR0>" "$(pcr4 <new instance id>)"` and `put-key-policy` as above). Until then the new instance's `provision` gets `AccessDeniedException`. The bundle stays valid |
-| New Web3Signer version | Replace `/opt/web3signer`, apply any new migrations with Flyway as in step 6, `sudo systemctl restart web3signer` |
+### Add keys
+
+1. **Operator:** seal all keys, old and new, into one new bundle as in step 4. After a restart the
+   enclave loads only `$BUNDLE`, so a bundle with only the new keys loses the old ones.
+2. **Parent administrator:** install the bundle and load it into the running enclave. Keys already
+   loaded count as duplicates:
+
+   ```bash
+   sudo install -m 0644 keys.bundle.json "$BUNDLE"
+   $W3S enclave provision --address=$ENCLAVE --bundle="$BUNDLE"
+   ```
+
+3. Within about 10 s Web3Signer signs with the new keys. `/api/v1/eth2/publicKeys` lists them.
+
+### Remove keys
+
+1. **Operator:** seal a bundle without them, as in step 4.
+2. **Parent administrator:** install it and restart the enclave:
+
+   ```bash
+   sudo install -m 0644 keys.bundle.json "$BUNDLE"
+   sudo systemctl restart web3signer-enclave
+   ```
+
+3. About 10 s after the enclave is provisioned again, Web3Signer drops their signers.
+
+### Switch to a new enclave image
+
+The bundle stays valid. Allowing the old and the new PCR0 while you switch means an enclave restart
+never leaves you without keys, and you can go back to the old EIF until the last step.
+
+1. **Builder:** build the image as in step 2, read its PCR0 and send it to the key administrator.
+2. **Key administrator:** allow both PCR0 values, with the `policy` and `pcr4` helpers of step 3.
+   `put-key-policy` takes the key id or ARN, not an alias:
+
+   ```bash
+   policy w3s-enclave-prod "<old PCR0>,<new PCR0>" "$(pcr4 "$INSTANCE_ID")"
+   id=$(aws kms describe-key --key-id alias/w3s-enclave-prod --query KeyMetadata.KeyId --output text)
+   aws kms put-key-policy --key-id "$id" --policy-name default --policy file://w3s-enclave-prod-policy.json
+   ```
+
+3. **Parent administrator:** install the new EIF, restart the enclave and check that the keys are
+   back:
+
+   ```bash
+   sudo install -m 0644 ~/web3signer-enclave.eif "$EIF"
+   sudo systemctl restart web3signer-enclave
+   $W3S enclave status --address=$ENCLAVE --wait-seconds=60 --min-keys=<number of your keys>
+   ```
+
+4. **Key administrator:** write the policy with the new PCR0 only, with the commands of item 2 and
+   `"<new PCR0>"`.
+
+### Move to another instance
+
+The bundle stays valid.
+
+1. **Parent administrator of the old instance:** stop and disable both units. Disabling keeps them
+   from starting again on a reboot, so only one instance ever signs. Stopping the enclave unit also
+   terminates the enclave:
+
+   ```bash
+   sudo systemctl disable --now web3signer.service web3signer-enclave.service
+   ```
+
+2. **Key administrator:** write the production key policy with the new instance's PCR4, and
+   `put-key-policy` as in [Switch to a new enclave image](#switch-to-a-new-enclave-image):
+
+   ```bash
+   policy w3s-enclave-prod "<PCR0>" "$(pcr4 <new instance id>)"
+   ```
+
+   Until then `provision` on the new instance gets `AccessDeniedException`.
+
+3. **Parent administrator of the new instance:** prepare it as in step 1, install the Web3Signer
+   distribution as in step 2, and copy the EIF, `/etc/web3signer` and the bundle from the old
+   instance. Use the same EIF rather than building it again, since a rebuild changes the PCR0. The
+   copied `config.yaml` points at the same slashing protection database. Then install the units as
+   in step 8.
+
+### Upgrade Web3Signer
+
+1. **Parent administrator:** install the new distribution into an empty `/opt/web3signer`, as in
+   step 2.
+2. Apply any new migrations with `flyway_rds` from step 6. It needs `DB_HOST` and `PGPASSWORD`.
+3. Restart Web3Signer:
+
+   ```bash
+   sudo systemctl restart web3signer
+   ```
 
 What to back up:
 
