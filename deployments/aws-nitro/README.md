@@ -123,6 +123,7 @@ a time.
    ```
 
    If the allocator fails, raise `memory_mib` or restart the instance; it works best soon after boot.
+   If the allocator was already running, apply the change with `sudo systemctl restart nitro-enclaves-allocator.service`.
 
 4. Create the service user and the directories:
 
@@ -545,7 +546,7 @@ the enclave: switch to an enclave image built from the same release, as above.
 | `nitro-cli` fails with a permission error under systemd | The service user is not in group `ne`, or cannot write `/var/log/nitro_enclaves` | Check `id web3signer`. As a fallback run `web3signer-enclave.service` as root |
 | `enclave status` cannot connect | The signer is not up yet, wrong CID or port, or the command runs inside a container | `nitro-cli describe-enclaves` shows the CID. Run the tools on the host |
 | `provision` stops with `EVIDENCE_FAILED` | The enclave could not obtain an attestation document; the text after the result says why | Run `provision` against a [debug enclave](DESIGN.md#debugging-with-a-debug-enclave) and report its console output |
-| `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
+| `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`; `Flags` `DEBUG_MODE` means KMS saw zeros, whatever PCR0 it shows. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
 | `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
