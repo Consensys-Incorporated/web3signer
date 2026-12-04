@@ -5,7 +5,7 @@
 # Every digest below changes the PCR0 that the KMS key policy trusts, so renovate.json leaves this
 # file alone: it changes together with the key policy, by hand.
 ARG JDK_IMAGE=eclipse-temurin:25-jdk@sha256:884a2f8692cc1e2c7e21f95914adf0ae0eafee9a7eb663a12169cc44468256ec
-# No build date arg or label: it would change PCR0 on every build.
+# No build date in a file or an ENV: it would change PCR0 on every build.
 
 # Gradle runs on the build machine, not under emulation: the jars do not depend on the architecture,
 # and -PenclaveArch picks the libblst.so of the target.

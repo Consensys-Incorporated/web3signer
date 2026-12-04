@@ -23,8 +23,7 @@ based on `distroless/cc`.
 
 Two builds of the same commit give the same files, and so the same PCR0. The jars are
 reproducible by Gradle's defaults, and the Dockerfile gives every file the time 0. PCR0 also
-covers the Nitro CLI kernel and ramdisk blobs, so it only repeats with the same version of Nitro
-CLI.
+covers the Nitro CLI kernel and ramdisk blobs, so it only repeats with the same Nitro CLI version.
 
 ## Command line
 
