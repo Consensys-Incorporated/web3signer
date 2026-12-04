@@ -21,6 +21,10 @@ The enclave image, built by `docker/Dockerfile.enclave`, holds:
 The library needs `libstdc++.so.6`, `libgcc_s.so.1` and `libc.so.6`, which is why the image is
 based on `distroless/cc`.
 
+Two builds of the same commit give the same files, and so the same PCR0. The jars are
+reproducible by Gradle's defaults, and the Dockerfile gives every file the time 0. PCR0 also
+covers the Nitro CLI kernel and ramdisk blobs, so it only repeats with the same Nitro CLI version.
+
 ## Command line
 
 `EnclaveSignerApp` takes exactly three options, each once:

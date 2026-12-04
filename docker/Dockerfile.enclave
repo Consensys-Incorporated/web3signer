@@ -27,13 +27,17 @@ RUN --mount=type=bind,target=/src,rw \
     cp -r enclave-signer/build/enclave-image /enclave
 
 # jlink runs on the target platform: its runtime is the java.base of the target.
+# Every file gets time 0 and the tree is copied in once, as a COPY stamps the directories it creates
+# with the build time. Not a SOURCE_DATE_EPOCH arg: buildx takes it from the shell, changing PCR0.
+# No build date in a file or an ENV either: it would change PCR0 on every build.
 FROM ${JDK_IMAGE} AS jlink
+COPY --from=build /enclave /image/opt/enclave
 RUN jlink --add-modules java.base --strip-debug --no-header-files --no-man-pages --compress zip-6 \
-      --output /runtime
+      --output /image/opt/enclave/runtime && \
+    find /image -exec touch -h -d @0 {} +
 
 FROM gcr.io/distroless/cc-debian13@sha256:809d04afa1be033c441f76bb0051878c342fb76d0ea236bc6dc94b655fa0fbd6 AS runtime
-COPY --from=build /enclave /opt/enclave
-COPY --from=jlink /runtime /opt/enclave/runtime
+COPY --from=jlink /image/ /
 
 # Local runs over TCP with the dev platform: docker build --target dev
 # The JVM flags and the class path must stay identical to the enclave stage below, so that this
