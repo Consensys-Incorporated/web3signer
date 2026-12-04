@@ -28,12 +28,12 @@ buildscript {
 plugins {
   id 'org.owasp.dependencycheck' version "13.0.0"
   id 'java-test-fixtures'
-  id 'com.diffplug.spotless' version '8.10.4'
-  id 'io.github.ben-manes.versions' version '0.66.0' //`./gradlew dependencyUpdates --no-parallel` to report outdated dependencies
-  id 'com.github.jk1.dependency-license-report' version '3.1.4'
+  id 'com.diffplug.spotless' version '8.12.0'
+  id 'io.github.ben-manes.versions' version '0.67.0' //`./gradlew dependencyUpdates --no-parallel` to report outdated dependencies
+  id 'com.github.jk1.dependency-license-report' version '3.1.5'
   id 'io.spring.dependency-management' version '1.1.7'
-  id 'me.champeau.jmh' version '0.7.3' apply false
-  id 'net.ltgt.errorprone' version '5.1.1'
+  id 'me.champeau.jmh' version '0.7.4' apply false
+  id 'net.ltgt.errorprone' version '5.2.0'
 }
 
 rootProject.version = calculatePublishVersion()
@@ -87,7 +87,7 @@ allprojects {
 
   version = rootProject.version
 
-  jacoco { toolVersion = '0.8.15' }
+  jacoco { toolVersion = '0.8.16' }
 
   tasks.register('sourcesJar', Jar) {
     dependsOn classes
