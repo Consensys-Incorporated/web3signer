@@ -1,5 +1,25 @@
 # Changelog
 
+## 26.12.1
+### Security
+
+### Upcoming Breaking Changes
+
+### Breaking Changes
+
+### Bugs Fixed
+
+### Features Added
+- Experimental enclave signer for eth2 on AWS Nitro Enclaves, which keeps BLS keys in plaintext only inside the enclave. Enabled with the hidden `--Xenclave-signer-*` options, and keys are managed with the `web3signer enclave` subcommands. Enclave keys can't be used with the signing extension endpoint. See `deployments/aws-nitro/README.md`. [#1308][PR_1308]
+
+### CI/Build Enhancements
+- Each release publishes the enclave image `consensys/web3signer:<version>-nitro-enclave`, and its release notes give the image digest to build the enclave from. The image build is reproducible, so the same release always gives the same PCR0. [#1344][PR_1344] [#1345][PR_1345]
+
+[PR_1308]: https://github.com/Consensys-Incorporated/web3signer/pull/1308
+[PR_1344]: https://github.com/Consensys-Incorporated/web3signer/pull/1344
+[PR_1345]: https://github.com/Consensys-Incorporated/web3signer/pull/1345
+
+---
 ## 26.12.0
 ### Security
 
@@ -11,12 +31,10 @@
 
 ### Features Added
 - Added Hoodi configuration for the Gloas (Glamsterdam) fork at epoch 143616 (15 Dec 2026 19:12:24 UTC). Required update for nodes running on the Hoodi network. [#1324][PR_1324]
-- Experimental enclave signer for eth2 on AWS Nitro Enclaves, which keeps BLS keys in plaintext only inside the enclave. Enabled with the hidden `--Xenclave-signer-*` options, and keys are managed with the `web3signer enclave` subcommands. Enclave keys can't be used with the signing extension endpoint. See `deployments/aws-nitro/README.md`. [#1308][PR_1308]
 
 ### CI/Build Enhancements
 
 [PR_1324]: https://github.com/Consensys-Incorporated/web3signer/pull/1324
-[PR_1308]: https://github.com/Consensys-Incorporated/web3signer/pull/1308
 
 ---
 ## 26.11.0
