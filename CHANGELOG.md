@@ -8,8 +8,18 @@
 
 ---
 ## 26.12.0
+### Security
+
+### Upcoming Breaking Changes
+
+### Breaking Changes
+
+### Bugs Fixed
+
 ### Features Added
 - Added Hoodi configuration for the Gloas (Glamsterdam) fork at epoch 143616 (15 Dec 2026 19:12:24 UTC). Required update for nodes running on the Hoodi network. [#1324][PR_1324]
+
+### CI/Build Enhancements
 
 [PR_1324]: https://github.com/Consensys-Incorporated/web3signer/pull/1324
 
@@ -36,6 +46,8 @@ These options are deprecated and will be removed in a future release. Using them
 ### Bugs Fixed
 - Hashicorp key files for the same Vault shared one HTTP client, even with different TLS settings. The first key file loaded decided the trust for all of them. Key files with different TLS settings now get separate clients. [#1282][PR_1282]
 - The deprecated Hashicorp `tlsKnownServersPath` is now loaded relative to the key config directory, not the working directory. The existence check already used the key config directory. [#1282][PR_1282]
+
+### Breaking Changes
 
 ### CI/Build Enhancements
 - Besu upgraded to 26.10.2. [#1285][PR_1285]
@@ -309,6 +321,8 @@ will provide a fix in the next release. As a workaround, please restart Web3Sign
 ### Features Added
 - Support for Hoodi testnet.
 - Support for Gnosis Chiado testnet Electra configuration
+
+### Bugs Fixes
 
 ---
 ## 25.2.0
