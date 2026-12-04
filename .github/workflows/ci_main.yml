@@ -352,16 +352,16 @@ jobs:
       - name: Export digest
         if: steps.docker-metadata.outputs.push == 'true'
         run: |
-          mkdir -p "${{ runner.temp }}/digests/enclave"
+          mkdir -p "${{ runner.temp }}/digests/nitro-enclave"
           digest="${{ steps.push.outputs.digest }}"
-          touch "${{ runner.temp }}/digests/enclave/${digest#sha256:}"
+          touch "${{ runner.temp }}/digests/nitro-enclave/${digest#sha256:}"
 
       - name: Upload digest
         if: steps.docker-metadata.outputs.push == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digests-enclave-${{ matrix.platform.arch }}
-          path: ${{ runner.temp }}/digests/enclave/*
+          name: digests-nitro-enclave-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/digests/nitro-enclave/*
           if-no-files-found: error
           retention-days: 1
 
@@ -376,7 +376,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [default, distroless, enclave]
+        variant: [default, distroless, nitro-enclave]
     runs-on: ubuntu-24.04
     steps:
       - name: Docker Metadata
@@ -466,13 +466,13 @@ jobs:
 
       # The release notes give the enclave image by digest, the reference that operators build from.
       - name: Export enclave digest
-        if: matrix.variant == 'enclave'
+        if: matrix.variant == 'nitro-enclave'
         env:
           DIGEST: ${{ steps.manifest.outputs.digest }}
         run: echo "$DIGEST" > "$RUNNER_TEMP/enclave-digest"
 
       - name: Upload enclave digest
-        if: matrix.variant == 'enclave'
+        if: matrix.variant == 'nitro-enclave'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: enclave-digest
@@ -582,7 +582,7 @@ jobs:
             echo "Hardened image (Google Distroless, read-only-filesystem compatible):"
             echo "\`docker pull consensys/web3signer:${TAG}-distroless\`"
             echo ""
-            echo "Enclave image (AWS Nitro Enclaves), \`consensys/web3signer:${TAG}-enclave\`. Pull it by digest and build the EIF from it as [docker/README.md](${REPO_URL}/blob/${TAG}/docker/README.md#enclave-image) shows; the PCR0 that \`nitro-cli build-enclave\` prints goes in the KMS key policy:"
+            echo "Enclave image (AWS Nitro Enclaves), \`consensys/web3signer:${TAG}-nitro-enclave\`. Pull it by digest and build the EIF from it as [docker/README.md](${REPO_URL}/blob/${TAG}/docker/README.md#enclave-image) shows; the PCR0 that \`nitro-cli build-enclave\` prints goes in the KMS key policy:"
             echo "\`docker pull consensys/web3signer@${ENCLAVE_DIGEST}\`"
             echo ""
             echo "### Verify"
