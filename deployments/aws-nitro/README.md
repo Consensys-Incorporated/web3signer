@@ -39,8 +39,8 @@ You need:
   A replacement instance must use the same database.
 - Your validator keystores (EIP-2335) and their passwords, on a machine you trust that is not the
   instance. You seal the keys there. That machine needs the AWS CLI v2, `jq`, `envsubst` (from
-  gettext), `python3`, Java 25, this repository in `~/web3signer`, and the Web3Signer distribution
-  with `web3signer` on the `PATH`.
+  gettext), `python3`, Java 25, this repository at the release tag in `~/web3signer`, and the
+  release's distribution with `web3signer` on the `PATH` (step 2 shows how to get both).
 - An IAM role for yourself, on that machine, with `kms:CreateKey`, `kms:CreateAlias` on
   `alias/w3s-enclave-*`, and the EC2 permissions to stop, start and change the instance. It must
   not be the instance role.
@@ -53,6 +53,8 @@ fill in the values in `<angle brackets>`. The commands work in bash and zsh; in 
 
 ```bash
 export AWS_REGION=<region>                       # region of the instance and of the KMS key
+RELEASE=<release tag>                            # the Web3Signer release you install, e.g. 26.12.0
+ENCLAVE_DIGEST=<sha256:…>                        # the enclave image digest in that release's notes
 ENCLAVE_NAME=web3signer-enclave
 ENCLAVE=vsock:16:5000                            # enclave CID 16, signer port 5000
 EIF=/opt/web3signer-enclave/web3signer-enclave.eif
@@ -144,34 +146,55 @@ allow vsock sockets.
 - [ ] `systemctl is-active nitro-enclaves-allocator docker` prints `active` twice.
 - [ ] `id web3signer` lists the group `ne`.
 
-## 2. Build Web3Signer and the enclave image
+## 2. Install Web3Signer and the enclave image
 
-On the instance. In production, build the image on a machine you trust from a reviewed tag and
-copy the EIF over ([why](DESIGN.md#splitting-the-roles-for-production)).
+On the instance. Both come from the release: the distribution from its downloads, and the enclave
+image from Docker Hub, by the digest in its release notes. In production, build the EIF on a
+machine you trust and copy it over ([why](DESIGN.md#splitting-the-roles-for-production)).
 
-1. Build and install the distribution. Build or copy one to your own machine too, for sealing.
+1. Check out this repository at the release tag, for the deployment files the guide uses. Do the
+   same on your own machine, for the KMS key policy template.
 
    ```bash
-   git clone https://github.com/Consensys/web3signer.git ~/web3signer
-   cd ~/web3signer && git checkout <branch or tag>
-   ./gradlew distTar
-   sudo tar -xzf build/distributions/web3signer-*.tar.gz -C /opt/web3signer --strip-components=1
+   git clone --depth 1 --branch "$RELEASE" https://github.com/Consensys/web3signer.git ~/web3signer
    ```
 
-   The version string comes from the nearest release tag. If you build from a fork without the
-   newer tags, fetch them first (`git fetch https://github.com/Consensys/web3signer.git --tags`).
-
-2. Build the enclave image and install it with its start script. Keep the EIF out of `/tmp`: on
-   Amazon Linux 2023 it is held in memory.
+2. Download, check and install the distribution. Install it on your own machine too, for sealing;
+   on macOS check it with `shasum -a 256 -c` instead of `sha256sum -c`.
 
    ```bash
-   docker build -f docker/Dockerfile.enclave -t web3signer-enclave .
-   nitro-cli build-enclave --docker-uri web3signer-enclave --output-file ~/web3signer-enclave.eif
+   cd ~
+   curl -fsSLO "https://github.com/Consensys/web3signer/releases/download/$RELEASE/web3signer-$RELEASE.tar.gz"
+   curl -fsSLO "https://github.com/Consensys/web3signer/releases/download/$RELEASE/web3signer-$RELEASE.tar.gz.sha256"
+   sha256sum -c "web3signer-$RELEASE.tar.gz.sha256"
+   sudo tar -xzf "web3signer-$RELEASE.tar.gz" -C /opt/web3signer --strip-components=1
+   ```
+
+   The release notes also show how to check that the file was built by the release workflow.
+
+3. Pull the enclave image by its digest, build the EIF from it and install it with its start
+   script. The digest names exactly the image the release published, while a tag such as
+   `$RELEASE-enclave` can move. Keep the EIF out of `/tmp`: on Amazon Linux 2023 it is held in
+   memory.
+
+   ```bash
+   docker pull "consensys/web3signer@$ENCLAVE_DIGEST"
+   docker tag "consensys/web3signer@$ENCLAVE_DIGEST" "web3signer-enclave:$RELEASE"
+   nitro-cli build-enclave --docker-uri "web3signer-enclave:$RELEASE" --output-file ~/web3signer-enclave.eif
    sudo install -m 0644 ~/web3signer-enclave.eif "$EIF"
-   sudo install -m 0755 deployments/aws-nitro/run-enclave.sh /opt/web3signer-enclave/
+   sudo install -m 0755 ~/web3signer/deployments/aws-nitro/run-enclave.sh /opt/web3signer-enclave/
    ```
 
-3. Read the image's measurement. Every rebuild changes it:
+   [docker/README.md](../../docker/README.md#verifying-image-signatures-and-attestations) shows how
+   to check the image's signature before you build from it.
+
+   To build from source instead, clone the repository with its tags, then at the release tag run
+   `./gradlew distTar` for the distribution and
+   `docker build -f docker/Dockerfile.enclave -t web3signer-enclave:$RELEASE .` for the image. The
+   version string comes from the nearest release tag, so a fork needs the tags fetched first
+   (`git fetch https://github.com/Consensys/web3signer.git --tags`).
+
+4. Read the image's measurement. Every new image changes it:
 
    ```bash
    PCR0=$(nitro-cli describe-eif --eif-path "$EIF" | jq -r '.Measurements.PCR0')
@@ -180,12 +203,13 @@ copy the EIF over ([why](DESIGN.md#splitting-the-roles-for-production)).
 
 **Before you go on:**
 
-- [ ] `$W3S --version` prints the version you built.
+- [ ] `$W3S --version` prints the release you installed.
 - [ ] `$PCR0` is 96 hex characters. Set it on your machine too.
 
 ## 3. Create the KMS key
 
-On your machine, with your role's credentials and this repository checked out in `~/web3signer`.
+On your machine, with your role's credentials and this repository checked out at the release tag in
+`~/web3signer`.
 The key policy accepts only an enclave with your image's PCR0 on your instance, and refuses an
 enclave in debug mode.
 
@@ -451,13 +475,15 @@ UPDATE validators SET enabled = true WHERE public_key = decode('<public key with
 Allow the old and the new PCR0 while you switch, so that an enclave restart never leaves you without
 keys. The bundle stays valid.
 
-1. On the instance, build the new image without installing it, keep a copy of the old one, and read
-   the new PCR0. Set it as `NEW_PCR0` on your machine:
+1. On the instance, build the EIF from the new release's enclave image without installing it, keep
+   a copy of the old one, and read the new PCR0. Set it as `NEW_PCR0` on your machine:
 
    ```bash
-   cd ~/web3signer && git fetch --tags && git checkout <new branch or tag>
-   docker build -f docker/Dockerfile.enclave -t web3signer-enclave .
-   nitro-cli build-enclave --docker-uri web3signer-enclave --output-file ~/web3signer-enclave-new.eif
+   NEW_RELEASE=<new release tag>
+   NEW_ENCLAVE_DIGEST=<sha256:…>                  # the enclave image digest in its release notes
+   docker pull "consensys/web3signer@$NEW_ENCLAVE_DIGEST"
+   docker tag "consensys/web3signer@$NEW_ENCLAVE_DIGEST" "web3signer-enclave:$NEW_RELEASE"
+   nitro-cli build-enclave --docker-uri "web3signer-enclave:$NEW_RELEASE" --output-file ~/web3signer-enclave-new.eif
    sudo cp "$EIF" "$EIF.old"
    nitro-cli describe-eif --eif-path ~/web3signer-enclave-new.eif | jq -r '.Measurements.PCR0'
    ```
@@ -517,10 +543,11 @@ The bundle stays valid.
 
 ### Upgrade Web3Signer
 
-As for any Web3Signer: install the new distribution into an empty `/opt/web3signer`, apply new
-database migrations, then `sudo systemctl restart web3signer`. If Web3Signer or `provision` then
-reports `Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to
-the enclave: switch to an enclave image built from the same release, as above.
+As for any Web3Signer: download and check the new release's distribution as in step 2, install it
+into an empty `/opt/web3signer`, apply new database migrations, then
+`sudo systemctl restart web3signer`. If Web3Signer or `provision` then reports
+`Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to the
+enclave: switch to the same release's enclave image, as above.
 
 ### Monitor
 
