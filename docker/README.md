@@ -9,6 +9,28 @@ Web3Signer is published as two Docker image variants. Both ship the same Web3Sig
 
 Pick the distroless variant when you want a smaller attack surface (no shell, no package manager), non-root execution by default, and the ability to run under a read-only root filesystem.
 
+## Enclave image
+
+The enclave signer for AWS Nitro Enclaves is published from [`docker/Dockerfile.enclave`](Dockerfile.enclave) with the `-nitro-enclave` tag suffix, e.g. `consensys/web3signer:26.12.0-nitro-enclave`, for `linux/amd64` and `linux/arm64`. It is not run with `docker run`: `nitro-cli build-enclave` turns it into an enclave image file (EIF) and prints its PCR0, which goes in the KMS key policy.
+
+Pull it by the digest given in the release notes, so the key policy trusts exactly that image. Tags such as `latest-nitro-enclave` move to each new release, whose image has a new PCR0 that KMS refuses until the key policy has it.
+
+```sh
+docker pull consensys/web3signer@sha256:<digest>
+docker tag consensys/web3signer@sha256:<digest> web3signer-enclave:<release-tag>
+nitro-cli build-enclave --docker-uri web3signer-enclave:<release-tag> --output-file web3signer-enclave.eif
+```
+
+To check the published image against the source, build it yourself from a clean clone at the release tag, then compare the PCR0 of both EIFs. Build both EIFs on the same machine, so that they use the same Nitro CLI, whose kernel and init are part of PCR0. Compare PCR0, not the image digests, which include the build time, nor the EIF files, which differ even when their PCR0 is the same.
+
+```sh
+git checkout <release-tag>
+docker build -f docker/Dockerfile.enclave -t web3signer-enclave:own .
+nitro-cli build-enclave --docker-uri web3signer-enclave:own --output-file own.eif
+nitro-cli describe-eif --eif-path own.eif | jq -r .Measurements.PCR0
+nitro-cli describe-eif --eif-path web3signer-enclave.eif | jq -r .Measurements.PCR0   # the published image, built above
+```
+
 ## Building locally
 
 ### From a pre-built distribution (recommended)
@@ -147,7 +169,7 @@ As with the default image, a writable mount is still required for any on-disk da
 
 ## Verifying image signatures and attestations
 
-Published images (both variants, both `linux/amd64` and `linux/arm64`) are:
+Published images (both variants and the enclave image, both `linux/amd64` and `linux/arm64`) are:
 
 - **Signed** with [cosign](https://docs.sigstore.dev/) using keyless signing (GitHub Actions OIDC + Sigstore transparency log — no private keys involved).
 - Shipped with **SLSA provenance** and an **SPDX SBOM** attached as OCI referrers.
