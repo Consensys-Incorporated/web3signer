@@ -21,7 +21,15 @@ docker tag consensys/web3signer@sha256:<digest> web3signer-enclave:<release-tag>
 nitro-cli build-enclave --docker-uri web3signer-enclave:<release-tag> --output-file web3signer-enclave.eif
 ```
 
-Building the image from source at the release tag (`docker build -f docker/Dockerfile.enclave .`) stays an option for operators who want to check the published image against their own build.
+To check the published image against the source, build it yourself from a clean clone at the release tag, then compare the PCR0 of both EIFs. Build both EIFs on the same machine, so that they use the same Nitro CLI, whose kernel and init are part of PCR0. Compare PCR0, not the image digests, which include the build time, nor the EIF files, which differ even when their PCR0 is the same.
+
+```sh
+git checkout <release-tag>
+docker build -f docker/Dockerfile.enclave -t web3signer-enclave:own .
+nitro-cli build-enclave --docker-uri web3signer-enclave:own --output-file own.eif
+nitro-cli describe-eif --eif-path own.eif | jq -r .Measurements.PCR0
+nitro-cli describe-eif --eif-path web3signer-enclave.eif | jq -r .Measurements.PCR0   # the published image, built above
+```
 
 ## Building locally
 
