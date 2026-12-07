@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.tests.commitboost;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static tech.pegasys.web3signer.tests.commitboost.CommitBoostGetPubKeysAcceptanceTest.KEYSTORE_PASSWORD;
@@ -29,6 +30,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.commitboost.json.Proxy
 import tech.pegasys.web3signer.dsl.signer.SignerConfigurationBuilder;
 import tech.pegasys.web3signer.dsl.utils.DefaultKeystoresParameters;
 import tech.pegasys.web3signer.dsl.utils.ValidBLSSignatureMatcher;
+import tech.pegasys.web3signer.signing.KeyType;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
 import tech.pegasys.web3signer.tests.AcceptanceTestBase;
 
@@ -119,6 +121,13 @@ public class CommitBoostGenerateProxyKeyAcceptanceTest extends AcceptanceTestBas
         .body("keys[0].consensus", equalTo(consensusBlsKeys.get(0).getPublicKey().toHexString()))
         .body("keys[0].proxy_bls", hasSize(1))
         .body("keys[0].proxy_ecdsa", hasSize(1));
+
+    // each proxy key has its keystore on disk, so it is still there after a restart
+    final Path proxyKeystores =
+        commitBoostKeystoresPath.resolve(consensusBlsKeys.get(0).getPublicKey().toHexString());
+    assertThat(proxyKeystores.resolve(KeyType.BLS.name())).isDirectoryContaining("glob:**.json");
+    assertThat(proxyKeystores.resolve(KeyType.SECP256K1.name()))
+        .isDirectoryContaining("glob:**.json");
   }
 
   private static Spec getSpec(Eth2Network eth2Network) {

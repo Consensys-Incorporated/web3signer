@@ -269,12 +269,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # The enclave image is not published from here: its PCR0 goes into the KMS key policy, so the
-  # operator builds the image that runs. This only fails when it no longer builds.
+  # Operators pull the enclave image by digest and run `nitro-cli build-enclave` on it, which prints
+  # the PCR0 for their KMS key policy. Pull requests only check that it builds. It does not wait for
+  # build: a push from a tag that build rejects stays untagged, as docker-merge never runs.
   enclave-image:
     name: enclave-image (${{ matrix.platform.arch }})
+    environment: docker
     permissions:
       contents: read
+      id-token: write   # Docker Hub OIDC login for the push
     strategy:
       fail-fast: false
       matrix:
@@ -295,6 +298,17 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
+      - name: Docker Metadata
+        id: docker-metadata
+        run: |
+          # Push only on push to master or tags, as for the Web3Signer images.
+          if [ "${{ github.event_name }}" = "push" ] \
+             && { [ "${{ github.ref }}" = "refs/heads/master" ] || [[ "${{ github.ref }}" == refs/tags/* ]]; }; then
+            echo "push=true" >> $GITHUB_OUTPUT
+          else
+            echo "push=false" >> $GITHUB_OUTPUT
+          fi
+
       # v7.4.0
       - name: Build the enclave image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
@@ -310,9 +324,52 @@ jobs:
           pull: true
           push: false
 
+      # Login comes after the build so the push below, which reuses its cache, is all that runs on
+      # the short-lived token.
+      # v4.7.0
+      - name: Login to Docker Hub
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6
+        if: steps.docker-metadata.outputs.push == 'true'
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          DOCKERHUB_OIDC_EXPIREIN: 600
+        with:
+          username: consensys
+
+      # v7.4.0
+      - name: Build and push by digest
+        id: push
+        if: steps.docker-metadata.outputs.push == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          file: docker/Dockerfile.enclave
+          context: .
+          target: enclave
+          platforms: linux/${{ matrix.platform.arch }}
+          cache-from: type=gha,scope=enclave-${{ matrix.platform.arch }}
+          provenance: mode=max
+          sbom: true
+          outputs: type=image,name=consensys/web3signer,push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export digest
+        if: steps.docker-metadata.outputs.push == 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/digests/nitro-enclave"
+          digest="${{ steps.push.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/nitro-enclave/${digest#sha256:}"
+
+      - name: Upload digest
+        if: steps.docker-metadata.outputs.push == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-nitro-enclave-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/digests/nitro-enclave/*
+          if-no-files-found: error
+          retention-days: 1
+
   docker-merge:
     name: docker-merge (${{ matrix.variant }})
-    needs: [build, docker-build]
+    needs: [build, docker-build, enclave-image]
     # Allows only the push event, unlike the push output of java-docker-metadata: this check is what keeps
     # runs from other events from tagging images. Keep it explicit.
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
@@ -323,7 +380,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [default, distroless]
+        variant: [default, distroless, nitro-enclave]
     runs-on: ubuntu-24.04
     steps:
       # Tags the version, plus `latest` for final x.y.z releases only: not master builds (develop) or
@@ -334,7 +391,7 @@ jobs:
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
-          tag-suffix: ${{ matrix.variant == 'distroless' && '-distroless' || '' }}
+          tag-suffix: ${{ matrix.variant != 'default' && format('-{0}', matrix.variant) || '' }}
 
       - name: Primary tag
         id: primary-tag
@@ -402,6 +459,22 @@ jobs:
           DIGEST: ${{ steps.manifest.outputs.digest }}
         run: cosign sign --yes "${IMAGE_NAME}@${DIGEST}"
 
+      # The release notes give the enclave image by digest, the reference that operators build from.
+      - name: Export enclave digest
+        if: matrix.variant == 'nitro-enclave'
+        env:
+          DIGEST: ${{ steps.manifest.outputs.digest }}
+        run: echo "$DIGEST" > "$RUNNER_TEMP/enclave-digest"
+
+      - name: Upload enclave digest
+        if: matrix.variant == 'nitro-enclave'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: enclave-digest
+          path: ${{ runner.temp }}/enclave-digest
+          if-no-files-found: error
+          retention-days: 1
+
   release:
     runs-on: ubuntu-24.04
     needs: [build, docker-merge]
@@ -424,6 +497,11 @@ jobs:
         with:
           name: distribution
           path: build/distributions/
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: enclave-digest
+          path: ${{ runner.temp }}
 
       - name: Generate Checksum
         working-directory: ./build/distributions
@@ -477,6 +555,11 @@ jobs:
           fi
 
           REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          ENCLAVE_DIGEST=$(cat "$RUNNER_TEMP/enclave-digest")
+          if [[ ! "$ENCLAVE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Enclave image digest '$ENCLAVE_DIGEST' is not a sha256 digest."
+            exit 1
+          fi
           {
             echo "$CHANGELOG"
             echo ""
@@ -493,6 +576,9 @@ jobs:
             echo ""
             echo "Hardened image (Google Distroless, read-only-filesystem compatible):"
             echo "\`docker pull consensys/web3signer:${TAG}-distroless\`"
+            echo ""
+            echo "Enclave image (AWS Nitro Enclaves), \`consensys/web3signer:${TAG}-nitro-enclave\`. Pull it by digest and build the EIF from it as [docker/README.md](${REPO_URL}/blob/${TAG}/docker/README.md#enclave-image) shows; the PCR0 that \`nitro-cli build-enclave\` prints goes in the KMS key policy:"
+            echo "\`docker pull consensys/web3signer@${ENCLAVE_DIGEST}\`"
             echo ""
             echo "### Verify"
             echo "Binaries, with the [GitHub CLI](https://cli.github.com/):"

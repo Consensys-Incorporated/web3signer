@@ -1,0 +1,269 @@
+/*
+ * Copyright 2026 Consensys Incorporated.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+ * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations under the License.
+ */
+package tech.pegasys.web3signer.enclave.host;
+
+import tech.pegasys.web3signer.enclave.client.EnclaveClient;
+import tech.pegasys.web3signer.enclave.client.EnclaveException;
+import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
+import tech.pegasys.web3signer.enclave.client.PartialLoadException;
+import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
+import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.OptionalLong;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Loads a bundle into a running enclave signer: get the enclave's evidence, have the broker release
+ * the data key to the release key the evidence binds, unwrap it there, load the sealed keys.
+ * Additive; never retried once the enclave answers.
+ */
+public final class KeyProvisioner {
+  private static final long RETRY_MILLIS = 1000;
+  // the shortest wait for the first STATUS of a session, whatever is left of connectWait
+  private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
+
+  // KMS checks no nonce, and each GET_EVIDENCE binds a new release key, so a replay gains nothing
+  private static final byte[] NO_NONCE = new byte[0];
+
+  /**
+   * Provisioning options.
+   *
+   * @param connectWait how long to retry while the enclave is not reachable
+   * @param responseTimeout how long each provisioning response may take
+   * @param verifyKeyPolicy run the negative key policy check first
+   * @param dumpReleaseBlob file for the release blob, for parser debugging; null for none
+   */
+  public record Options(
+      Duration connectWait,
+      Duration responseTimeout,
+      boolean verifyKeyPolicy,
+      Path dumpReleaseBlob) {}
+
+  /**
+   * Outcome of provisioning.
+   *
+   * @param counts the counts added up over all {@code LOAD_KEYS} requests
+   * @param enclaveKeyCount keys held by the enclave afterwards; empty when it did not say
+   */
+  public record Result(KeyLoadCounts counts, OptionalLong enclaveKeyCount) {}
+
+  /** A provisioning session and the status the enclave answered when it was opened. */
+  private record Connected(ProvisioningSession session, Status status) implements AutoCloseable {
+    @Override
+    public void close() {
+      session.close();
+    }
+  }
+
+  private final KeyReleaseBroker broker;
+  private final EnclaveClient client;
+  private final Options options;
+
+  public KeyProvisioner(
+      final KeyReleaseBroker broker, final EnclaveClient client, final Options options) {
+    this.broker = broker;
+    this.client = client;
+    this.options = options;
+  }
+
+  /**
+   * Provisions {@code bundle}.
+   *
+   * @throws IllegalArgumentException when the bundle, the enclave's platform or its evidence is not
+   *     for this broker
+   * @throws IllegalStateException when the broker fails the key policy check or refuses the release
+   * @throws EnclaveHostException when the enclave cannot be reached, refuses a step, speaks another
+   *     protocol version, or does not load every key
+   */
+  public Result provision(final KeyBundle bundle) {
+    if (bundle.keys().isEmpty()) {
+      throw new EnclaveHostException("The key bundle contains no keys; nothing to provision");
+    }
+    broker.checkProvider(bundle.dek());
+    // needs only the bundle, so a key policy problem is not hidden behind waiting for the enclave
+    if (options.verifyKeyPolicy()) {
+      broker.assertEvidenceRequired(bundle.dek());
+    }
+    try (Connected connected = connect()) {
+      final ProvisioningSession session = connected.session();
+      broker.checkPlatform(connected.status().platform());
+      final Evidence evidence = session.evidence(NO_NONCE);
+      final byte[] blob = broker.release(bundle.dek(), evidence);
+      dumpReleaseBlob(blob);
+      session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
+      final KeyLoadCounts counts = session.loadKeys(bundle.keys());
+      checkCounts(counts, bundle.keys().size());
+      return new Result(counts, keyCount(session));
+    } catch (final PartialLoadException e) {
+      throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
+    } catch (final EnclaveException e) {
+      throw new EnclaveHostException(e.getMessage(), e);
+    } catch (final EnclaveUnavailableException e) {
+      throw new EnclaveHostException("Enclave connection failed: " + e.getMessage(), e);
+    } catch (final UnsupportedProtocolVersionException e) {
+      throw new EnclaveHostException(e.getMessage(), e);
+    }
+  }
+
+  /** Every key is in by now, so a failure here only costs the count. */
+  private OptionalLong keyCount(final ProvisioningSession session) {
+    try {
+      return OptionalLong.of(session.status().keyCount());
+    } catch (final EnclaveException | EnclaveUnavailableException e) {
+      return OptionalLong.empty();
+    }
+  }
+
+  private void checkCounts(final KeyLoadCounts counts, final int expected) {
+    // entries already held count as duplicates, so a wrong data key can still leave some in
+    if (counts.loaded() == 0 && counts.rejected() > 0) {
+      throw new EnclaveHostException(
+          "The enclave loaded no key and rejected "
+              + counts.rejected()
+              + ": the data key most likely does not match this bundle ("
+              + summary(counts, expected)
+              + ")");
+    }
+    // the client checks that each answer's counts add up, so only rejections leave keys out
+    if (counts.rejected() > 0) {
+      throw new EnclaveHostException("Provisioning incomplete: " + summary(counts, expected));
+    }
+  }
+
+  private String summary(final KeyLoadCounts counts, final int expected) {
+    return counts.loaded()
+        + " loaded, "
+        + counts.duplicates()
+        + " duplicates, "
+        + counts.rejected()
+        + " rejected of "
+        + expected;
+  }
+
+  private void dumpReleaseBlob(final byte[] blob) {
+    if (options.dumpReleaseBlob() == null) {
+      return;
+    }
+    try {
+      Files.write(options.dumpReleaseBlob(), blob);
+    } catch (final IOException e) {
+      throw new EnclaveHostException("Cannot write " + options.dumpReleaseBlob(), e);
+    }
+  }
+
+  /**
+   * Opens a provisioning session, retrying until the enclave answers or the wait expires. There is
+   * always one attempt, and none starts once the wait is over.
+   */
+  private Connected connect() {
+    final long deadline = System.nanoTime() + options.connectWait().toNanos();
+    // Removes a watchdog when it is cancelled: otherwise each failed attempt would keep its
+    // session and connection until the rest of the wait has passed.
+    final ScheduledThreadPoolExecutor watchdogs =
+        new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
+    watchdogs.setRemoveOnCancelPolicy(true);
+    try {
+      EnclaveUnavailableException failure;
+      // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
+      // as a missing vsock driver or a host name that does not resolve: that one is reported now.
+      do {
+        try {
+          return open(deadline, watchdogs);
+        } catch (final EnclaveUnavailableException e) {
+          failure = e;
+        }
+      } while (!failure.isPermanent() && pauseBeforeRetry(deadline));
+      throw failure;
+    } finally {
+      watchdogs.shutdownNow();
+    }
+  }
+
+  /**
+   * Sleeps until the next attempt is due, or the wait ends if that is sooner.
+   *
+   * @return whether the wait still has time left for another attempt. False once it is over, also
+   *     when it ended during this sleep: no attempt starts after the wait, as in {@code status}
+   */
+  private static boolean pauseBeforeRetry(final long deadline) {
+    final long remaining = deadline - System.nanoTime();
+    if (remaining <= 0) {
+      return false;
+    }
+    try {
+      TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
+    } catch (final InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new EnclaveHostException("Interrupted while waiting for the enclave", e);
+    }
+    return deadline - System.nanoTime() > 0;
+  }
+
+  /**
+   * Opens a session and asks for its status, since a proxy in front may accept before the enclave
+   * is up. The session reads with the response timeout, which can be far longer than the wait, so
+   * the session is closed from another thread if this first status outlasts the wait (or {@link
+   * #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try); the retry loop then gives up or
+   * tries again.
+   */
+  private Connected open(final long deadline, final ScheduledExecutorService watchdogs) {
+    final ProvisioningSession session = client.openProvisioningSession(options.responseTimeout());
+    final AtomicBoolean waiting = new AtomicBoolean(true);
+    final long bound = Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos());
+    final ScheduledFuture<?> watchdog =
+        watchdogs.schedule(
+            () -> {
+              if (waiting.compareAndSet(true, false)) {
+                session.close();
+              }
+            },
+            bound,
+            TimeUnit.NANOSECONDS);
+    try {
+      final Status status = session.status();
+      if (!waiting.compareAndSet(true, false)) {
+        // the watchdog won the race and closed the session after the answer came in
+        throw new EnclaveUnavailableException("late");
+      }
+      return new Connected(session, status);
+    } catch (final EnclaveUnavailableException e) {
+      session.close();
+      if (waiting.get()) {
+        throw e;
+      }
+      // the watchdog closed the session: the enclave was slow, the connection did not drop
+      throw new EnclaveUnavailableException(
+          "The enclave accepted the connection but did not answer STATUS within "
+              + TimeUnit.NANOSECONDS.toMillis(bound)
+              + " ms");
+    } catch (final RuntimeException e) {
+      session.close();
+      throw e;
+    } finally {
+      watchdog.cancel(false);
+    }
+  }
+}

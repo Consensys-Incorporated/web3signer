@@ -22,11 +22,14 @@ import com.google.common.base.Throwables;
  * holds, once the next reload removes the signer. The message already includes the cause's message.
  */
 public class SignerUnavailableException extends RuntimeException {
+  /** What callers are told; the cause is for the operator. */
+  public static final String MESSAGE = "Signer unavailable";
+
   /**
    * The message is "Signer unavailable: " followed by {@link #messageWithRootCause} of the cause.
    */
   public SignerUnavailableException(final Throwable cause) {
-    super("Signer unavailable: " + messageWithRootCause(cause), cause);
+    super(MESSAGE + ": " + messageWithRootCause(cause), cause);
   }
 
   /**

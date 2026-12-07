@@ -58,10 +58,12 @@ public final class EnclaveClient implements Closeable {
    * @param connections largest number of pooled connections, and so of requests in flight; the
    *     signer accepts {@link Protocol#MAX_CONNECTIONS}, so the default of 32 leaves room for
    *     provisioning
-   * @param requestTimeout how long a request waits for a free connection, and the timeout of
-   *     connect, read and write; 1 ms to {@link Integer#MAX_VALUE} ms
+   * @param requestTimeout how long a request waits for a free connection, and the timeout of read
+   *     and write; 1 ms to {@link Integer#MAX_VALUE} ms
+   * @param connectTimeout the timeout of connect, for pooled and provisioning connections; 1 ms to
+   *     {@link Integer#MAX_VALUE} ms
    */
-  public record Options(int connections, Duration requestTimeout) {
+  public record Options(int connections, Duration requestTimeout, Duration connectTimeout) {
     public static final Options DEFAULT = new Options(32, Duration.ofSeconds(2));
 
     public Options {
@@ -69,10 +71,20 @@ public final class EnclaveClient implements Closeable {
         throw new IllegalArgumentException("connections must be at least 1: " + connections);
       }
       timeoutMillis(requestTimeout, "request timeout");
+      timeoutMillis(connectTimeout, "connect timeout");
+    }
+
+    /** One timeout for connect, read and write. */
+    public Options(final int connections, final Duration requestTimeout) {
+      this(connections, requestTimeout, requestTimeout);
     }
 
     int requestTimeoutMillis() {
       return (int) requestTimeout.toMillis();
+    }
+
+    int connectTimeoutMillis() {
+      return (int) connectTimeout.toMillis();
     }
   }
 
@@ -204,11 +216,7 @@ public final class EnclaveClient implements Closeable {
   public ProvisioningSession openProvisioningSession(final Duration responseTimeout) {
     final int millis = timeoutMillis(responseTimeout, "provisioning timeout");
     requireOpen();
-    try {
-      return new ProvisioningSession(this, connect(millis));
-    } catch (final IOException e) {
-      throw new EnclaveUnavailableException("Enclave signer unavailable", e);
-    }
+    return new ProvisioningSession(this, connect(millis));
   }
 
   // ------------------------------------------------------------------ requests
@@ -254,8 +262,10 @@ public final class EnclaveClient implements Closeable {
           // most likely stale: try a new connection
         }
       }
+      // outside the try: a failed connect is reported by connect(), with whether it is permanent
+      final Connection fresh = connect(options.requestTimeoutMillis());
       try {
-        return sendAndDecode(connect(options.requestTimeoutMillis()), opcode, body, decoder);
+        return sendAndDecode(fresh, opcode, body, decoder);
       } catch (final IOException e) {
         throw unavailable(e);
       }
@@ -301,9 +311,33 @@ public final class EnclaveClient implements Closeable {
     }
   }
 
-  /** Opens a connection, pooled or provisioning, with the request timeout for the connect. */
-  private Connection connect(final int ioTimeoutMillis) throws IOException {
-    return registerConnection(connector.connect(options.requestTimeoutMillis(), ioTimeoutMillis));
+  /**
+   * Opens a connection, pooled or provisioning, with the connect timeout for the connect.
+   *
+   * @throws EnclaveUnavailableException when the connect fails; {@link
+   *     EnclaveUnavailableException#isPermanent() permanent} unless trying again later can help
+   */
+  private Connection connect(final int ioTimeoutMillis) {
+    final Connection connection;
+    try {
+      connection = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
+    } catch (final SocketTimeoutException e) {
+      // named here: the request timeout that unavailable() reports can be another one
+      throw closed
+          ? closedFailure()
+          : new EnclaveUnavailableException(
+              "Could not connect to the enclave signer within "
+                  + options.connectTimeoutMillis()
+                  + " ms",
+              e);
+    } catch (final IOException e) {
+      // the failure of a connect says whether trying again can help
+      throw closed
+          ? closedFailure()
+          : new EnclaveUnavailableException(
+              "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
+    }
+    return registerConnection(connection);
   }
 
   /** Registers a new connection, pooled or provisioning, so that {@link #close()} reaches it. */

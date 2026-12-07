@@ -19,6 +19,8 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
 
+import java.util.Optional;
+
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -57,13 +59,17 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
     }
 
     final Bytes payload = Bytes.wrap(body.getBytes(UTF_8));
-    signerForIdentifier
-        .sign(identifier, payload)
-        .ifPresentOrElse(
-            blsSigHex -> respondWithSignature(routingContext, payload, blsSigHex),
-            () ->
-                routingContext.fail(
-                    NOT_FOUND, new ErrorResponseException("Identifier not found.")));
+    final Optional<String> signature;
+    try {
+      signature = signerForIdentifier.sign(identifier, payload);
+    } catch (final UnsupportedOperationException e) {
+      // enclave keys sign 32-byte signing roots only, not this payload
+      routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));
+      return;
+    }
+    signature.ifPresentOrElse(
+        blsSigHex -> respondWithSignature(routingContext, payload, blsSigHex),
+        () -> routingContext.fail(NOT_FOUND, new ErrorResponseException("Identifier not found.")));
   }
 
   private void respondWithSignature(

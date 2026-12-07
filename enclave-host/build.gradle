@@ -12,6 +12,7 @@
  */
 
 apply plugin: 'java-library'
+apply plugin: 'java-test-fixtures'
 
 jar {
   archiveBaseName = 'web3signer-enclave-host'
@@ -25,21 +26,25 @@ jar {
   }
 }
 
-// Host side of the enclave signer: sealed key bundles and key release.
+// Host side of the enclave signer: sealing, key release and provisioning.
 // Must not depend on :signing.
 dependencies {
   api project(':enclave-protocol')
+  implementation project(':bls-keystore')
   implementation 'com.fasterxml.jackson.core:jackson-databind'
   implementation 'io.consensys.tuweni:tuweni-bytes'
+  implementation 'org.apache.logging.log4j:log4j-api'
   implementation 'org.bouncycastle:bcpkix-jdk18on'
   implementation 'org.bouncycastle:bcprov-jdk18on'
   implementation 'software.amazon.awssdk:kms'
+  implementation 'tech.pegasys.teku.internal:bls'
 
   // Names the caller for the CreateGrant dry run; also serves assume-role profiles.
   implementation 'software.amazon.awssdk:sts'
   // IAM Identity Center profiles in the default credentials chain.
   runtimeOnly 'software.amazon.awssdk:sso'
   runtimeOnly 'software.amazon.awssdk:ssooidc'
+  runtimeOnly 'tech.pegasys:jblst'
 
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-core'
@@ -48,6 +53,13 @@ dependencies {
   testImplementation 'org.junit.jupiter:junit-jupiter-params'
   testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine'
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+  testFixturesApi project(':enclave-protocol')
+  testFixturesApi 'tech.pegasys.teku.internal:bls'
+  testFixturesImplementation 'io.consensys.tuweni:tuweni-bytes'
+  testFixturesImplementation 'org.bouncycastle:bcpkix-jdk18on'
+  testFixturesImplementation 'org.bouncycastle:bcprov-jdk18on'
+  testFixturesRuntimeOnly 'tech.pegasys:jblst'
 }
 
 // Doclint as for the rest of the repository, except for missing comments.

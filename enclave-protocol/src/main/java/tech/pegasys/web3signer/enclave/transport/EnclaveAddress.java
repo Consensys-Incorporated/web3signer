@@ -13,6 +13,8 @@
 package tech.pegasys.web3signer.enclave.transport;
 
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 
 /**
  * Address of an enclave signer.
@@ -24,6 +26,19 @@ public sealed interface EnclaveAddress
     permits EnclaveAddress.VsockAddress, EnclaveAddress.TcpAddress {
   long VMADDR_CID_ANY = 0xFFFF_FFFFL;
   long VMADDR_PORT_ANY = 0xFFFF_FFFFL;
+
+  /**
+   * Whether a connect that failed with {@code failure} may succeed when tried again later: the
+   * address refused the connection, did not answer in time or reset it, as an enclave that is still
+   * starting does. Anything else stays the same however long the caller waits: no vsock driver or
+   * transport, no permission, a host name that does not resolve.
+   */
+  static boolean mayConnectLater(final IOException failure) {
+    if (failure instanceof Vsock.ErrnoException vsock) {
+      return Vsock.mayConnectLater(vsock.errno());
+    }
+    return failure instanceof ConnectException || failure instanceof SocketTimeoutException;
+  }
 
   /**
    * Connects to this address.
