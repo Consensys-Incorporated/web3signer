@@ -4,7 +4,9 @@ name: trivy
 # GitHub code scanning (Security tab).
 # - trivy: the repository (vulnerabilities, secrets, misconfigurations), on push, pull request and nightly.
 # - trivy-image: the published Docker images, nightly: the default and distroless variants of the `develop`
-#   (master) and `latest` (final release) tags. Unfixed findings are reported too.
+#   (master) and `latest` (final release) tags, and `develop-nitro-enclave`. Unfixed findings are reported too.
+#   `latest-nitro-enclave` joins the matrix once a final release has published it; until then the scan would
+#   fail every night on a missing image.
 #
 # Each image uploads under its own `trivy-<tag>` category. A category is an alert stream: two uploads sharing
 # one would overwrite each other's results, and renaming one leaves the alerts of the old stream open forever
@@ -47,7 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each variant has its own ignore file: the distroless ignores must not apply to the default Ubuntu images.
+        # The default Ubuntu images have their own ignore file: the distroless ignores must not apply to them. The
+        # enclave image is Debian 13 distroless too, so it shares the distroless file.
         include:
           - tag: develop
             ignorefile: gradle/trivyignore.txt
@@ -56,6 +59,8 @@ jobs:
           - tag: latest
             ignorefile: gradle/trivyignore.txt
           - tag: latest-distroless
+            ignorefile: gradle/trivyignore-distroless.txt
+          - tag: develop-nitro-enclave
             ignorefile: gradle/trivyignore-distroless.txt
     uses: Consensys-Incorporated/github-actions/.github/workflows/trivy.yml@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
     with:
