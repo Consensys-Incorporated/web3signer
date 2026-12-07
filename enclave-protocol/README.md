@@ -218,10 +218,17 @@ class SignerVersion(List[Byte]):
 #### `SealedKey`
 
 ```python
+class KeySettings(Container):
+    genesis_validators_root: Bytes32
+    genesis_fork_version: Bytes4
+    flags: uint8  # bit 0 allows exits, bit 1 allows deposits, bit 2 sets a fee recipient
+    fee_recipient: Bytes20  # zero when bit 2 is clear
+
 class SealedKey(Container):
     pubkey: Bytes48
     nonce: Bytes12
     ciphertext: Bytes48
+    settings: KeySettings
 ```
 
 ### STATUS

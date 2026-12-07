@@ -87,7 +87,7 @@ class MessagesTest {
   }
 
   private static SealedKey sealedKey() {
-    return new SealedKey(new byte[48], new byte[12], new byte[48]);
+    return new SealedKey(new byte[48], new byte[12], new byte[48], TestKeySettings.DEFAULT);
   }
 
   // ------------------------------------------------------------------ frames
@@ -544,11 +544,19 @@ class MessagesTest {
   }
 
   @Test
+  void loadKeysAtLimitFitsAFrame() {
+    final byte[] body =
+        Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey()));
+
+    assertThat(body).hasSize(675_840).hasSizeLessThanOrEqualTo(Protocol.MAX_BODY_SIZE);
+  }
+
+  @Test
   void sealedKeyCopiesItsArraysInAndOut() {
     final byte[] pubKey = new byte[48];
     final byte[] nonce = new byte[12];
     final byte[] ciphertext = new byte[48];
-    final SealedKey key = new SealedKey(pubKey, nonce, ciphertext);
+    final SealedKey key = new SealedKey(pubKey, nonce, ciphertext, TestKeySettings.DEFAULT);
 
     pubKey[0] = 1;
     nonce[0] = 1;
@@ -567,23 +575,35 @@ class MessagesTest {
     assertThat(sealedKey()).isEqualTo(sealedKey()).hasSameHashCodeAs(sealedKey());
     final byte[] other = new byte[48];
     other[47] = 1;
-    assertThat(new SealedKey(other, new byte[12], new byte[48])).isNotEqualTo(sealedKey());
-    assertThat(new SealedKey(new byte[48], new byte[12], other)).isNotEqualTo(sealedKey());
+    assertThat(new SealedKey(other, new byte[12], new byte[48], TestKeySettings.DEFAULT))
+        .isNotEqualTo(sealedKey());
+    assertThat(new SealedKey(new byte[48], new byte[12], other, TestKeySettings.DEFAULT))
+        .isNotEqualTo(sealedKey());
     final byte[] otherNonce = new byte[12];
     otherNonce[0] = 1;
-    assertThat(new SealedKey(new byte[48], otherNonce, new byte[48])).isNotEqualTo(sealedKey());
+    assertThat(new SealedKey(new byte[48], otherNonce, new byte[48], TestKeySettings.DEFAULT))
+        .isNotEqualTo(sealedKey());
+    final KeySettings otherSettings = KeySettings.of(new byte[32], new byte[4], true, false, null);
+    assertThat(new SealedKey(new byte[48], new byte[12], new byte[48], otherSettings))
+        .isNotEqualTo(sealedKey());
   }
 
   @Test
   void sealedKeyNamesANullField() {
-    assertThatThrownBy(() -> new SealedKey(null, new byte[12], new byte[48]))
+    assertThatThrownBy(
+            () -> new SealedKey(null, new byte[12], new byte[48], TestKeySettings.DEFAULT))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("pubKey");
-    assertThatThrownBy(() -> new SealedKey(new byte[48], null, new byte[48]))
+    assertThatThrownBy(
+            () -> new SealedKey(new byte[48], null, new byte[48], TestKeySettings.DEFAULT))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("nonce");
-    assertThatThrownBy(() -> new SealedKey(new byte[48], new byte[12], null))
+    assertThatThrownBy(
+            () -> new SealedKey(new byte[48], new byte[12], null, TestKeySettings.DEFAULT))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("ciphertext");
+    assertThatThrownBy(() -> new SealedKey(new byte[48], new byte[12], new byte[48], null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("settings");
   }
 }

@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
@@ -938,7 +939,12 @@ class EnclaveClientTest {
     final List<SealedKey> keys = new ArrayList<>();
     for (int i = 0; i < count; i++) {
       final byte[] publicKey = ByteBuffer.allocate(48).putInt(0, i).array();
-      keys.add(new SealedKey(publicKey, new byte[12], new byte[48]));
+      keys.add(
+          new SealedKey(
+              publicKey,
+              new byte[12],
+              new byte[48],
+              KeySettings.of(new byte[32], new byte[4], false, false, null)));
     }
     return keys;
   }

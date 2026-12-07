@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.host;
 
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 
 import java.io.Closeable;
@@ -51,6 +52,10 @@ public final class KeyBundleFile {
 
   // strict about structure: no duplicate, missing or null fields or entries, no type coercion,
   // nothing after it
+  // the seal options replace this once the bundle format carries settings
+  private static final KeySettings DEFAULT_SETTINGS =
+      KeySettings.of(new byte[32], new byte[4], false, false, null);
+
   private static final ObjectMapper MAPPER =
       JsonMapper.builder()
           .defaultSetterInfo(JsonSetter.Value.construct(Nulls.FAIL, Nulls.FAIL))
@@ -101,7 +106,7 @@ public final class KeyBundleFile {
       final byte[] nonceBytes = unhex(path + ".nonce", nonce);
       final byte[] ciphertextBytes = unhex(path + ".ciphertext", ciphertext);
       try {
-        return new SealedKey(pubKey, nonceBytes, ciphertextBytes);
+        return new SealedKey(pubKey, nonceBytes, ciphertextBytes, DEFAULT_SETTINGS);
       } catch (final IllegalArgumentException e) {
         throw invalidAt(path, e);
       }

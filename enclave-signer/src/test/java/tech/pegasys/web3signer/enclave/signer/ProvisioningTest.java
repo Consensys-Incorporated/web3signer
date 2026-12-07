@@ -405,7 +405,7 @@ class ProvisioningTest {
             // the same entry again: a duplicate
             good,
             // wrong tag
-            new SealedKey(tagged.pubKey(), tagged.nonce(), badTag),
+            new SealedKey(tagged.pubKey(), tagged.nonce(), badTag, tagged.settings()),
             // another key's public key: the tag verifies, the derived key does not match
             TestEnvelopes.seal(dek, publicKey(keys.get(2)), secret(keys.get(1))),
             // not a valid scalar
@@ -447,7 +447,7 @@ class ProvisioningTest {
     final SealedKey good = TestEnvelopes.seal(dek, publicKey(key), secret(key));
     final byte[] badTag = good.ciphertext().clone();
     badTag[47] ^= 1;
-    final SealedKey bad = new SealedKey(good.pubKey(), good.nonce(), badTag);
+    final SealedKey bad = new SealedKey(good.pubKey(), good.nonce(), badTag, good.settings());
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
       assertThat(session.loadKeys(List.of(bad, good))).isEqualTo(new KeyLoadCounts(1, 0, 1));

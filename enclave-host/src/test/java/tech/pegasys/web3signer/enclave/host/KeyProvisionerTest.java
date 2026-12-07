@@ -192,7 +192,7 @@ class KeyProvisionerTest {
         new KeyBundle(
             sealed.dek(),
             List.of(
-                new SealedKey(first.pubKey(), first.nonce(), damaged),
+                new SealedKey(first.pubKey(), first.nonce(), damaged, first.settings()),
                 sealed.keys().get(1),
                 sealed.keys().get(2)));
     assertThatThrownBy(() -> provision(bundle, dev))
@@ -210,7 +210,9 @@ class KeyProvisionerTest {
     final KeyBundle swapped =
         new KeyBundle(
             sealed.dek(),
-            List.of(new SealedKey(first.pubKey(), second.nonce(), second.ciphertext())));
+            List.of(
+                new SealedKey(
+                    first.pubKey(), second.nonce(), second.ciphertext(), first.settings())));
     assertThatThrownBy(() -> provision(swapped, dev))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessageContaining("1 rejected of 1");

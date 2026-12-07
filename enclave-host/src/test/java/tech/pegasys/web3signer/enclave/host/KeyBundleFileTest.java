@@ -50,8 +50,8 @@ class KeyBundleFileTest {
               Map.of("purpose", "web3signer-enclave-bls-keys"),
               filled(20, 7)),
           List.of(
-              new SealedKey(filled(48, 1), filled(12, 2), filled(48, 3)),
-              new SealedKey(filled(48, 4), filled(12, 5), filled(48, 6))));
+              new SealedKey(filled(48, 1), filled(12, 2), filled(48, 3), TestKeySettings.DEFAULT),
+              new SealedKey(filled(48, 4), filled(12, 5), filled(48, 6), TestKeySettings.DEFAULT)));
 
   private static final String KEY =
       "{\"pubkey\":\"0x"

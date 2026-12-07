@@ -58,11 +58,18 @@ class TekuSszCompatibilityTest {
   private static final int MAX_LOAD_KEYS = 4096;
 
   private static final SszByteVectorSchema<?> PUBLIC_KEY = SszByteVectorSchema.create(48);
+  private static final SszContainerSchema<SszContainer> KEY_SETTINGS =
+      container(
+          SszByteVectorSchema.create(32),
+          SszByteVectorSchema.create(4),
+          SszPrimitiveSchemas.UINT8_SCHEMA,
+          SszByteVectorSchema.create(20));
   private static final SszContainerSchema<SszContainer> SEALED_KEY =
       container(
           SszByteVectorSchema.create(48),
           SszByteVectorSchema.create(12),
-          SszByteVectorSchema.create(48));
+          SszByteVectorSchema.create(48),
+          KEY_SETTINGS);
 
   private final Random random = new Random(42);
 
@@ -302,7 +309,8 @@ class TekuSszCompatibilityTest {
     final List<SealedKey> keys = new ArrayList<>();
     final List<SszData> elements = new ArrayList<>();
     for (int i = 0; i < count; i++) {
-      final SealedKey key = new SealedKey(randomBytes(48), randomBytes(12), randomBytes(48));
+      final SealedKey key =
+          new SealedKey(randomBytes(48), randomBytes(12), randomBytes(48), randomSettings());
       keys.add(key);
       elements.add(sealedKey(key));
     }
@@ -313,9 +321,28 @@ class TekuSszCompatibilityTest {
         .isEqualTo(keys);
   }
 
+  private KeySettings randomSettings() {
+    final int flags = random.nextInt(8);
+    return new KeySettings(
+        randomBytes(32),
+        randomBytes(4),
+        flags,
+        (flags & KeySettings.FEE_RECIPIENT_SET) != 0 ? randomBytes(20) : new byte[20]);
+  }
+
   private static SszData sealedKey(final SealedKey key) {
+    final KeySettings settings = key.settings();
     return SEALED_KEY.createFromFieldValues(
-        List.of(vector(key.pubKey()), vector(key.nonce()), vector(key.ciphertext())));
+        List.of(
+            vector(key.pubKey()),
+            vector(key.nonce()),
+            vector(key.ciphertext()),
+            KEY_SETTINGS.createFromFieldValues(
+                List.of(
+                    vector(settings.genesisValidatorsRoot()),
+                    vector(settings.genesisForkVersion()),
+                    uint8(settings.flags()),
+                    vector(settings.feeRecipientBytes())))));
   }
 
   @Test
@@ -453,7 +480,8 @@ class TekuSszCompatibilityTest {
     final List<SealedKey> sealedKeys = new ArrayList<>();
     final List<SszData> sealedKeyElements = new ArrayList<>();
     for (int i = 0; i <= MAX_LOAD_KEYS; i++) {
-      sealedKeys.add(new SealedKey(randomBytes(48), randomBytes(12), randomBytes(48)));
+      sealedKeys.add(
+          new SealedKey(randomBytes(48), randomBytes(12), randomBytes(48), randomSettings()));
       sealedKeyElements.add(sealedKey(sealedKeys.get(i)));
     }
     assertBothRefuse(

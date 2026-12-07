@@ -91,8 +91,9 @@ public final class Protocol {
 
   public static final int SEALED_NONCE_SIZE = 12;
   public static final int SEALED_CIPHERTEXT_SIZE = 48;
+  public static final int KEY_SETTINGS_SIZE = 57;
   public static final int SEALED_KEY_SIZE =
-      PUBLIC_KEY_SIZE + SEALED_NONCE_SIZE + SEALED_CIPHERTEXT_SIZE;
+      PUBLIC_KEY_SIZE + SEALED_NONCE_SIZE + SEALED_CIPHERTEXT_SIZE + KEY_SETTINGS_SIZE;
 
   private Protocol() {}
 

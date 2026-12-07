@@ -116,7 +116,8 @@ public final class TestEnvelopes {
       gcm.init(
           Cipher.ENCRYPT_MODE, new SecretKeySpec(dek, "AES"), new GCMParameterSpec(128, nonce));
       gcm.updateAAD(publicKey);
-      return new Messages.SealedKey(publicKey.clone(), nonce, gcm.doFinal(secret));
+      return new Messages.SealedKey(
+          publicKey.clone(), nonce, gcm.doFinal(secret), TestKeySettings.DEFAULT);
     } catch (final GeneralSecurityException e) {
       throw new IllegalStateException(e);
     }

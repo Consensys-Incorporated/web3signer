@@ -17,6 +17,7 @@ import tech.pegasys.teku.bls.BLSSecretKey;
 import tech.pegasys.web3signer.bls.keystore.KeyStore;
 import tech.pegasys.web3signer.bls.keystore.KeyStoreLoader;
 import tech.pegasys.web3signer.bls.keystore.KeyStoreValidationException;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
@@ -50,6 +51,10 @@ import org.apache.tuweni.bytes.Bytes32;
  * operator's machine; never prints or logs a secret.
  */
 public final class KeySealer {
+  // the seal options replace this once the bundle format carries settings
+  private static final KeySettings DEFAULT_SETTINGS =
+      KeySettings.of(new byte[32], new byte[4], false, false, null);
+
   private static final Logger LOG = LogManager.getLogger();
   // trailing content means a damaged file, not a second value to ignore
   private static final ObjectMapper JSON =
@@ -409,7 +414,7 @@ public final class KeySealer {
     final byte[] secret = secretBytes(key);
     try {
       final AesGcm.Sealed sealed = gcm.seal(publicKey, secret);
-      return new SealedKey(publicKey, sealed.nonce(), sealed.ciphertext());
+      return new SealedKey(publicKey, sealed.nonce(), sealed.ciphertext(), DEFAULT_SETTINGS);
     } finally {
       Arrays.fill(secret, (byte) 0);
     }

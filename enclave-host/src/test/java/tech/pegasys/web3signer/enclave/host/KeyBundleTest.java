@@ -39,7 +39,8 @@ class KeyBundleTest {
   }
 
   private static SealedKey sealedKey(final int pubKeyFill) {
-    return new SealedKey(filled(48, pubKeyFill), filled(12, 2), filled(48, 3));
+    return new SealedKey(
+        filled(48, pubKeyFill), filled(12, 2), filled(48, 3), TestKeySettings.DEFAULT);
   }
 
   @Test
@@ -150,7 +151,10 @@ class KeyBundleTest {
     final byte[] pubKey = filled(48, 4);
     final KeyBundle bundle =
         new KeyBundle(
-            DEK, List.of(sealedKey(1), new SealedKey(pubKey, filled(12, 2), filled(48, 3))));
+            DEK,
+            List.of(
+                sealedKey(1),
+                new SealedKey(pubKey, filled(12, 2), filled(48, 3), TestKeySettings.DEFAULT)));
 
     Arrays.fill(pubKey, (byte) 1);
     final byte[] fromBundle = bundle.keys().get(1).pubKey();
