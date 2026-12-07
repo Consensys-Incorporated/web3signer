@@ -17,8 +17,10 @@ What you get:
 What you do not get:
 
 - **Slashing protection still rests on Web3Signer.** Any process on the instance can ask the
-  enclave to sign any data, slashable messages included. Protect the instance as you protect a
-  Web3Signer host today.
+  enclave to sign eth2 messages for the network the keys were sealed for, slashable blocks and
+  attestations included. The enclave does not sign anything else: it refuses voluntary exits and
+  deposits unless the key was sealed to allow them, other networks, other fee recipients, and
+  registrations for other keys. Protect the instance as you protect a Web3Signer host today.
 - **Whoever can change the key policy can release the keys to another image.** Choose who holds
   `ADMIN_ARN` with that in mind.
 - **The approved image is only as trustworthy as whoever built it.** Images are not reproducible
@@ -26,8 +28,9 @@ What you do not get:
   hands out the keys and report its PCR0.
 - **Every rebuild of the enclave image changes its measurement**, so the key policy must be
   updated before the new image can load keys.
-- **The signing extension does not work with enclave keys.** The enclave signs 32-byte signing
-  roots only, so `/api/v1/eth2/ext/sign` answers 400 for an enclave key.
+- **The signing extension does not work with enclave keys.** The enclave signs eth2 message types
+  only, so `/api/v1/eth2/ext/sign` answers 400 for an enclave key. So do commit-boost requests and
+  the builder bid and envelope types.
 
 ## How it works
 
@@ -59,8 +62,10 @@ flowchart LR
 
 Sealing runs once, on your own machine. Provisioning runs after every enclave start: the enclave
 proves its image to KMS through the instance, receives the data key and loads the bundle.
-Web3Signer then asks the enclave for its public keys and sends it a signing root per request,
-checking slashing protection as today.
+Web3Signer then asks the enclave for its public keys and sends it a typed signing request per
+message, checking slashing protection as today. The enclave computes the signing root from the
+message, checks it against the one Web3Signer sent, and checks the message against what the key was
+sealed for: network, exits, deposits and fee recipient. It signs only when all of that holds.
 
 Where each secret exists:
 
@@ -133,7 +138,10 @@ id=$(aws kms create-key --description "web3signer enclave signer: debug" \
        --policy file://w3s-enclave-debug-policy.json --query KeyMetadata.KeyId --output text)
 aws kms create-alias --alias-name alias/w3s-enclave-debug --target-key-id "$id"
 web3signer enclave seal --platform=aws-nitro --aws-region="$AWS_REGION" \
-  --aws-kms-key-id=alias/w3s-enclave-debug --raw-keys-file=raw-keys.txt --output=debug.bundle.json
+  --aws-kms-key-id=alias/w3s-enclave-debug --raw-keys-file=raw-keys.txt \
+  --network=hoodi \
+  --genesis-validators-root=0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f \
+  --output=debug.bundle.json
 ```
 
 Copy `debug.bundle.json` to your home directory on the instance. There, stop the services and

@@ -15,11 +15,14 @@ Web3Signer. It is written for someone who already runs Web3Signer.
   bundle that AWS KMS opens only for the enclave image you approved, on the instance you named.
 - Web3Signer runs as before, with your slashing protection database, and asks the enclave for each
   signature.
-- Any process on the instance can ask the enclave to sign. Slashing protection still rests on
-  Web3Signer, so protect the instance as you do today.
+- Any process on the instance can ask the enclave to sign, but only ordinary eth2 messages for the
+  network you sealed the keys for. The enclave refuses everything else
+  ([what it refuses](#what-the-enclave-refuses)). Slashing protection still rests on Web3Signer, so
+  protect the instance as you do today.
 - Every rebuild of the enclave image changes its measurement (PCR0), and the KMS key policy must be
   updated before the new image can load keys.
-- `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400.
+- `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400. So do commit-boost
+  requests and the builder bid and envelope types.
 
 [DESIGN.md](DESIGN.md) explains how it works, what it protects and how to split the set-up between
 people in production. You do not need it to follow this guide.
@@ -266,9 +269,35 @@ export AWS_PROFILE=<profile>
    ```bash
    web3signer enclave seal --platform=aws-nitro --aws-region="$AWS_REGION" \
      --aws-kms-key-id=alias/w3s-enclave-prod \
+     --network=hoodi \
+     --genesis-validators-root=0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f \
      --keystores-path=<keystores directory> --keystores-passwords-path=<passwords directory> \
      --output=keys.bundle.json
    ```
+
+   `--network` takes the same values as the `eth2` option and gives the enclave the network's
+   genesis fork version. `--genesis-validators-root` is the network's genesis validators root, which
+   you can read from your beacon node (`/eth/v1/beacon/genesis`). Both are required, and the enclave
+   signs only for that network. The values above are Hoodi's.
+
+   Three more options widen what the enclave signs for these keys:
+
+   - `--allow-voluntary-exits` lets it sign voluntary exits. Leave it out unless you need exits
+     signed through Web3Signer.
+   - `--allow-deposits` lets it sign deposits. Leave it out unless you need deposits signed through
+     Web3Signer.
+   - `--fee-recipients-file=<file>` fixes the fee recipient of each key. The file is a JSON object
+     from public key to address:
+
+     ```json
+     {
+       "0x8f2d…": "0x1111111111111111111111111111111111111111",
+       "0xa14b…": "0x2222222222222222222222222222222222222222"
+     }
+     ```
+
+     A key without an entry gets no fee recipient, so its registrations can name any address. An
+     entry for a key that you are not sealing is an error.
 
    The bundle must hold every key the enclave should sign with: after each restart the enclave
    loads only `$BUNDLE`. Sealing fails on a keystore it cannot decrypt, on invalid JSON, on a
@@ -280,7 +309,10 @@ export AWS_PROFILE=<profile>
    ```bash
    python3 -c 'import secrets; r = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001; print("\n".join(f"{secrets.randbelow(r - 1) + 1:064x}" for _ in range(100)))' > raw-keys.txt
    web3signer enclave seal --platform=aws-nitro --aws-region="$AWS_REGION" \
-     --aws-kms-key-id=alias/w3s-enclave-prod --raw-keys-file=raw-keys.txt --output=check.bundle.json
+     --aws-kms-key-id=alias/w3s-enclave-prod --raw-keys-file=raw-keys.txt \
+     --network=hoodi \
+     --genesis-validators-root=0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f \
+     --output=check.bundle.json
    rm raw-keys.txt
    ```
 
@@ -376,8 +408,9 @@ On the instance.
 
 3. In another terminal, check that it sees the throwaway keys and that the enclave signs. A RANDAO
    reveal is not slashable, so it adds no signing history to your database. Web3Signer does list
-   the 100 throwaway keys in its validators table, which is harmless. The fork values are Hoodi's;
-   any values work for this check:
+   the 100 throwaway keys in its validators table, which is harmless. The genesis validators root
+   must be the one you sealed the keys with, or the enclave refuses with 403. The fork values are
+   Hoodi's; any values work for this check:
 
    ```bash
    curl -s http://127.0.0.1:9000/api/v1/eth2/publicKeys | jq length       # 100
@@ -395,6 +428,30 @@ On the instance.
 **Before you go on:**
 
 - [ ] Web3Signer listed 100 keys, was UP, and returned a signature.
+
+## What the enclave refuses
+
+The enclave computes the signing root of every request itself, from the message, and compares it
+with the one Web3Signer sent. It then signs only what the key was sealed for. Otherwise it refuses:
+
+- A request for another network than the one the key was sealed for.
+- A voluntary exit, unless the key was sealed with `--allow-voluntary-exits`.
+- A deposit, unless the key was sealed with `--allow-deposits`. A deposit is also signed with the
+  genesis fork version sealed with the key, so one made for another fork version gets a different
+  root and fails the signing root check.
+- A validator registration or proposer preferences with a fee recipient other than the key's, when
+  the key has one.
+- A validator registration for another key than the one that signs it.
+
+A validator client sees these as 403 `Enclave signer refused: <reason>`, for example
+`Enclave signer refused: voluntary exits are not allowed for this key`. Web3Signer logs each refusal
+at warn. A signing root that differs from the enclave's gives 500, and means Web3Signer and the
+enclave disagree about the message. Requests an enclave key can never sign answer 400 with the
+reason: commit-boost proxy keys and signatures, the builder bid and envelope types, and the signing
+extension.
+
+To change what a key may sign, seal it again with other options
+([add or remove keys](#add-or-remove-keys)).
 
 ## 7. Run as services
 
@@ -549,6 +606,19 @@ into an empty `/opt/web3signer`, apply new database migrations, then
 `Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to the
 enclave: switch to the same release's enclave image, as above.
 
+The release that adds protocol version 2 and key bundle version 2 changes both, and needs more
+than a restart:
+
+1. Pull the release's enclave image by its digest, or build it from the tag. Run
+   `nitro-cli build-enclave` on it, and put the new PCR0 in the key policy, as in
+   [Switch to a new enclave image](#switch-to-a-new-enclave-image).
+2. On your machine, seal the keys again as version 2 with the new options of step 4: `--network`,
+   `--genesis-validators-root`, and the flags you want. Install the new bundle as `$BUNDLE`.
+3. Upgrade Web3Signer as above.
+
+Web3Signer refuses a version 1 enclave at `STATUS`, and the new `provision` refuses a version 1
+bundle. A bundle sealed as version 1 does not load until you seal the keys again.
+
 ### Monitor
 
 - `$W3S enclave status --address=$ENCLAVE --min-keys=<number of your keys>` exits
@@ -576,6 +646,8 @@ enclave: switch to the same release's enclave image, as above.
 | `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`; `Flags` `DEBUG_MODE` means KMS saw zeros, whatever PCR0 it shows. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
 | `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
+| `provision` fails with `Unsupported key bundle version: 1. Seal the keys again with this version of web3signer.` | The bundle was sealed by an older release | Seal the keys again with this release's `web3signer enclave seal`, with `--network` and `--genesis-validators-root` |
+| Signing answers 403 `Enclave signer refused: <reason>` | The enclave refused the request for what this key was sealed for ([what it refuses](#what-the-enclave-refuses)) | Fix the request, for example the network. To allow exits or deposits or to change the fee recipient, seal the keys again with the option |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
 | Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |
