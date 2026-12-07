@@ -166,6 +166,40 @@ class EnclaveSignRequestMapperTest {
         .isEqualTo(expected.root());
   }
 
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("networksWithForks")
+  void attestationForkVersionFollowsTargetEpoch(final Spec spec) {
+    // slot's epoch is before the fork, target's is at it, so only the target picks current
+    final ForkInfo forkInfo =
+        new ForkInfo(new Fork(PREVIOUS_VERSION, CURRENT_VERSION, EPOCH.plus(1)), GVR);
+    final DataStructureUtil data = new DataStructureUtil(spec);
+    final AttestationData attestation =
+        new AttestationData(
+            spec.computeStartSlotAtEpoch(EPOCH).plus(1),
+            UInt64.ZERO,
+            data.randomBytes32(),
+            new Checkpoint(EPOCH, data.randomBytes32()),
+            new Checkpoint(EPOCH.plus(1), data.randomBytes32()));
+    final Bytes expectedRoot =
+        new SigningRootUtil(spec)
+            .signingRootForSignAttestationData(
+                attestation.asInternalAttestationData(), forkInfo.asInternalForkInfo());
+    final KeySettings settings =
+        KeySettings.of(
+            GVR.toArray(),
+            spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
+            false,
+            false,
+            null);
+
+    final SignRequest request =
+        new EnclaveSignRequestMapper(spec)
+            .map(body(ATTESTATION, forkInfo, attestation), PUB_KEY, expectedRoot);
+
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+        .isEqualTo(expectedRoot);
+  }
+
   static Stream<Arguments> networksWithForks() {
     return Stream.of(
         Arguments.of(
