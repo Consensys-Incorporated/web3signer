@@ -32,6 +32,8 @@ import tech.pegasys.web3signer.dsl.signer.SignerConfigurationBuilder;
 import tech.pegasys.web3signer.dsl.utils.Eth2RequestUtils;
 import tech.pegasys.web3signer.dsl.utils.HealthCheckResultUtil;
 import tech.pegasys.web3signer.dsl.utils.MetadataFileHelpers;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 
@@ -55,6 +57,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Web3Signer with enclave keys, against the fake enclave signer. */
 public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
@@ -62,6 +67,27 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   private static final String ENCLAVE_CHECK = HealthCheckNames.ENCLAVE_SIGNER;
   private static final String UNAVAILABLE_METRIC = "signing_bls_signer_unavailable_count_total";
   private static final int SLASHING_PROTECTION_ENFORCED = 412;
+
+  // The canned requests use the minimal network's genesis fork version and this root.
+  private static final KeySettings KEY_SETTINGS =
+      KeySettings.of(
+          Bytes32.fromHexString(Eth2RequestUtils.GENESIS_VALIDATORS_ROOT).toArrayUnsafe(),
+          new byte[] {0, 0, 0, 1},
+          true,
+          true,
+          null);
+
+  private static final Set<ArtifactType> ALTAIR_TYPES =
+      Set.of(
+          ArtifactType.BLOCK_V2,
+          ArtifactType.SYNC_COMMITTEE_MESSAGE,
+          ArtifactType.SYNC_COMMITTEE_SELECTION_PROOF,
+          ArtifactType.SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF);
+  private static final Set<ArtifactType> GLOAS_TYPES =
+      Set.of(
+          ArtifactType.PAYLOAD_ATTESTATION_MESSAGE,
+          ArtifactType.PROPOSER_PREFERENCES,
+          ArtifactType.BUILDER_REQUEST_AUTH);
 
   private final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
   private final BLSKeyPair fileKey = BLSTestUtil.randomKeyPair(0);
@@ -73,7 +99,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   @BeforeEach
   void setup() {
     enclave = new FakeEnclaveSigner();
-    enclave.load(keys);
+    enclave.load(keys, KEY_SETTINGS);
     new MetadataFileHelpers()
         .createUnencryptedYamlFileAt(
             testDirectory.resolve("file-key.yaml"),
@@ -92,6 +118,12 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
 
   private void startWeb3Signer(final UnaryOperator<SignerConfigurationBuilder> configure)
       throws Exception {
+    startWeb3Signer(configure, SpecMilestone.PHASE0);
+  }
+
+  private void startWeb3Signer(
+      final UnaryOperator<SignerConfigurationBuilder> configure, final SpecMilestone milestone)
+      throws Exception {
     final SignerConfigurationBuilder builder =
         new SignerConfigurationBuilder()
             .withMetricsCategories("SIGNING", "ETH2_SLASHING_PROTECTION")
@@ -105,7 +137,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
                 Pair.of(
                     commitBoostKeystoresPath,
                     Files.writeString(commitBoostPasswordDir.resolve("password.txt"), "password")));
-    setForkEpochsAndStartSigner(configure.apply(builder), SpecMilestone.PHASE0);
+    setForkEpochsAndStartSigner(configure.apply(builder), milestone);
   }
 
   @Test
@@ -122,6 +154,81 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     for (final BLSKeyPair key : allKeys) {
       assertSignsWith(key, request);
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ArtifactType.class,
+      mode = EnumSource.Mode.EXCLUDE,
+      names = {"EXECUTION_PAYLOAD_BID", "EXECUTION_PAYLOAD_ENVELOPE"})
+  void everyMessageTypeSignsThroughTheEnclave(final ArtifactType type) throws Exception {
+    // Each type needs its fork scheduled, and the phase 0 requests don't fit once Gloas is.
+    startWeb3Signer(UnaryOperator.identity(), milestoneFor(type));
+
+    assertSignsWith(keys.get(0), Eth2RequestUtils.createCannedRequest(type));
+  }
+
+  private SpecMilestone milestoneFor(final ArtifactType type) {
+    if (GLOAS_TYPES.contains(type)) {
+      return SpecMilestone.GLOAS;
+    }
+    return ALTAIR_TYPES.contains(type) ? SpecMilestone.ALTAIR : SpecMilestone.PHASE0;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void exitRefusedByEnclaveIs403WithReason(final boolean slashingProtection) throws Exception {
+    startWeb3Signer(
+        builder ->
+            slashingProtection
+                ? builder
+                    .withSlashingEnabled(true)
+                    .withSlashingProtectionDbUsername("postgres")
+                    .withSlashingProtectionDbPassword("postgres")
+                : builder);
+    enclave.refuseNext(Protocol.NOT_ALLOWED, "voluntary exits are not allowed for this key");
+
+    signer
+        .eth2Sign(
+            keys.get(0).getPublicKey().toString(),
+            Eth2RequestUtils.createCannedRequest(ArtifactType.VOLUNTARY_EXIT),
+            JSON)
+        .then()
+        .statusCode(403)
+        .body(
+            "message",
+            equalTo("Enclave signer refused: voluntary exits are not allowed for this key"));
+  }
+
+  @Test
+  void signingRootMismatchIs500() throws Exception {
+    startWeb3Signer();
+    enclave.refuseNext(
+        Protocol.SIGNING_ROOT_MISMATCH,
+        "the signing root differs from the one the enclave computed");
+
+    signer
+        .eth2Sign(
+            keys.get(0).getPublicKey().toString(),
+            Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK),
+            JSON)
+        .then()
+        .statusCode(500);
+  }
+
+  @Test
+  void builderBidIsRefusedForEnclaveKeys() throws Exception {
+    startWeb3Signer(UnaryOperator.identity(), SpecMilestone.GLOAS);
+
+    final Response response =
+        signer.eth2Sign(
+            keys.get(0).getPublicKey().toString(),
+            Eth2RequestUtils.createCannedRequest(ArtifactType.EXECUTION_PAYLOAD_BID),
+            JSON);
+
+    // The mapper's UnsupportedOperationException is not translated yet, so it is a plain 500.
+    response.then().statusCode(500);
+    assertThat(response.body().asString()).doesNotContain("signature");
   }
 
   @Test
@@ -257,7 +364,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             JSON)
         .then()
         .statusCode(400)
-        .body("message", containsString("32-byte signing roots"));
+        .body("message", containsString("typed eth2 signing requests only"));
   }
 
   @Test
