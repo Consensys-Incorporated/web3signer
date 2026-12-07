@@ -38,13 +38,13 @@ What you do not get:
 flowchart LR
   VC[Validator client] -- "HTTPS, Web3Signer API" --> W3S
   subgraph PARENT["Parent EC2 instance: untrusted for key custody"]
-    W3S["Web3Signer eth2<br/>HTTP, signing roots, slashing protection"]
+    W3S["Web3Signer eth2<br/>HTTP, typed requests, slashing protection"]
     PROV["web3signer enclave provision<br/>one-shot, ciphertext only"]
   end
   subgraph ENC["Nitro Enclave: measured image, no network"]
     SIG["Enclave signer, Java 25<br/>key table, blst through FFM"]
   end
-  W3S -- "vsock 16:5000<br/>STATUS, GET_PUBLIC_KEYS, SIGN" --> SIG
+  W3S -- "vsock 16:5000<br/>STATUS, GET_PUBLIC_KEYS, typed signing requests" --> SIG
   PROV -- "vsock 16:5000<br/>STATUS, GET_EVIDENCE, UNWRAP_DEK, LOAD_KEYS" --> SIG
   PROV -- "kms:Decrypt with Recipient" --> KMS[(AWS KMS)]
   W3S -- "JDBC, TLS" --> DB[(PostgreSQL)]
@@ -178,6 +178,8 @@ Measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 keys in the e
   compute. That was measured with an earlier client that sent up to 8 requests per write; the
   current client sends one request at a time per connection and has not been measured on Nitro yet.
 - Debug and production mode signed at the same rate.
+- Typed signing requests measured within noise of the old `SIGN` request: about 405 µs mean, on an
+  M1 Pro over loopback.
 - Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The signer
   left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
 - The enclave accepted connections about 2.3 s after `nitro-cli run-enclave` started. Provisioning

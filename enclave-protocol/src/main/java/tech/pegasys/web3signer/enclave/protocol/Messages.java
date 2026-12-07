@@ -85,7 +85,8 @@ public final class Messages {
    * One entry of {@code LOAD_KEYS}: a BLS secret encrypted with AES-256-GCM under the data key. The
    * arrays are copied in and out, so a checked entry can't change afterwards.
    *
-   * @param pubKey compressed BLS public key, 48 bytes; also the GCM additional data
+   * @param pubKey compressed BLS public key, 48 bytes; with the SSZ settings, the GCM additional
+   *     data
    * @param nonce GCM nonce, 12 bytes
    * @param ciphertext 32 bytes of ciphertext followed by the 16-byte tag
    * @param settings what the enclave allows the key to sign

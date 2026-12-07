@@ -429,30 +429,6 @@ On the instance.
 
 - [ ] Web3Signer listed 100 keys, was UP, and returned a signature.
 
-## What the enclave refuses
-
-The enclave computes the signing root of every request itself, from the message, and compares it
-with the one Web3Signer sent. It then signs only what the key was sealed for. Otherwise it refuses:
-
-- A request for another network than the one the key was sealed for.
-- A voluntary exit, unless the key was sealed with `--allow-voluntary-exits`.
-- A deposit, unless the key was sealed with `--allow-deposits`. A deposit is also signed with the
-  genesis fork version sealed with the key, so one made for another fork version gets a different
-  root and fails the signing root check.
-- A validator registration or proposer preferences with a fee recipient other than the key's, when
-  the key has one.
-- A validator registration for another key than the one that signs it.
-
-A validator client sees these as 403 `Enclave signer refused: <reason>`, for example
-`Enclave signer refused: voluntary exits are not allowed for this key`. Web3Signer logs each refusal
-at warn. A signing root that differs from the enclave's gives 500, and means Web3Signer and the
-enclave disagree about the message. Requests an enclave key can never sign answer 400 with the
-reason: commit-boost proxy keys and signatures, the builder bid and envelope types, and the signing
-extension.
-
-To change what a key may sign, seal it again with other options
-([add or remove keys](#add-or-remove-keys)).
-
 ## 7. Run as services
 
 On the instance. `run-enclave.sh` starts the enclave, provisions it from `$BUNDLE` and stays in the
@@ -526,6 +502,36 @@ again in the database:
 ```sql
 UPDATE validators SET enabled = true WHERE public_key = decode('<public key without 0x>', 'hex');
 ```
+
+### What the enclave refuses
+
+The enclave computes the signing root of every request itself, from the message, and compares it
+with the one Web3Signer sent. It then signs only what the key was sealed for. Otherwise it refuses:
+
+- A request for another network than the one the key was sealed for.
+- A voluntary exit, unless the key was sealed with `--allow-voluntary-exits`.
+- A deposit, unless the key was sealed with `--allow-deposits`. A deposit is also signed with the
+  genesis fork version sealed with the key, so one made for another fork version gets a different
+  root and fails the signing root check.
+- A validator registration or proposer preferences with a fee recipient other than the key's, when
+  the key has one.
+- A validator registration for another key than the one that signs it.
+
+A validator client sees these as 403 `Enclave signer refused: <reason>`, for example
+`Enclave signer refused: voluntary exits are not allowed for this key`. Web3Signer logs each refusal
+at warn. A signing root that differs from the enclave's gives 500, and means Web3Signer and the
+enclave disagree about the message. Requests an enclave key can never sign answer 400 with the
+reason: commit-boost proxy keys and signatures, the builder bid and envelope types, and the signing
+extension.
+
+To change what a key may sign, seal it again with other options. Sealing again does not change a
+running enclave. It already holds the key, counts the new entry as a duplicate and keeps the first
+settings. Install the new bundle as `$BUNDLE`, restart the enclave and provision it
+([add or remove keys](#add-or-remove-keys)).
+
+Sealing again also does not revoke the older bundle. It opens under the same KMS key with its wider
+settings, so anyone who can restart the enclave and provision it can bring the old permissions
+back. Delete every copy of an older, wider bundle.
 
 ### Switch to a new enclave image
 
@@ -648,6 +654,7 @@ bundle. A bundle sealed as version 1 does not load until you seal the keys again
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
 | `provision` fails with `Unsupported key bundle version: 1. Seal the keys again with this version of web3signer.` | The bundle was sealed by an older release | Seal the keys again with this release's `web3signer enclave seal`, with `--network` and `--genesis-validators-root` |
 | Signing answers 403 `Enclave signer refused: <reason>` | The enclave refused the request for what this key was sealed for ([what it refuses](#what-the-enclave-refuses)) | Fix the request, for example the network. To allow exits or deposits or to change the fee recipient, seal the keys again with the option |
+| Signing answers 500 with a signing root mismatch | A deposit for another genesis fork version, or Web3Signer's `--network` differs from the `--network` used at seal (registrations and builder authorisations then get another genesis fork version) | Use the same `--network` in both, or seal the key again for the network Web3Signer runs on |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
 | Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |

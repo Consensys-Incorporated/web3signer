@@ -137,7 +137,7 @@ public final class KeyTable {
     } catch (final Throwable t) {
       // None of these keys was in the table before and this is the only writer, so a remove that
       // succeeds took out an entry that was made visible, even one whose put threw after inserting
-      // it. A visible secret may be in use by a SIGN, so only the others are zeroed.
+      // it. A visible secret may be in use by a signing request, so only the others are zeroed.
       for (final Copy copy : copies) {
         if (!secrets.remove(ByteBuffer.wrap(copy.publicKey()), copy.loaded())) {
           copy.loaded().scalar().fill((byte) 0);

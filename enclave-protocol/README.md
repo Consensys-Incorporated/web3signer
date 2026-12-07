@@ -6,7 +6,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 
 | Package | Contents |
 |---|---|
-| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException` |
+| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The typed signing requests: `SignRequests`, `SignType`, `KeySettings`, `Eth2Containers` |
 | `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them |
 | `enclave.client` | `EnclaveClient`, `ProvisioningSession`, `EnclaveException`, `EnclaveUnavailableException`, `PartialLoadException` |
 
@@ -16,7 +16,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   The protocol needs a byte stream and nothing else.
 - **SSZ bodies.** Every message body is [SSZ](https://github.com/ethereum/ssz-specs), as in the
   consensus layer. The module carries its own codec for the small part of SSZ it needs (containers
-  of `Uint8`, `Uint16`, `Uint32`, byte vectors and byte lists, with the byte lists last, and lists
+  of `Uint8`, `Uint16`, `Uint32`, `Uint64`, byte vectors and byte lists, with the byte lists last, and lists
   of fixed-size containers as a whole body). An encoder and its decoder list the fields in the same
   order as the SSZ type, and tests check every message against Teku's SSZ implementation.
 - **The enclave image stays minimal.** The signer runs on a jlink `java.base` runtime. This module
@@ -26,12 +26,13 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
-- **No secret travels in plaintext.** Requests carry signing roots and public keys. Provisioning
-  carries public evidence, a blob that KMS encrypted to a key generated inside the enclave, and BLS
-  keys sealed with AES-GCM. vsock does not leave the host, so the link has no TLS. A process on the
-  parent that can reach the socket can ask for signatures, but only for eth2 messages on the
-  network a key was sealed for. The enclave refuses exits and deposits unless the key allows them,
-  other fee recipients and registrations for other keys. Slashing protection stays in Web3Signer.
+- **No secret travels in plaintext.** Requests carry the message to sign, and the enclave
+  computes the signing root from it. Provisioning carries public evidence, a blob that KMS encrypted
+  to a key generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the
+  host, so the link has no TLS. A process on the parent that can reach the socket can ask for
+  signatures, but only for eth2 messages on the network a key was sealed for. The enclave refuses
+  exits and deposits unless the key allows them, other fee recipients and registrations for other
+  keys. Slashing protection stays in Web3Signer.
 - **The enclave computes the signing root.** A signing request carries the message, not a root to
   sign blindly. The enclave hashes the message under a domain it builds itself, and signs only when
   the result equals the signing root in the request ([Signing checks](#signing-checks)).
@@ -513,9 +514,9 @@ Response Content:
 Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. The data key from `UNWRAP_DEK`
 encrypts each 32-byte secret with AES-256-GCM, with `pubkey ‖ SSZ(settings)` (105 bytes) as
 additional data; `ciphertext` is the encrypted secret followed by the tag. An entry whose settings
-differ from the sealed ones does not open, and is `rejected`. `loaded` counts the keys added, `duplicates` the
-entries whose public key was already loaded, by an earlier request or an earlier entry of this one,
-and `rejected` the entries that did not open or whose secret does not match its public key. Without
+differ from the sealed ones does not open, and is `rejected`. `loaded` counts the keys added,
+`duplicates` the entries whose public key was already loaded, by an earlier request or an earlier
+entry of this one, and `rejected` the entries that did not open or whose secret does not match its public key. Without
 a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer past
 `MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
 `loaded + duplicates + rejected` always equals the number of entries, and the client treats any
@@ -541,8 +542,8 @@ start at 128.
 | 134 | `NOT_ALLOWED` | The key's settings do not allow the request ([Signing checks](#signing-checks)) |
 | 135 | `SIGNING_ROOT_MISMATCH` | The signing root in the request differs from the one the enclave computed |
 
-The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, signing requests
-and `GET_PUBLIC_KEYS` answer `NOT_INITIALIZED`, so that a host can tell a restarted signer, which
+The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, signing
+requests and `GET_PUBLIC_KEYS` answer `NOT_INITIALIZED`, so that a host can tell a restarted signer, which
 has lost its keys, from one that does not hold a key: a host listing keys right after a restart must
 not take the empty set as the signer's keys. Initialization depends on a load answered `OK`, not on
 the key count: once initialized, a key the signer does not hold answers `RESOURCE_UNAVAILABLE`, even
@@ -591,7 +592,8 @@ Failures:
 
 Invariants:
 
-- **No operation returns secret material.** The signing requests return signatures, `GET_PUBLIC_KEYS` public keys.
+- **No operation returns secret material.** The signing requests return signatures,
+  `GET_PUBLIC_KEYS` public keys.
 - **Each release key serves one unwrap**, whatever its outcome. A failed unwrap needs a new
   `GET_EVIDENCE`.
 - **Every unwrap failure looks the same** (`UNWRAP_FAILED`, the same error message, no padding
@@ -611,8 +613,8 @@ Invariants:
 
 `EnclaveClient` is shared by everything that signs through the enclave.
 
-- **Connection pool:** signing requests, `STATUS` and `GET_PUBLIC_KEYS` borrow a connection from a pool of at
-  most `connections` (default 32), send one request on the caller's thread, read the answer and give
+- **Connection pool:** signing requests, `STATUS` and `GET_PUBLIC_KEYS` borrow a connection from a
+  pool of at most `connections` (default 32), send one request on the caller's thread, read the answer and give
   the connection back. Connections are opened on demand and kept while they work. The signer accepts
   64 connections, so the default leaves room for provisioning and for other clients.
 - **Retries:** a request that fails on a pooled connection is sent once more on a new connection,
