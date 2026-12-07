@@ -17,6 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
 import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
+import tech.pegasys.web3signer.enclave.host.KeyBundle;
+import tech.pegasys.web3signer.enclave.host.KeyBundleFile;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -31,10 +34,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -43,10 +48,14 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CommandlineParserEnclaveTest {
+  private static final String GENESIS_VALIDATORS_ROOT = "0x" + "11".repeat(32);
+
   private final StringWriter commandOutput = new StringWriter();
   private final StringWriter commandError = new StringWriter();
   private final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
@@ -87,6 +96,8 @@ class CommandlineParserEnclaveTest {
             parser.parseCommandLine(
                 "enclave",
                 "seal",
+                "--network=mainnet",
+                "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
                 "--platform=dev",
                 "--dev-master-key-file=" + masterKeyFile(),
                 "--raw-keys-file=" + raw,
@@ -147,12 +158,168 @@ class CommandlineParserEnclaveTest {
         .contains("--dev-master-key-file is required for a bundle sealed with --platform=dev");
   }
 
+  private List<String> sealArgs(final String... extra) throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw-for-args.txt"), "11".repeat(32));
+    final List<String> args =
+        new ArrayList<>(
+            List.of(
+                "enclave",
+                "seal",
+                "--platform=dev",
+                "--dev-master-key-file=" + masterKeyFile(),
+                "--raw-keys-file=" + raw,
+                "--output=" + dir.resolve("args.bundle.json")));
+    args.addAll(List.of(extra));
+    return args;
+  }
+
+  @Test
+  void sealRequiresNetworkAndGenesisValidatorsRoot() throws IOException {
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs("--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT)
+                    .toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString()).contains("Missing required option: '--network=<NETWORK>'");
+
+    assertThat(parser.parseCommandLine(sealArgs("--network=mainnet").toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--genesis-validators-root=<ROOT>'");
+    assertThat(dir.resolve("args.bundle.json")).doesNotExist();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"mainnet,00000000", "hoodi,10000910"})
+  void sealTakesGenesisForkVersionFromNetwork(final String network, final String forkVersion)
+      throws IOException {
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs(
+                        "--network=" + network,
+                        "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT)
+                    .toArray(String[]::new)))
+        .as(commandError.toString())
+        .isZero();
+    final KeyBundle bundle = KeyBundleFile.read(dir.resolve("args.bundle.json"));
+    assertThat(bundle.network().genesisForkVersion())
+        .isEqualTo(HexFormat.of().parseHex(forkVersion));
+    assertThat(bundle.network().genesisValidatorsRoot())
+        .isEqualTo(HexFormat.of().parseHex("11".repeat(32)));
+  }
+
+  @Test
+  void sealFlagsDefaultToFalse() throws IOException {
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs(
+                        "--network=mainnet", "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT)
+                    .toArray(String[]::new)))
+        .as(commandError.toString())
+        .isZero();
+    final KeySettings settings =
+        KeyBundleFile.read(dir.resolve("args.bundle.json")).keys().getFirst().settings();
+    assertThat(settings.allowsVoluntaryExits()).isFalse();
+    assertThat(settings.allowsDeposits()).isFalse();
+    assertThat(settings.feeRecipient()).isEmpty();
+  }
+
+  @Test
+  void sealFlagsAndFeeRecipientsAreSealed() throws IOException {
+    final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).getFirst();
+    final String pubKey = key.getPublicKey().toBytesCompressed().toHexString();
+    final Path raw =
+        Files.writeString(dir.resolve("one.txt"), key.getSecretKey().toBytes().toHexString());
+    final Path fees =
+        Files.writeString(
+            dir.resolve("fees.json"), "{\"" + pubKey + "\":\"0x" + "0a".repeat(20) + "\"}");
+    final Path output = dir.resolve("fees.bundle.json");
+    assertThat(
+            parser.parseCommandLine(
+                "enclave",
+                "seal",
+                "--platform=dev",
+                "--dev-master-key-file=" + masterKeyFile(),
+                "--raw-keys-file=" + raw,
+                "--network=mainnet",
+                "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
+                "--allow-voluntary-exits",
+                "--allow-deposits",
+                "--fee-recipients-file=" + fees,
+                "--output=" + output))
+        .as(commandError.toString())
+        .isZero();
+    final KeySettings settings = KeyBundleFile.read(output).keys().getFirst().settings();
+    assertThat(settings.allowsVoluntaryExits()).isTrue();
+    assertThat(settings.allowsDeposits()).isTrue();
+    assertThat(settings.feeRecipient()).hasValue(HexFormat.of().parseHex("0a".repeat(20)));
+  }
+
+  private static Stream<Arguments> malformedFeeRecipientsFiles() {
+    final String pubKey = "0x" + "01".repeat(48);
+    final String address = "0x" + "0a".repeat(20);
+    return Stream.of(
+        Arguments.of("{\"0x01\":\"" + address + "\"}", "public key: expected 48 bytes"),
+        Arguments.of("{\"" + pubKey + "\":\"0x0a\"}", "fee recipient: expected 20 bytes"),
+        Arguments.of("{\"0x" + "zz".repeat(48) + "\":\"" + address + "\"}", "not hex"),
+        Arguments.of("{\"" + pubKey + "\":12}", "must be a hex string"),
+        Arguments.of("[]", "must hold a JSON object"),
+        Arguments.of("not json", "cannot read"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("malformedFeeRecipientsFiles")
+  void sealRefusesAMalformedFeeRecipientsFile(final String content, final String message)
+      throws IOException {
+    final Path fees = Files.writeString(dir.resolve("fees.json"), content);
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs(
+                        "--network=mainnet",
+                        "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
+                        "--fee-recipients-file=" + fees)
+                    .toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString()).contains("--fee-recipients-file").contains(message);
+    assertThat(dir.resolve("args.bundle.json")).doesNotExist();
+  }
+
+  @Test
+  void sealRefusesAFeeRecipientForAKeyThatIsNotSealed() throws IOException {
+    final Path fees =
+        Files.writeString(
+            dir.resolve("fees.json"),
+            "{\"0x" + "01".repeat(48) + "\":\"0x" + "0a".repeat(20) + "\"}");
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs(
+                        "--network=mainnet",
+                        "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
+                        "--fee-recipients-file=" + fees)
+                    .toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString()).contains("not one of the keys being sealed");
+    assertThat(dir.resolve("args.bundle.json")).doesNotExist();
+  }
+
+  @Test
+  void sealRefusesAMalformedGenesisValidatorsRoot() throws IOException {
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs("--network=mainnet", "--genesis-validators-root=0x1234")
+                    .toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString()).contains("--genesis-validators-root: expected 32 bytes");
+  }
+
   @Test
   void sealForTheDevPlatformNeedsAMasterKey() {
     final int result =
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -167,6 +334,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--aws-kms-key-id=alias/validators",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -181,6 +350,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
             "--aws-region=us-east-1",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
@@ -196,6 +367,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--aws-kms-key-id=arn:aws:s3:eu-west-1:111122223333:bucket/x",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -210,6 +383,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + dir.resolve("m"),
             "--output=" + dir.resolve("out.json"));
@@ -224,6 +399,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
@@ -241,6 +418,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + dir.resolve("keys.txt"),
@@ -334,6 +513,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--keystores-password-file=" + dir.resolve("pw.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -350,6 +531,8 @@ class CommandlineParserEnclaveTest {
             List.of(
                 "enclave",
                 "seal",
+                "--network=mainnet",
+                "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
                 "--keystores-path=" + dir.resolve("keys"),
                 "--output=" + dir.resolve("out.json")));
     if (both) {
@@ -370,6 +553,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=sgx",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -460,6 +645,8 @@ class CommandlineParserEnclaveTest {
               "--logging=DEBUG",
               "enclave",
               "seal",
+              "--network=mainnet",
+              "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
               "--aws-kms-key-id=" + keyArn,
               "--raw-keys-file=" + raw,
               "--output=" + dir.resolve("out.json"));
@@ -502,6 +689,8 @@ class CommandlineParserEnclaveTest {
             "--config-file=" + config,
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + raw);
@@ -570,6 +759,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + Files.writeString(dir.resolve("bad-keys.txt"), "not a key\n"),
@@ -592,6 +783,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--keystores-path=" + typo,

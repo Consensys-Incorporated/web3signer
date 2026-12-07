@@ -45,21 +45,48 @@ class KeyBundleTest {
 
   @Test
   void needsADek() {
-    assertThatThrownBy(() -> new KeyBundle(null, List.of()))
+    assertThatThrownBy(() -> new KeyBundle(null, TestKeySettings.NETWORK, List.of()))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("dek");
   }
 
   @Test
   void refusesTheSamePublicKeyTwice() {
-    assertThatThrownBy(() -> new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4), sealedKey(1))))
+    assertThatThrownBy(
+            () ->
+                new KeyBundle(
+                    DEK,
+                    TestKeySettings.NETWORK,
+                    List.of(sealedKey(1), sealedKey(4), sealedKey(1))))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Key bundle holds public key 0x" + "01".repeat(48) + " more than once");
   }
 
   @Test
+  void refusesAKeySealedForAnotherNetwork() {
+    final KeyBundle.Network other = new KeyBundle.Network(filled(32, 1), new byte[4]);
+    assertThatThrownBy(() -> new KeyBundle(DEK, other, List.of(sealedKey(1))))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("sealed for another network");
+    final KeyBundle.Network otherFork = new KeyBundle.Network(new byte[32], filled(4, 1));
+    assertThatThrownBy(() -> new KeyBundle(DEK, otherFork, List.of(sealedKey(1))))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void networkComparesByContentAndCopiesItsArrays() {
+    final byte[] root = filled(32, 5);
+    final KeyBundle.Network network = new KeyBundle.Network(root, filled(4, 6));
+    root[0] = 0;
+    assertThat(network).isEqualTo(new KeyBundle.Network(filled(32, 5), filled(4, 6)));
+    assertThat(network.hashCode())
+        .isEqualTo(new KeyBundle.Network(filled(32, 5), filled(4, 6)).hashCode());
+    assertThat(network).isNotEqualTo(new KeyBundle.Network(filled(32, 5), filled(4, 7)));
+  }
+
+  @Test
   void allowsNoKeys() {
-    assertThat(new KeyBundle(DEK, List.of()).keys()).isEmpty();
+    assertThat(new KeyBundle(DEK, TestKeySettings.NETWORK, List.of()).keys()).isEmpty();
   }
 
   @Test
@@ -136,7 +163,9 @@ class KeyBundleTest {
     final List<SealedKey> keys = new ArrayList<>(List.of(sealedKey(1)));
     final KeyBundle bundle =
         new KeyBundle(
-            new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, context, wrapped), keys);
+            new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, context, wrapped),
+            TestKeySettings.NETWORK,
+            keys);
 
     wrapped[0] = 0;
     context.put("c", "d");
@@ -152,6 +181,7 @@ class KeyBundleTest {
     final KeyBundle bundle =
         new KeyBundle(
             DEK,
+            TestKeySettings.NETWORK,
             List.of(
                 sealedKey(1),
                 new SealedKey(pubKey, filled(12, 2), filled(48, 3), TestKeySettings.DEFAULT)));
@@ -166,8 +196,9 @@ class KeyBundleTest {
 
   @Test
   void bundlesWithTheSameContentAreEqual() {
-    assertThat(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))))
-        .isEqualTo(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))));
+    assertThat(new KeyBundle(DEK, TestKeySettings.NETWORK, List.of(sealedKey(1), sealedKey(4))))
+        .isEqualTo(
+            new KeyBundle(DEK, TestKeySettings.NETWORK, List.of(sealedKey(1), sealedKey(4))));
   }
 
   @ParameterizedTest
@@ -209,7 +240,7 @@ class KeyBundleTest {
     assertThatThrownBy(() -> new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("wrapped");
-    assertThatThrownBy(() -> new KeyBundle(DEK, null))
+    assertThatThrownBy(() -> new KeyBundle(DEK, TestKeySettings.NETWORK, null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("keys");
     assertThatThrownBy(() -> new KeyReleaseBroker.DataKey(null, DEK))

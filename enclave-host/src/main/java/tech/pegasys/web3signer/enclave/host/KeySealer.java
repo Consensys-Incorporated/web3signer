@@ -31,6 +31,8 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -47,14 +49,10 @@ import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * Seals BLS keys into a {@link KeyBundle}: each secret is AES-256-GCM encrypted under a fresh data
- * key from the {@link KeyReleaseBroker}, with its public key as additional data. Runs on the
- * operator's machine; never prints or logs a secret.
+ * key from the {@link KeyReleaseBroker}, with its public key and settings as additional data. Runs
+ * on the operator's machine; never prints or logs a secret.
  */
 public final class KeySealer {
-  // the seal options replace this once the bundle format carries settings
-  private static final KeySettings DEFAULT_SETTINGS =
-      KeySettings.of(new byte[32], new byte[4], false, false, null);
-
   private static final Logger LOG = LogManager.getLogger();
   // trailing content means a damaged file, not a second value to ignore
   private static final ObjectMapper JSON =
@@ -359,9 +357,38 @@ public final class KeySealer {
   public record Result(int keyCount, String keyId) {}
 
   /**
+   * What the enclave lets each sealed key do.
+   *
+   * @param network the network every key is for
+   * @param allowVoluntaryExits whether keys may sign voluntary exits
+   * @param allowDeposits whether keys may sign deposits
+   * @param feeRecipients fee recipient by public key; a key without an entry has none
+   */
+  public record Settings(
+      KeyBundle.Network network,
+      boolean allowVoluntaryExits,
+      boolean allowDeposits,
+      Map<Bytes, Bytes> feeRecipients) {
+    public Settings {
+      Objects.requireNonNull(network, "network");
+      feeRecipients = Map.copyOf(feeRecipients);
+    }
+
+    KeySettings forKey(final byte[] publicKey) {
+      final Bytes feeRecipient = feeRecipients.get(Bytes.wrap(publicKey));
+      return KeySettings.of(
+          network.genesisValidatorsRoot(),
+          network.genesisForkVersion(),
+          allowVoluntaryExits,
+          allowDeposits,
+          feeRecipient != null ? feeRecipient.toArray() : null);
+    }
+  }
+
+  /**
    * Reads the keys, seals them and writes the bundle to {@code output}, replacing any file there.
    */
-  public Result sealToFile(final Sources sources, final Path output) {
+  public Result sealToFile(final Sources sources, final Settings settings, final Path output) {
     final KeyBundle bundle;
     // the paths and the data key first, so that a wrong path fails before the KMS call, and an
     // inaccessible KMS key before the slow decrypts
@@ -378,7 +405,7 @@ public final class KeySealer {
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
       final List<BLSKeyPair> keys = sources.readKeyPairs();
       try {
-        bundle = seal(dataKey, keys);
+        bundle = seal(dataKey, keys, settings);
       } finally {
         // sealed or not, the secrets are not needed any more
         destroy(keys);
@@ -396,25 +423,43 @@ public final class KeySealer {
    * Seals {@code keys} under a new data key, whose plaintext is zeroed before returning. For tests,
    * which build bundles in memory; the keys are the caller's and are not destroyed.
    */
-  KeyBundle seal(final List<BLSKeyPair> keys) {
+  KeyBundle seal(final List<BLSKeyPair> keys, final Settings settings) {
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
-      return seal(dataKey, keys);
+      return seal(dataKey, keys, settings);
     }
   }
 
-  private KeyBundle seal(final KeyReleaseBroker.DataKey dataKey, final List<BLSKeyPair> keys) {
+  private KeyBundle seal(
+      final KeyReleaseBroker.DataKey dataKey,
+      final List<BLSKeyPair> keys,
+      final Settings settings) {
+    // after the keys are read, which is the first time their public keys are known
+    final Set<Bytes> publicKeys = new HashSet<>();
+    keys.forEach(key -> publicKeys.add(key.getPublicKey().toBytesCompressed()));
+    for (final Bytes feeRecipientKey : settings.feeRecipients().keySet()) {
+      if (!publicKeys.contains(feeRecipientKey)) {
+        throw new EnclaveHostException(
+            "A fee recipient is given for "
+                + feeRecipientKey.toHexString()
+                + ", which is not one of the keys being sealed");
+      }
+    }
     // one cipher for the whole bundle, cleared on close
     try (AesGcm gcm = new AesGcm(dataKey.plaintext())) {
-      return new KeyBundle(dataKey.dek(), keys.stream().map(key -> seal(gcm, key)).toList());
+      return new KeyBundle(
+          dataKey.dek(),
+          settings.network(),
+          keys.stream().map(key -> seal(gcm, key, settings)).toList());
     }
   }
 
-  private SealedKey seal(final AesGcm gcm, final BLSKeyPair key) {
+  private SealedKey seal(final AesGcm gcm, final BLSKeyPair key, final Settings settings) {
     final byte[] publicKey = key.getPublicKey().toBytesCompressed().toArray();
+    final KeySettings keySettings = settings.forKey(publicKey);
     final byte[] secret = secretBytes(key);
     try {
-      final AesGcm.Sealed sealed = gcm.seal(publicKey, secret);
-      return new SealedKey(publicKey, sealed.nonce(), sealed.ciphertext(), DEFAULT_SETTINGS);
+      final AesGcm.Sealed sealed = gcm.seal(keySettings.additionalData(publicKey), secret);
+      return new SealedKey(publicKey, sealed.nonce(), sealed.ciphertext(), keySettings);
     } finally {
       Arrays.fill(secret, (byte) 0);
     }

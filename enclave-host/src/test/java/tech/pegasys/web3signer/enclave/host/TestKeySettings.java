@@ -14,9 +14,14 @@ package tech.pegasys.web3signer.enclave.host;
 
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 
+import java.util.Map;
+
 /** Settings for tests that don't care about them. */
 final class TestKeySettings {
+  static final KeyBundle.Network NETWORK = new KeyBundle.Network(new byte[32], new byte[4]);
   static final KeySettings DEFAULT = KeySettings.of(new byte[32], new byte[4], false, false, null);
+  static final KeySealer.Settings SETTINGS =
+      new KeySealer.Settings(NETWORK, false, false, Map.of());
 
   private TestKeySettings() {}
 }

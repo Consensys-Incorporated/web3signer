@@ -29,12 +29,14 @@ import java.util.regex.Pattern;
  * back by {@link KeyBundleFile}.
  *
  * @param dek the wrapped data key
+ * @param network the network every key is sealed for
  * @param keys the sealed keys
  */
-public record KeyBundle(Dek dek, List<SealedKey> keys) {
+public record KeyBundle(Dek dek, Network network, List<SealedKey> keys) {
 
   public KeyBundle {
     Objects.requireNonNull(dek, "dek");
+    Objects.requireNonNull(network, "network");
     keys = List.copyOf(Objects.requireNonNull(keys, "keys"));
     final Set<String> pubKeys = new HashSet<>();
     for (final SealedKey key : keys) {
@@ -43,6 +45,65 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
         throw new IllegalArgumentException(
             "Key bundle holds public key 0x" + pubKey + " more than once");
       }
+      if (!Arrays.equals(key.settings().genesisValidatorsRoot(), network.genesisValidatorsRoot())
+          || !Arrays.equals(key.settings().genesisForkVersion(), network.genesisForkVersion())) {
+        throw new IllegalArgumentException(
+            "Key bundle holds public key 0x" + pubKey + " sealed for another network");
+      }
+    }
+  }
+
+  /**
+   * The network a bundle is for. The arrays are copied in and out.
+   *
+   * @param genesisValidatorsRoot 32 bytes
+   * @param genesisForkVersion 4 bytes
+   */
+  @SuppressWarnings("ArrayRecordComponent")
+  public record Network(byte[] genesisValidatorsRoot, byte[] genesisForkVersion) {
+    public Network {
+      Objects.requireNonNull(genesisValidatorsRoot, "genesisValidatorsRoot");
+      Objects.requireNonNull(genesisForkVersion, "genesisForkVersion");
+      if (genesisValidatorsRoot.length != 32) {
+        throw new IllegalArgumentException("The genesis validators root must be 32 bytes");
+      }
+      if (genesisForkVersion.length != 4) {
+        throw new IllegalArgumentException("The genesis fork version must be 4 bytes");
+      }
+      genesisValidatorsRoot = genesisValidatorsRoot.clone();
+      genesisForkVersion = genesisForkVersion.clone();
+    }
+
+    @Override
+    public byte[] genesisValidatorsRoot() {
+      return genesisValidatorsRoot.clone();
+    }
+
+    @Override
+    public byte[] genesisForkVersion() {
+      return genesisForkVersion.clone();
+    }
+
+    // by content: the record default compares the arrays by identity
+    @Override
+    public boolean equals(final Object other) {
+      return other instanceof Network that
+          && Arrays.equals(genesisValidatorsRoot, that.genesisValidatorsRoot)
+          && Arrays.equals(genesisForkVersion, that.genesisForkVersion);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Arrays.hashCode(genesisValidatorsRoot) + Arrays.hashCode(genesisForkVersion);
+    }
+
+    @Override
+    public String toString() {
+      return "Network[genesisValidatorsRoot=0x"
+          + HexFormat.of().formatHex(genesisValidatorsRoot)
+          + ", genesisForkVersion=0x"
+          + HexFormat.of().formatHex(genesisForkVersion)
+          + "]";
     }
   }
 

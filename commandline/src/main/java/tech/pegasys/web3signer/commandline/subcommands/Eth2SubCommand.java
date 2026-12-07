@@ -75,7 +75,7 @@ public class Eth2SubCommand extends ModeSubCommand {
   private static final Logger LOG = LogManager.getLogger();
   public static final String COMMAND_NAME = "eth2";
 
-  private static class NetworkCliCompletionCandidates extends ArrayList<String> {
+  static class NetworkCliCompletionCandidates extends ArrayList<String> {
     NetworkCliCompletionCandidates() {
       super(
           Arrays.stream(Eth2Network.values())
