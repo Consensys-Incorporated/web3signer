@@ -117,7 +117,7 @@ class KeyBundleFileTest {
   }
 
   @Test
-  void v2RoundTripsSettingsWithAndWithoutAFeeRecipient() {
+  void v2RoundTripsTheSettingsOfEachKey() {
     final KeyBundle.Network network = new KeyBundle.Network(filled(32, 9), filled(4, 8));
     final KeyBundle bundle =
         new KeyBundle(
@@ -128,20 +128,19 @@ class KeyBundleFileTest {
                     filled(48, 1),
                     filled(12, 2),
                     filled(48, 3),
-                    KeySettings.of(filled(32, 9), filled(4, 8), true, false, filled(20, 0x0a))),
+                    KeySettings.of(filled(32, 9), filled(4, 8), true, false)),
                 new SealedKey(
                     filled(48, 4),
                     filled(12, 5),
                     filled(48, 6),
-                    KeySettings.of(filled(32, 9), filled(4, 8), false, true, null))));
+                    KeySettings.of(filled(32, 9), filled(4, 8), false, true))));
     final String json = KeyBundleFile.toJson(bundle);
     assertThat(json)
         .contains("\"version\" : 2")
         .contains("\"genesis_validators_root\" : \"0x" + "09".repeat(32) + "\"")
         .contains("\"genesis_fork_version\" : \"0x08080808\"")
         .contains("\"allow_voluntary_exits\" : true")
-        .contains("\"allow_deposits\" : true")
-        .containsOnlyOnce("\"fee_recipient\" : \"0x" + "0a".repeat(20) + "\"");
+        .contains("\"allow_deposits\" : true");
     assertThat(KeyBundleFile.fromJson(json)).isEqualTo(bundle);
   }
 
@@ -197,29 +196,6 @@ class KeyBundleFileTest {
 
   static Stream<Arguments> editedBundles() {
     return Stream.of(
-        refused(
-            "explicit null fee recipient",
-            json ->
-                json.replaceFirst(
-                    "\"allow_deposits\" : false",
-                    "\"allow_deposits\" : false, \"fee_recipient\" : null"),
-            "Key bundle is not valid at `keys.0.fee_recipient`"),
-        refused(
-            "zero fee recipient",
-            json ->
-                json.replaceFirst(
-                    "\"allow_deposits\" : false",
-                    "\"allow_deposits\" : false, \"fee_recipient\" : \"0x"
-                        + "00".repeat(20)
-                        + "\""),
-            "Key bundle is not valid at `keys.0`: The fee recipient is the zero address"),
-        refused(
-            "fee recipient of the wrong size",
-            json ->
-                json.replaceFirst(
-                    "\"allow_deposits\" : false",
-                    "\"allow_deposits\" : false, \"fee_recipient\" : \"0x01\""),
-            "Key bundle is not valid at `keys.0`:"),
         refused(
             "keys as a non-empty object",
             json -> json.replaceFirst("(?s)\"keys\"\\s*:\\s*\\[.*]", "\"keys\":{\"a\":1}"),

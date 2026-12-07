@@ -14,8 +14,7 @@ package tech.pegasys.web3signer.enclave.protocol;
 
 /** Settings for tests that don't care about them. */
 public final class TestKeySettings {
-  public static final KeySettings DEFAULT =
-      KeySettings.of(new byte[32], new byte[4], false, false, null);
+  public static final KeySettings DEFAULT = KeySettings.of(new byte[32], new byte[4], false, false);
 
   private TestKeySettings() {}
 }

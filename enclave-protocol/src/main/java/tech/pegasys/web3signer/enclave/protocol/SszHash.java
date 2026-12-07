@@ -66,13 +66,4 @@ final class SszHash {
     }
     return Arrays.copyOf(value, CHUNK_SIZE);
   }
-
-  /** A 48 byte vector is two chunks. */
-  static byte[] bytes48Root(final byte[] value) {
-    if (value.length != 48) {
-      throw new IllegalArgumentException("Expected 48 bytes: " + value.length);
-    }
-    return merkleize(
-        Arrays.copyOfRange(value, 0, CHUNK_SIZE), bytesChunk(Arrays.copyOfRange(value, 32, 48)));
-  }
 }

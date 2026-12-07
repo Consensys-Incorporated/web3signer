@@ -197,7 +197,7 @@ class EnclaveBlsArtifactSignerTest {
         EnclaveClient client = client(enclave.address(), 2000)) {
       // sealed with a genesis fork version the request's root was not computed for
       enclave.load(
-          List.of(key), KeySettings.of(new byte[32], new byte[] {1, 2, 3, 4}, false, true, null));
+          List.of(key), KeySettings.of(new byte[32], new byte[] {1, 2, 3, 4}, false, true));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
       final SignRequest deposit =
           new SignRequest(

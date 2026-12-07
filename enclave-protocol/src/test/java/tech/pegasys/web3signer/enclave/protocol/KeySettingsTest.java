@@ -29,7 +29,7 @@ class KeySettingsTest {
   }
 
   private static KeySettings settings() {
-    return KeySettings.of(filled(32, 1), filled(4, 2), true, false, filled(20, 3));
+    return KeySettings.of(filled(32, 1), filled(4, 2), true, false);
   }
 
   @Test
@@ -43,14 +43,11 @@ class KeySettingsTest {
   }
 
   @Test
-  void flagsAndFeeRecipientAreReadable() {
+  void flagsAreReadable() {
     final KeySettings s = settings();
     assertThat(s.allowsVoluntaryExits()).isTrue();
     assertThat(s.allowsDeposits()).isFalse();
-    assertThat(s.pinnedFeeRecipient()).hasValue(ByteVector.of(filled(20, 3)));
-    assertThat(TestKeySettings.DEFAULT.pinnedFeeRecipient()).isEmpty();
-    assertThat(KeySettings.of(new byte[32], new byte[4], false, true, null).allowsDeposits())
-        .isTrue();
+    assertThat(KeySettings.of(new byte[32], new byte[4], false, true).allowsDeposits()).isTrue();
   }
 
   @Test
@@ -59,31 +56,14 @@ class KeySettingsTest {
     encoded[36] = 8;
 
     assertThatThrownBy(() -> KeySettings.decode(encoded)).isInstanceOf(IOException.class);
-    assertThatThrownBy(
-            () ->
-                new KeySettings(ByteVector.zeros(32), ByteVector.zeros(4), 8, ByteVector.zeros(20)))
+    assertThatThrownBy(() -> new KeySettings(ByteVector.zeros(32), ByteVector.zeros(4), 8))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
-  void zeroFeeRecipientMeansNoneIsPinned() throws IOException {
-    final KeySettings decoded = KeySettings.decode(TestKeySettings.DEFAULT.encode());
-
-    assertThat(decoded.pinnedFeeRecipient()).isEmpty();
-    assertThat(decoded.feeRecipient().isZero()).isTrue();
-  }
-
-  @Test
-  void explicitZeroFeeRecipientIsRefusedByTheFactory() {
-    assertThatThrownBy(() -> KeySettings.of(new byte[32], new byte[4], false, false, new byte[20]))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("zero address");
-  }
-
-  @Test
   void wrongLengthIsRefused() {
-    assertThatThrownBy(() -> KeySettings.decode(new byte[56])).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> KeySettings.decode(new byte[58])).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> KeySettings.decode(new byte[36])).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> KeySettings.decode(new byte[38])).isInstanceOf(IOException.class);
   }
 
   @Test
@@ -92,8 +72,8 @@ class KeySettingsTest {
 
     final byte[] data = settings().additionalData(pubKey);
 
-    assertThat(data).hasSize(105);
+    assertThat(data).hasSize(85);
     assertThat(Arrays.copyOf(data, 48)).isEqualTo(pubKey);
-    assertThat(Arrays.copyOfRange(data, 48, 105)).isEqualTo(settings().encode());
+    assertThat(Arrays.copyOfRange(data, 48, 85)).isEqualTo(settings().encode());
   }
 }

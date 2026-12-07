@@ -553,7 +553,7 @@ class MessagesTest {
     final byte[] body =
         Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey()));
 
-    assertThat(body).hasSize(675_840).hasSizeLessThanOrEqualTo(Protocol.MAX_BODY_SIZE);
+    assertThat(body).hasSize(593_920).hasSizeLessThanOrEqualTo(Protocol.MAX_BODY_SIZE);
   }
 
   @Test
@@ -588,7 +588,7 @@ class MessagesTest {
     otherNonce[0] = 1;
     assertThat(new SealedKey(new byte[48], otherNonce, new byte[48], TestKeySettings.DEFAULT))
         .isNotEqualTo(sealedKey());
-    final KeySettings otherSettings = KeySettings.of(new byte[32], new byte[4], true, false, null);
+    final KeySettings otherSettings = KeySettings.of(new byte[32], new byte[4], true, false);
     assertThat(new SealedKey(new byte[48], new byte[12], new byte[48], otherSettings))
         .isNotEqualTo(sealedKey());
   }

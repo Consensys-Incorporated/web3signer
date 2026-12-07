@@ -28,7 +28,9 @@ public enum SignType {
   PAYLOAD_ATTESTATION_MESSAGE(7, type(0x0C), false, 0),
   VOLUNTARY_EXIT(8, type(0x04), false, KeySettings.ALLOW_VOLUNTARY_EXITS),
   DEPOSIT(9, type(0x03), true, KeySettings.ALLOW_DEPOSITS),
-  BUILDER_REQUEST_AUTH(10, ByteVector.of(new byte[] {0x0B, 0, 0, 1}), true, 0);
+  BUILDER_REQUEST_AUTH(10, ByteVector.of(new byte[] {0x0B, 0, 0, 1}), true, 0),
+  VALIDATOR_REGISTRATION(11, ByteVector.of(new byte[] {0, 0, 0, 1}), true, 0),
+  PROPOSER_PREFERENCES(12, ByteVector.of(new byte[] {0x0D, 0, 0, 0}), false, 0);
 
   private final int code;
   private final ByteVector domainType;

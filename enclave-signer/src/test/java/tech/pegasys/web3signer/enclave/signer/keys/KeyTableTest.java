@@ -44,9 +44,9 @@ import org.junit.jupiter.api.Test;
 
 class KeyTableTest {
   private static final KeySettings SETTINGS =
-      KeySettings.of(new byte[32], new byte[4], false, false, null);
+      KeySettings.of(new byte[32], new byte[4], false, false);
   private static final KeySettings OTHER_SETTINGS =
-      KeySettings.of(new byte[32], new byte[4], true, true, null);
+      KeySettings.of(new byte[32], new byte[4], true, true);
 
   /**
    * A public key that differs for each {@code id}; the table compares keys and never checks that

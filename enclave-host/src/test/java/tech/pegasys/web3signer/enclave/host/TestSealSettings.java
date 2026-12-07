@@ -12,13 +12,10 @@
  */
 package tech.pegasys.web3signer.enclave.host;
 
-import java.util.Map;
-
 /** The network and seal settings that host tests use when they do not care. */
 final class TestSealSettings {
   static final KeyBundle.Network NETWORK = new KeyBundle.Network(new byte[32], new byte[4]);
-  static final KeySealer.Settings SETTINGS =
-      new KeySealer.Settings(NETWORK, false, false, Map.of());
+  static final KeySealer.Settings SETTINGS = new KeySealer.Settings(NETWORK, false, false);
 
   private TestSealSettings() {}
 }

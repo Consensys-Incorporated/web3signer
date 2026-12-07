@@ -30,7 +30,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
@@ -52,8 +51,8 @@ public final class KeyBundleFile {
   /** Bundle file format version. */
   public static final int VERSION = 2;
 
-  // strict about structure: no duplicate, missing or null fields or entries (every field is
-  // required but the fee recipient), no type coercion, nothing after it
+  // strict about structure: no duplicate, missing or null fields or entries, no type
+  // coercion, nothing after it
   private static final ObjectMapper MAPPER =
       JsonMapper.builder()
           .defaultSetterInfo(JsonSetter.Value.construct(Nulls.FAIL, Nulls.FAIL))
@@ -125,14 +124,12 @@ public final class KeyBundleFile {
     }
   }
 
-  @JsonInclude(JsonInclude.Include.NON_NULL)
   private record KeyJson(
       @JsonProperty(required = true) String pubkey,
       @JsonProperty(required = true) String nonce,
       @JsonProperty(required = true) String ciphertext,
       @JsonProperty(value = "allow_voluntary_exits", required = true) boolean allowVoluntaryExits,
-      @JsonProperty(value = "allow_deposits", required = true) boolean allowDeposits,
-      @JsonProperty("fee_recipient") @JsonSetter(nulls = Nulls.SET) String feeRecipient) {
+      @JsonProperty(value = "allow_deposits", required = true) boolean allowDeposits) {
     static KeyJson of(final SealedKey key) {
       final KeySettings settings = key.settings();
       return new KeyJson(
@@ -140,8 +137,7 @@ public final class KeyBundleFile {
           hex(key.nonce()),
           hex(key.ciphertext()),
           settings.allowsVoluntaryExits(),
-          settings.allowsDeposits(),
-          settings.pinnedFeeRecipient().map(pinned -> hex(pinned.toArray())).orElse(null));
+          settings.allowsDeposits());
     }
 
     /** {@link SealedKey} checks the sizes. */
@@ -149,16 +145,13 @@ public final class KeyBundleFile {
       final byte[] pubKey = unhex(path + ".pubkey", pubkey);
       final byte[] nonceBytes = unhex(path + ".nonce", nonce);
       final byte[] ciphertextBytes = unhex(path + ".ciphertext", ciphertext);
-      final byte[] feeRecipientBytes =
-          feeRecipient != null ? unhex(path + ".fee_recipient", feeRecipient) : null;
       try {
         final KeySettings settings =
             KeySettings.of(
                 network.genesisValidatorsRoot(),
                 network.genesisForkVersion(),
                 allowVoluntaryExits,
-                allowDeposits,
-                feeRecipientBytes);
+                allowDeposits);
         return new SealedKey(pubKey, nonceBytes, ciphertextBytes, settings);
       } catch (final IllegalArgumentException e) {
         throw invalidAt(path, e);
@@ -201,14 +194,6 @@ public final class KeyBundleFile {
                 + (version.isInt() && version.intValue() < VERSION
                     ? ". Seal the keys again with this version of web3signer."
                     : ""));
-      }
-      // the one optional field takes null when absent, so an explicit null is refused here
-      final JsonNode keys = tree.path("keys");
-      for (int i = 0; keys.isArray() && i < keys.size(); i++) {
-        if (keys.get(i).path("fee_recipient").isNull()) {
-          throw new IllegalArgumentException(
-              "Key bundle is not valid at `keys." + i + ".fee_recipient`: null");
-        }
       }
       file = MAPPER.treeToValue(tree, FileJson.class);
     } catch (final JsonProcessingException e) {

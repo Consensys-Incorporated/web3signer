@@ -14,7 +14,6 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
@@ -28,19 +27,15 @@ class SignChecksTest {
   private static final String OTHER_NETWORK = "the genesis validators root differs from the key's";
   private static final String NO_EXITS = "voluntary exits are not allowed for this key";
   private static final String NO_DEPOSITS = "deposits are not allowed for this key";
-  private static final String ANOTHER_KEY = "the registration is for another key";
-  private static final String OTHER_FEE_RECIPIENT = "the fee recipient differs from the key's";
 
   private static final byte[] PUBKEY = TestEnvelopes.randomBytes(48);
   private static final byte[] GVR = TestEnvelopes.randomBytes(32);
   private static final byte[] GENESIS_FORK = {0, 0, 0, 1};
-  private static final byte[] FEE_RECIPIENT = TestEnvelopes.randomBytes(20);
 
   private final SignChecks checks = new SignChecks();
 
-  private static KeySettings settings(
-      final boolean exits, final boolean deposits, final byte[] feeRecipient) {
-    return KeySettings.of(GVR, GENESIS_FORK, exits, deposits, feeRecipient);
+  private static KeySettings settings(final boolean exits, final boolean deposits) {
+    return KeySettings.of(GVR, GENESIS_FORK, exits, deposits);
   }
 
   private static KeySettings otherNetwork(final KeySettings settings) {
@@ -48,20 +43,19 @@ class SignChecksTest {
         TestEnvelopes.randomBytes(32),
         settings.genesisForkVersion().toArray(),
         settings.allowsVoluntaryExits(),
-        settings.allowsDeposits(),
-        settings.pinnedFeeRecipient().map(ByteVector::toArray).orElse(null));
+        settings.allowsDeposits());
   }
 
   @Test
   void otherGenesisValidatorsRootIsNotAllowed() {
-    final KeySettings key = settings(true, true, null);
+    final KeySettings key = settings(true, true);
     // the requests carry the root of another network
     final KeySettings other = otherNetwork(key);
     for (final var request :
         List.of(
             TestSignRequests.block(PUBKEY, other),
             TestSignRequests.attestation(PUBKEY, other),
-            TestSignRequests.preferences(PUBKEY, TestEnvelopes.randomBytes(20), other),
+            TestSignRequests.objectRoot(PUBKEY, SignType.PROPOSER_PREFERENCES, other),
             TestSignRequests.objectRoot(PUBKEY, SignType.RANDAO_REVEAL, other),
             TestSignRequests.objectRoot(PUBKEY, SignType.VOLUNTARY_EXIT, other))) {
       assertThat(checks.refusal(request, key)).contains(OTHER_NETWORK);
@@ -71,7 +65,7 @@ class SignChecksTest {
 
   @Test
   void theNetworkIsCheckedBeforeTheFlags() {
-    final KeySettings key = settings(false, false, null);
+    final KeySettings key = settings(false, false);
     final KeySettings other = otherNetwork(key);
     assertThat(
             checks.refusal(
@@ -81,7 +75,7 @@ class SignChecksTest {
 
   @Test
   void genesisDomainMessagesSkipTheNetworkCheck() {
-    final KeySettings key = settings(false, true, FEE_RECIPIENT);
+    final KeySettings key = settings(false, true);
     final KeySettings other = otherNetwork(key);
     assertThat(checks.refusal(TestSignRequests.objectRoot(PUBKEY, SignType.DEPOSIT, other), key))
         .isEmpty();
@@ -89,15 +83,16 @@ class SignChecksTest {
             checks.refusal(
                 TestSignRequests.objectRoot(PUBKEY, SignType.BUILDER_REQUEST_AUTH, other), key))
         .isEmpty();
-    // a registration carries no root at all
-    assertThat(checks.refusal(TestSignRequests.registration(PUBKEY, FEE_RECIPIENT, other), key))
+    assertThat(
+            checks.refusal(
+                TestSignRequests.objectRoot(PUBKEY, SignType.VALIDATOR_REGISTRATION, other), key))
         .isEmpty();
   }
 
   @Test
   void exitNeedsTheExitsFlag() {
-    final KeySettings without = settings(false, true, null);
-    final KeySettings with = settings(true, false, null);
+    final KeySettings without = settings(false, true);
+    final KeySettings with = settings(true, false);
     assertThat(
             checks.refusal(
                 TestSignRequests.objectRoot(PUBKEY, SignType.VOLUNTARY_EXIT, without), without))
@@ -110,8 +105,8 @@ class SignChecksTest {
 
   @Test
   void depositNeedsTheDepositsFlag() {
-    final KeySettings without = settings(true, false, null);
-    final KeySettings with = settings(false, true, null);
+    final KeySettings without = settings(true, false);
+    final KeySettings with = settings(false, true);
     assertThat(
             checks.refusal(TestSignRequests.objectRoot(PUBKEY, SignType.DEPOSIT, without), without))
         .contains(NO_DEPOSITS);
@@ -121,7 +116,7 @@ class SignChecksTest {
 
   @Test
   void typesWithoutAFlagNeedNone() {
-    final KeySettings none = settings(false, false, null);
+    final KeySettings none = settings(false, false);
     for (final SignType type : SignType.values()) {
       final Optional<String> refusal =
           checks.refusal(TestSignRequests.objectRoot(PUBKEY, type, none), none);
@@ -133,42 +128,5 @@ class SignChecksTest {
     }
     assertThat(checks.refusal(TestSignRequests.block(PUBKEY, none), none)).isEmpty();
     assertThat(checks.refusal(TestSignRequests.attestation(PUBKEY, none), none)).isEmpty();
-  }
-
-  @Test
-  void registrationForAnotherKeyIsNotAllowed() {
-    final byte[] other = TestEnvelopes.randomBytes(48);
-    for (final KeySettings key :
-        List.of(settings(false, false, null), settings(true, true, FEE_RECIPIENT))) {
-      assertThat(
-              checks.refusal(TestSignRequests.registration(PUBKEY, other, FEE_RECIPIENT, key), key))
-          .contains(ANOTHER_KEY);
-    }
-  }
-
-  @Test
-  void feeRecipientMustMatchWhenSet() {
-    final KeySettings key = settings(false, false, FEE_RECIPIENT);
-    final byte[] other = FEE_RECIPIENT.clone();
-    other[19] ^= 1;
-    assertThat(checks.refusal(TestSignRequests.registration(PUBKEY, other, key), key))
-        .contains(OTHER_FEE_RECIPIENT);
-    assertThat(checks.refusal(TestSignRequests.preferences(PUBKEY, other, key), key))
-        .contains(OTHER_FEE_RECIPIENT);
-    assertThat(checks.refusal(TestSignRequests.registration(PUBKEY, FEE_RECIPIENT, key), key))
-        .isEmpty();
-    assertThat(checks.refusal(TestSignRequests.preferences(PUBKEY, FEE_RECIPIENT, key), key))
-        .isEmpty();
-  }
-
-  @Test
-  void anyFeeRecipientWhenNoneSet() {
-    final KeySettings key = settings(false, false, null);
-    final byte[] any = TestEnvelopes.randomBytes(20);
-    assertThat(checks.refusal(TestSignRequests.registration(PUBKEY, any, key), key)).isEmpty();
-    assertThat(checks.refusal(TestSignRequests.preferences(PUBKEY, any, key), key)).isEmpty();
-    // the zero address too
-    assertThat(checks.refusal(TestSignRequests.registration(PUBKEY, new byte[20], key), key))
-        .isEmpty();
   }
 }

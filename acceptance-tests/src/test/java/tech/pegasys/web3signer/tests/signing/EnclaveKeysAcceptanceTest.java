@@ -74,8 +74,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
           Bytes32.fromHexString(Eth2RequestUtils.GENESIS_VALIDATORS_ROOT).toArrayUnsafe(),
           new byte[] {0, 0, 0, 1},
           true,
-          true,
-          null);
+          true);
 
   private static final Set<ArtifactType> ALTAIR_TYPES =
       Set.of(

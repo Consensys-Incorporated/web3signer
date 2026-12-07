@@ -19,7 +19,6 @@ import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubComm
 import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
 import tech.pegasys.web3signer.enclave.host.KeyBundle;
 import tech.pegasys.web3signer.enclave.host.KeyBundleFile;
-import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 
 import java.io.IOException;
@@ -221,19 +220,14 @@ class CommandlineParserEnclaveTest {
         KeyBundleFile.read(dir.resolve("args.bundle.json")).keys().getFirst().settings();
     assertThat(settings.allowsVoluntaryExits()).isFalse();
     assertThat(settings.allowsDeposits()).isFalse();
-    assertThat(settings.pinnedFeeRecipient()).isEmpty();
   }
 
   @Test
-  void sealFlagsAndFeeRecipientsAreSealed() throws IOException {
+  void sealFlagsAreSealed() throws IOException {
     final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).getFirst();
-    final String pubKey = key.getPublicKey().toBytesCompressed().toHexString();
     final Path raw =
         Files.writeString(dir.resolve("one.txt"), key.getSecretKey().toBytes().toHexString());
-    final Path fees =
-        Files.writeString(
-            dir.resolve("fees.json"), "{\"" + pubKey + "\":\"0x" + "0a".repeat(20) + "\"}");
-    final Path output = dir.resolve("fees.bundle.json");
+    final Path output = dir.resolve("flags.bundle.json");
     assertThat(
             parser.parseCommandLine(
                 "enclave",
@@ -245,63 +239,12 @@ class CommandlineParserEnclaveTest {
                 "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
                 "--allow-voluntary-exits",
                 "--allow-deposits",
-                "--fee-recipients-file=" + fees,
                 "--output=" + output))
         .as(commandError.toString())
         .isZero();
     final KeySettings settings = KeyBundleFile.read(output).keys().getFirst().settings();
     assertThat(settings.allowsVoluntaryExits()).isTrue();
     assertThat(settings.allowsDeposits()).isTrue();
-    assertThat(settings.pinnedFeeRecipient())
-        .hasValue(ByteVector.of(HexFormat.of().parseHex("0a".repeat(20))));
-  }
-
-  private static Stream<Arguments> malformedFeeRecipientsFiles() {
-    final String pubKey = "0x" + "01".repeat(48);
-    final String address = "0x" + "0a".repeat(20);
-    return Stream.of(
-        Arguments.of("{\"0x01\":\"" + address + "\"}", "public key: expected 48 bytes"),
-        Arguments.of("{\"" + pubKey + "\":\"0x0a\"}", "fee recipient: expected 20 bytes"),
-        Arguments.of("{\"0x" + "zz".repeat(48) + "\":\"" + address + "\"}", "not hex"),
-        Arguments.of("{\"" + pubKey + "\":12}", "must be a hex string"),
-        Arguments.of("{\"" + pubKey + "\":\"0x" + "00".repeat(20) + "\"}", "zero address"),
-        Arguments.of("[]", "must hold a JSON object"),
-        Arguments.of("not json", "cannot read"));
-  }
-
-  @ParameterizedTest
-  @MethodSource("malformedFeeRecipientsFiles")
-  void sealRefusesAMalformedFeeRecipientsFile(final String content, final String message)
-      throws IOException {
-    final Path fees = Files.writeString(dir.resolve("fees.json"), content);
-    assertThat(
-            parser.parseCommandLine(
-                sealArgs(
-                        "--network=mainnet",
-                        "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
-                        "--fee-recipients-file=" + fees)
-                    .toArray(String[]::new)))
-        .isNotZero();
-    assertThat(commandError.toString()).contains("--fee-recipients-file").contains(message);
-    assertThat(dir.resolve("args.bundle.json")).doesNotExist();
-  }
-
-  @Test
-  void sealRefusesAFeeRecipientForAKeyThatIsNotSealed() throws IOException {
-    final Path fees =
-        Files.writeString(
-            dir.resolve("fees.json"),
-            "{\"0x" + "01".repeat(48) + "\":\"0x" + "0a".repeat(20) + "\"}");
-    assertThat(
-            parser.parseCommandLine(
-                sealArgs(
-                        "--network=mainnet",
-                        "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
-                        "--fee-recipients-file=" + fees)
-                    .toArray(String[]::new)))
-        .isNotZero();
-    assertThat(commandError.toString()).contains("not one of the keys being sealed");
-    assertThat(dir.resolve("args.bundle.json")).doesNotExist();
   }
 
   private static final String NETWORK = "--network=mainnet";

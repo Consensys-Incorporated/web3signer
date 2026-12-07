@@ -170,12 +170,7 @@ public class EnclaveSignRequestMapper {
             signingRoot,
             forkInfo,
             epochAtSlot(preferences.getProposalSlot()),
-            new Eth2Containers.ProposerPreferences(
-                vector(preferences.getDependentRoot()),
-                preferences.getProposalSlot().longValue(),
-                preferences.getValidatorIndex().longValue(),
-                vector(preferences.getFeeRecipient().getWrappedBytes()),
-                preferences.getTargetGasLimit().longValue()));
+            objectRoot(SignType.PROPOSER_PREFERENCES, preferences.hashTreeRoot()));
       }
       case VOLUNTARY_EXIT -> {
         final tech.pegasys.teku.spec.datastructures.operations.VoluntaryExit exit =
@@ -193,11 +188,7 @@ public class EnclaveSignRequestMapper {
         yield genesisDomain(
             pubKey,
             signingRoot,
-            new Eth2Containers.ValidatorRegistration(
-                vector(registration.getFeeRecipient().getWrappedBytes()),
-                registration.getGasLimit().longValue(),
-                registration.getTimestamp().longValue(),
-                vector(registration.getPublicKey().toBytesCompressed())));
+            objectRoot(SignType.VALIDATOR_REGISTRATION, registration.hashTreeRoot()));
       }
       case DEPOSIT ->
           genesisDomain(

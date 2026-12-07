@@ -316,11 +316,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
                     .map(key -> key.getPublicKey().toBytesCompressed().toArray())
                     .toList()));
       }
-      case Protocol.SIGN,
-          Protocol.SIGN_BLOCK,
-          Protocol.SIGN_ATTESTATION,
-          Protocol.SIGN_VALIDATOR_REGISTRATION,
-          Protocol.SIGN_PROPOSER_PREFERENCES -> {
+      case Protocol.SIGN, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION -> {
         holdIfAsked();
         if (!initialized) {
           yield error(request, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_MESSAGE);

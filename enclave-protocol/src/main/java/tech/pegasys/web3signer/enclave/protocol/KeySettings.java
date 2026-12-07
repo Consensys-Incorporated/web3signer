@@ -18,24 +18,18 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.Optional;
 
 /**
  * What the enclave allows one key to sign, sealed with the key. It is an SSZ container of {@code
- * genesis_validators_root} (Bytes32), {@code genesis_fork_version} (Bytes4), {@code flags} (uint8)
- * and {@code fee_recipient} (Bytes20), 57 bytes.
+ * genesis_validators_root} (Bytes32), {@code genesis_fork_version} (Bytes4) and {@code flags}
+ * (uint8), 37 bytes.
  *
  * @param genesisValidatorsRoot the only genesis validators root the key signs for
  * @param genesisForkVersion fork version for deposits and builder messages
  * @param flags {@link #ALLOW_VOLUNTARY_EXITS} and {@link #ALLOW_DEPOSITS}
- * @param feeRecipient the only fee recipient the key signs for, or zero for any; read it through
- *     {@link #pinnedFeeRecipient()}
  */
 public record KeySettings(
-    ByteVector genesisValidatorsRoot,
-    ByteVector genesisForkVersion,
-    int flags,
-    ByteVector feeRecipient) {
+    ByteVector genesisValidatorsRoot, ByteVector genesisForkVersion, int flags) {
 
   public static final int ALLOW_VOLUNTARY_EXITS = 1;
   public static final int ALLOW_DEPOSITS = 2;
@@ -43,41 +37,25 @@ public record KeySettings(
   private static final int KNOWN_FLAGS = ALLOW_VOLUNTARY_EXITS | ALLOW_DEPOSITS;
   private static final int ROOT_SIZE = 32;
   private static final int FORK_VERSION_SIZE = 4;
-  private static final int FEE_RECIPIENT_SIZE = 20;
 
   public KeySettings {
     check(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
     check(genesisForkVersion, FORK_VERSION_SIZE, "genesisForkVersion");
-    check(feeRecipient, FEE_RECIPIENT_SIZE, "feeRecipient");
     if ((flags & ~KNOWN_FLAGS) != 0) {
       throw new IllegalArgumentException("Key settings have unknown flags");
     }
   }
 
-  /**
-   * The flags follow from the arguments; a null fee recipient means any.
-   *
-   * @throws IllegalArgumentException for a zero fee recipient, which would mean any
-   */
+  /** The flags follow from the arguments. */
   public static KeySettings of(
       final byte[] genesisValidatorsRoot,
       final byte[] genesisForkVersion,
       final boolean allowVoluntaryExits,
-      final boolean allowDeposits,
-      final byte[] feeRecipientOrNull) {
-    final ByteVector feeRecipient =
-        feeRecipientOrNull != null
-            ? ByteVector.of(feeRecipientOrNull, FEE_RECIPIENT_SIZE, "feeRecipient")
-            : ByteVector.zeros(FEE_RECIPIENT_SIZE);
-    if (feeRecipientOrNull != null && feeRecipient.isZero()) {
-      throw new IllegalArgumentException(
-          "The fee recipient is the zero address, which means any. Leave it out instead.");
-    }
+      final boolean allowDeposits) {
     return new KeySettings(
         ByteVector.of(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot"),
         ByteVector.of(genesisForkVersion, FORK_VERSION_SIZE, "genesisForkVersion"),
-        (allowVoluntaryExits ? ALLOW_VOLUNTARY_EXITS : 0) | (allowDeposits ? ALLOW_DEPOSITS : 0),
-        feeRecipient);
+        (allowVoluntaryExits ? ALLOW_VOLUNTARY_EXITS : 0) | (allowDeposits ? ALLOW_DEPOSITS : 0));
   }
 
   public boolean allowsVoluntaryExits() {
@@ -86,11 +64,6 @@ public record KeySettings(
 
   public boolean allowsDeposits() {
     return (flags & ALLOW_DEPOSITS) != 0;
-  }
-
-  /** The fee recipient the key is pinned to, empty when any is allowed. */
-  public Optional<ByteVector> pinnedFeeRecipient() {
-    return feeRecipient.isZero() ? Optional.empty() : Optional.of(feeRecipient);
   }
 
   public byte[] encode() {
@@ -112,19 +85,15 @@ public record KeySettings(
   }
 
   Ssz.Writer write(final Ssz.Writer out) {
-    return out.vector(genesisValidatorsRoot)
-        .vector(genesisForkVersion)
-        .uint8(flags)
-        .vector(feeRecipient);
+    return out.vector(genesisValidatorsRoot).vector(genesisForkVersion).uint8(flags);
   }
 
   static KeySettings read(final Ssz.Reader in) throws IOException {
     final ByteVector root = in.byteVector(ROOT_SIZE);
     final ByteVector forkVersion = in.byteVector(FORK_VERSION_SIZE);
     final int flags = in.uint8();
-    final ByteVector feeRecipient = in.byteVector(FEE_RECIPIENT_SIZE);
     try {
-      return new KeySettings(root, forkVersion, flags, feeRecipient);
+      return new KeySettings(root, forkVersion, flags);
     } catch (final IllegalArgumentException e) {
       throw new IOException("Malformed key settings: " + e.getMessage());
     }

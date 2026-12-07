@@ -22,9 +22,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class SignTypeTest {
-  /** BEACON_PROPOSER, BEACON_ATTESTER, APPLICATION_BUILDER and PROPOSER_PREFERENCES. */
-  private static final List<String> TYPED_DOMAINS =
-      List.of("00000000", "01000000", "00000001", "0d000000");
+  /** BEACON_PROPOSER and BEACON_ATTESTER, which only the typed block and attestation sign. */
+  private static final List<String> TYPED_DOMAINS = List.of("00000000", "01000000");
 
   @Test
   void noSignTypeReachesATypedDomain() {
@@ -47,24 +46,26 @@ class SignTypeTest {
   }
 
   @Test
-  void codesAreOneToTenAndRoundTrip() throws IOException {
-    assertThat(SignType.values()).hasSize(10);
+  void codesAreOneToTwelveAndRoundTrip() throws IOException {
+    assertThat(SignType.values()).hasSize(12);
     for (final SignType type : SignType.values()) {
       assertThat(SignType.fromCode(type.code())).isSameAs(type);
     }
     assertThatThrownBy(() -> SignType.fromCode(0)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> SignType.fromCode(11)).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> SignType.fromCode(13)).isInstanceOf(IOException.class);
   }
 
   @Test
-  void onlyDepositAndBuilderRequestAuthUseTheGenesisDomain() {
+  void onlyDepositBuilderRequestAuthAndRegistrationUseTheGenesisDomain() {
+    final List<SignType> genesis =
+        List.of(SignType.DEPOSIT, SignType.BUILDER_REQUEST_AUTH, SignType.VALIDATOR_REGISTRATION);
     for (final SignType type : SignType.values()) {
-      assertThat(type.genesisDomain())
-          .as(type.name())
-          .isEqualTo(type == SignType.DEPOSIT || type == SignType.BUILDER_REQUEST_AUTH);
+      assertThat(type.genesisDomain()).as(type.name()).isEqualTo(genesis.contains(type));
     }
     assertThat(SignType.VOLUNTARY_EXIT.requiredFlag()).isEqualTo(KeySettings.ALLOW_VOLUNTARY_EXITS);
     assertThat(SignType.DEPOSIT.requiredFlag()).isEqualTo(KeySettings.ALLOW_DEPOSITS);
     assertThat(SignType.RANDAO_REVEAL.requiredFlag()).isZero();
+    assertThat(SignType.VALIDATOR_REGISTRATION.requiredFlag()).isZero();
+    assertThat(SignType.PROPOSER_PREFERENCES.requiredFlag()).isZero();
   }
 }

@@ -24,10 +24,10 @@ import tech.pegasys.web3signer.bls.keystore.model.CipherParam;
 import tech.pegasys.web3signer.bls.keystore.model.CipherSpec;
 import tech.pegasys.web3signer.bls.keystore.model.Pbkdf2Param;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
-import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
@@ -43,7 +43,6 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
@@ -114,16 +113,12 @@ class KeySealerTest {
   }
 
   @Test
-  void settingsAreSealedPerKey() {
+  void settingsAreSealedWithEachKey() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
-    final Bytes first = keys.get(0).getPublicKey().toBytesCompressed();
-    final byte[] feeRecipient = new byte[20];
-    Arrays.fill(feeRecipient, (byte) 0x0a);
     final byte[] root = new byte[32];
     Arrays.fill(root, (byte) 7);
     final KeyBundle.Network network = new KeyBundle.Network(root, new byte[] {0, 0, 9, 16});
-    final KeySealer.Settings settings =
-        new KeySealer.Settings(network, true, false, Map.of(first, Bytes.wrap(feeRecipient)));
+    final KeySealer.Settings settings = new KeySealer.Settings(network, true, false);
 
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey);
         FakeEnclaveSigner enclave = new FakeEnclaveSigner();
@@ -131,15 +126,14 @@ class KeySealerTest {
             EnclaveClient.create(enclave.address(), EnclaveClient.Options.DEFAULT)) {
       final KeyBundle bundle = new KeySealer(broker).seal(keys, settings);
       assertThat(bundle.network()).isEqualTo(network);
-      final KeySettings withFee = bundle.keys().get(0).settings();
-      assertThat(withFee.allowsVoluntaryExits()).isTrue();
-      assertThat(withFee.allowsDeposits()).isFalse();
-      assertThat(withFee.pinnedFeeRecipient()).hasValue(ByteVector.of(feeRecipient));
-      assertThat(withFee.genesisValidatorsRoot().toArray())
-          .isEqualTo(network.genesisValidatorsRoot());
-      assertThat(withFee.genesisForkVersion().toArray()).isEqualTo(network.genesisForkVersion());
-      assertThat(bundle.keys().get(1).settings().pinnedFeeRecipient()).isEmpty();
-      assertThat(bundle.keys().get(1).settings().allowsVoluntaryExits()).isTrue();
+      for (final SealedKey key : bundle.keys()) {
+        final KeySettings sealed = key.settings();
+        assertThat(sealed.allowsVoluntaryExits()).isTrue();
+        assertThat(sealed.allowsDeposits()).isFalse();
+        assertThat(sealed.genesisValidatorsRoot().toArray())
+            .isEqualTo(network.genesisValidatorsRoot());
+        assertThat(sealed.genesisForkVersion().toArray()).isEqualTo(network.genesisForkVersion());
+      }
 
       // the enclave opens each entry with its public key and settings as additional data
       final KeyProvisioner.Result result =
@@ -152,26 +146,6 @@ class KeySealerTest {
       assertThat(result.counts()).isEqualTo(new KeyLoadCounts(2, 0, 0));
       assertThat(keys).allMatch(enclave::holds);
     }
-  }
-
-  @Test
-  void feeRecipientForUnknownKeyFails() throws IOException {
-    final Path raw = writeRawKeys(FakeEnclaveSigner.randomKeys(2));
-    final Bytes unknown = Bytes.wrap(new byte[48]);
-    final KeySealer.Settings settings =
-        new KeySealer.Settings(
-            TestSealSettings.NETWORK, false, false, Map.of(unknown, Bytes.wrap(new byte[20])));
-    final Path output = dir.resolve("out.json");
-    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
-      assertThatThrownBy(
-              () ->
-                  new KeySealer(broker)
-                      .sealToFile(new KeySealer.Sources(null, null, null, raw), settings, output))
-          .isInstanceOf(EnclaveHostException.class)
-          .hasMessageContaining(unknown.toHexString())
-          .hasMessageContaining("not one of the keys being sealed");
-    }
-    assertThat(output).doesNotExist();
   }
 
   @Test

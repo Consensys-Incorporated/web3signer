@@ -20,18 +20,10 @@ import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Optional;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.tuweni.bytes.Bytes;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.ParameterException;
@@ -119,14 +111,6 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
   private boolean allowDeposits;
 
   @Option(
-      names = "--fee-recipients-file",
-      description =
-          "JSON file mapping a public key to the fee recipient address its registrations must use."
-              + " A key without an entry gets none.",
-      paramLabel = "<FILE>")
-  private Path feeRecipientsFile;
-
-  @Option(
       names = "--output",
       description = "Key bundle file to write, replacing any file there.",
       paramLabel = "<FILE>")
@@ -161,11 +145,7 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
     required(genesisValidatorsRoot, "--genesis-validators-root=<ROOT>");
     final byte[] root = hex("--genesis-validators-root", genesisValidatorsRoot, 32);
     final KeyBundle.Network bundleNetwork = new KeyBundle.Network(root, genesisForkVersion());
-    return new KeySealer.Settings(
-        bundleNetwork,
-        allowVoluntaryExits,
-        allowDeposits,
-        feeRecipientsFile != null ? readFeeRecipients() : Map.of());
+    return new KeySealer.Settings(bundleNetwork, allowVoluntaryExits, allowDeposits);
   }
 
   private byte[] genesisForkVersion() {
@@ -184,51 +164,6 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
           "--network: failed to load network " + network + " due to " + e.getMessage(),
           e);
     }
-  }
-
-  /** A public key to address object; refuses anything else, so a typo cannot drop an entry. */
-  private Map<Bytes, Bytes> readFeeRecipients() {
-    final JsonNode root;
-    try {
-      root =
-          new ObjectMapper()
-              .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
-              .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-              .readTree(Files.readString(feeRecipientsFile));
-    } catch (final IOException | RuntimeException e) {
-      throw new ParameterException(
-          spec.commandLine(),
-          "--fee-recipients-file: cannot read " + feeRecipientsFile + ": " + shortReason(e));
-    }
-    if (root == null || !root.isObject()) {
-      throw new ParameterException(
-          spec.commandLine(),
-          "--fee-recipients-file: " + feeRecipientsFile + " must hold a JSON object");
-    }
-    final Map<Bytes, Bytes> feeRecipients = new LinkedHashMap<>();
-    for (final Map.Entry<String, JsonNode> entry : root.properties()) {
-      final String where = "--fee-recipients-file entry " + shown(entry.getKey());
-      final Bytes pubKey = Bytes.wrap(hex(where + " public key", entry.getKey(), 48));
-      if (!entry.getValue().isTextual()) {
-        throw new ParameterException(
-            spec.commandLine(), where + ": the fee recipient must be a hex string");
-      }
-      final Bytes address =
-          Bytes.wrap(hex(where + " fee recipient", entry.getValue().asText(), 20));
-      if (address.isZero()) {
-        throw new ParameterException(
-            spec.commandLine(),
-            where
-                + ": the fee recipient must not be the zero address, which means any."
-                + " Leave the key out to allow any.");
-      }
-      if (feeRecipients.put(pubKey, address) != null) {
-        throw new ParameterException(
-            spec.commandLine(),
-            "--fee-recipients-file: " + pubKey.toHexString() + " appears twice");
-      }
-    }
-    return feeRecipients;
   }
 
   /** {@code value} as {@code size} bytes of hex, with or without 0x. */
@@ -257,12 +192,6 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
   private String shown(final String value) {
     final String printable = value.replaceAll("[^\\x20-\\x7e]", "?");
     return printable.length() > 64 ? printable.substring(0, 64) + "..." : printable;
-  }
-
-  private String shortReason(final Exception e) {
-    return e instanceof JsonProcessingException json
-        ? json.getOriginalMessage()
-        : e.getClass().getSimpleName();
   }
 
   private KeyReleaseBroker broker(final int target) throws IOException {

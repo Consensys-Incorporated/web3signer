@@ -283,7 +283,6 @@ class SignerServerTest {
 
   private static final byte[] GVR = TestEnvelopes.randomBytes(32);
   private static final byte[] GENESIS_FORK = {0, 0, 0, 1};
-  private static final byte[] FEE_RECIPIENT = TestEnvelopes.randomBytes(20);
 
   /** Every message type, each with the signing root the enclave computes. */
   private static List<SignRequest> everyRequestType(
@@ -291,8 +290,6 @@ class SignerServerTest {
     final List<SignRequest> requests = new ArrayList<>();
     requests.add(TestSignRequests.block(pubKey, settings));
     requests.add(TestSignRequests.attestation(pubKey, settings));
-    requests.add(TestSignRequests.registration(pubKey, FEE_RECIPIENT, settings));
-    requests.add(TestSignRequests.preferences(pubKey, FEE_RECIPIENT, settings));
     for (final SignType type : SignType.values()) {
       requests.add(TestSignRequests.objectRoot(pubKey, type, settings));
     }
@@ -311,7 +308,7 @@ class SignerServerTest {
   void everyRequestTypeSignsItsSigningRoot() {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
-    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true, FEE_RECIPIENT);
+    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true);
     TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
     context.initialized().set(true);
     final EnclaveClient client = client();
@@ -367,7 +364,7 @@ class SignerServerTest {
   void blockThroughSignIsImpossible() {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
-    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true, null);
+    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true);
     TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
     context.initialized().set(true);
     final EnclaveClient client = client();
@@ -404,7 +401,7 @@ class SignerServerTest {
     final Connection connection = connect();
     final byte[] body = SignRequests.encode(TestSignRequests.any(publicKey(key)));
     int requestId = 1;
-    for (final int code : new int[] {0, 11, 255}) {
+    for (final int code : new int[] {0, 13, 255}) {
       body[84] = (byte) code; // the type follows the public key and the fork fields
       final Frame response = exchange(connection, requestId++, Protocol.SIGN, body);
       assertThat(response.kind()).isEqualTo(Protocol.BAD_REQUEST);
@@ -444,13 +441,7 @@ class SignerServerTest {
     final Connection connection = connect();
     // every signing opcode takes a body of exactly its size
     for (final int opcode :
-        new int[] {
-          Protocol.SIGN,
-          Protocol.SIGN_BLOCK,
-          Protocol.SIGN_ATTESTATION,
-          Protocol.SIGN_VALIDATOR_REGISTRATION,
-          Protocol.SIGN_PROPOSER_PREFERENCES
-        }) {
+        new int[] {Protocol.SIGN, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION}) {
       final int size = Protocol.maxRequestBodySize(opcode);
       assertThat(exchange(connection, 1, opcode, new byte[size - 1]).kind())
           .isEqualTo(Protocol.BAD_REQUEST);

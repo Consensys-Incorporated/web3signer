@@ -12,11 +12,8 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
-import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.AttestationData;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.BeaconBlockHeader;
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ProposerPreferences;
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ValidatorRegistration;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
@@ -31,8 +28,6 @@ final class SignChecks {
   private static final String OTHER_NETWORK = "the genesis validators root differs from the key's";
   private static final String NO_VOLUNTARY_EXITS = "voluntary exits are not allowed for this key";
   private static final String NO_DEPOSITS = "deposits are not allowed for this key";
-  private static final String ANOTHER_KEY = "the registration is for another key";
-  private static final String OTHER_FEE_RECIPIENT = "the fee recipient differs from the key's";
 
   /** The fixed reason the key may not sign {@code request}, or empty when it may. */
   Optional<String> refusal(final SignRequest request, final KeySettings settings) {
@@ -51,11 +46,6 @@ final class SignChecks {
   private Optional<String> allowed(final SignRequest request, final KeySettings settings) {
     return switch (request.payload()) {
       case ObjectRoot p -> flag(p.type().requiredFlag(), settings);
-      case ValidatorRegistration p ->
-          !p.pubKey().equals(request.pubKey())
-              ? Optional.of(ANOTHER_KEY)
-              : feeRecipient(p.feeRecipient(), settings);
-      case ProposerPreferences p -> feeRecipient(p.feeRecipient(), settings);
       case BeaconBlockHeader p -> Optional.empty();
       case AttestationData p -> Optional.empty();
     };
@@ -70,12 +60,5 @@ final class SignChecks {
       case KeySettings.ALLOW_DEPOSITS -> Optional.of(NO_DEPOSITS);
       default -> throw new IllegalStateException("no refusal for flag " + requiredFlag);
     };
-  }
-
-  private Optional<String> feeRecipient(final ByteVector requested, final KeySettings settings) {
-    return settings
-        .pinnedFeeRecipient()
-        .filter(pinned -> !pinned.equals(requested))
-        .map(differs -> OTHER_FEE_RECIPIENT);
   }
 }

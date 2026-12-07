@@ -471,8 +471,8 @@ class ProvisioningTest {
   void editedSettingsAreRejected() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
     final List<BLSKeyPair> keys = TestKeys.random(3);
-    final KeySettings sealedWith = KeySettings.of(new byte[32], new byte[4], false, false, null);
-    final KeySettings edited = KeySettings.of(new byte[32], new byte[4], true, true, null);
+    final KeySettings sealedWith = KeySettings.of(new byte[32], new byte[4], false, false);
+    final KeySettings edited = KeySettings.of(new byte[32], new byte[4], true, true);
     final SealedKey original =
         TestEnvelopes.seal(dek, publicKey(keys.get(1)), secret(keys.get(1)), sealedWith);
     final List<SealedKey> entries =

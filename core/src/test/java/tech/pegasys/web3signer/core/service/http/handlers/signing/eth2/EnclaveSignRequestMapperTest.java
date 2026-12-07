@@ -154,8 +154,7 @@ class EnclaveSignRequestMapperTest {
             GVR.toArray(),
             spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
             true,
-            true,
-            null);
+            true);
 
     final SignRequest request = new EnclaveSignRequestMapper(spec).map(body, PUB_KEY, expectedRoot);
 
@@ -188,8 +187,7 @@ class EnclaveSignRequestMapperTest {
             GVR.toArray(),
             spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
             false,
-            false,
-            null);
+            false);
 
     final SignRequest request =
         new EnclaveSignRequestMapper(spec)

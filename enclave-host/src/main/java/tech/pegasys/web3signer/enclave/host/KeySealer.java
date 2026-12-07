@@ -31,7 +31,6 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -362,26 +361,19 @@ public final class KeySealer {
    * @param network the network every key is for
    * @param allowVoluntaryExits whether keys may sign voluntary exits
    * @param allowDeposits whether keys may sign deposits
-   * @param feeRecipients fee recipient by public key, never zero; a key without an entry allows any
    */
   public record Settings(
-      KeyBundle.Network network,
-      boolean allowVoluntaryExits,
-      boolean allowDeposits,
-      Map<Bytes, Bytes> feeRecipients) {
+      KeyBundle.Network network, boolean allowVoluntaryExits, boolean allowDeposits) {
     public Settings {
       Objects.requireNonNull(network, "network");
-      feeRecipients = Map.copyOf(feeRecipients);
     }
 
-    KeySettings forKey(final byte[] publicKey) {
-      final Bytes feeRecipient = feeRecipients.get(Bytes.wrap(publicKey));
+    KeySettings keySettings() {
       return KeySettings.of(
           network.genesisValidatorsRoot(),
           network.genesisForkVersion(),
           allowVoluntaryExits,
-          allowDeposits,
-          feeRecipient != null ? feeRecipient.toArray() : null);
+          allowDeposits);
     }
   }
 
@@ -433,17 +425,6 @@ public final class KeySealer {
       final KeyReleaseBroker.DataKey dataKey,
       final List<BLSKeyPair> keys,
       final Settings settings) {
-    // after the keys are read, which is the first time their public keys are known
-    final Set<Bytes> publicKeys = new HashSet<>();
-    keys.forEach(key -> publicKeys.add(key.getPublicKey().toBytesCompressed()));
-    for (final Bytes feeRecipientKey : settings.feeRecipients().keySet()) {
-      if (!publicKeys.contains(feeRecipientKey)) {
-        throw new EnclaveHostException(
-            "A fee recipient is given for "
-                + feeRecipientKey.toHexString()
-                + ", which is not one of the keys being sealed");
-      }
-    }
     // one cipher for the whole bundle, cleared on close
     try (AesGcm gcm = new AesGcm(dataKey.plaintext())) {
       return new KeyBundle(
@@ -455,7 +436,7 @@ public final class KeySealer {
 
   private SealedKey seal(final AesGcm gcm, final BLSKeyPair key, final Settings settings) {
     final byte[] publicKey = key.getPublicKey().toBytesCompressed().toArray();
-    final KeySettings keySettings = settings.forKey(publicKey);
+    final KeySettings keySettings = settings.keySettings();
     final byte[] secret = secretBytes(key);
     try {
       final AesGcm.Sealed sealed = gcm.seal(keySettings.additionalData(publicKey), secret);

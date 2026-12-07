@@ -129,12 +129,7 @@ final class ConnectionHandler {
   private Reply handle(final int opcode, final byte[] body) {
     try {
       return switch (opcode) {
-        case Protocol.SIGN,
-            Protocol.SIGN_BLOCK,
-            Protocol.SIGN_ATTESTATION,
-            Protocol.SIGN_VALIDATOR_REGISTRATION,
-            Protocol.SIGN_PROPOSER_PREFERENCES ->
-            sign(opcode, body);
+        case Protocol.SIGN, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION -> sign(opcode, body);
         case Protocol.STATUS -> status(body);
         case Protocol.GET_PUBLIC_KEYS -> publicKeys(body);
         case Protocol.GET_EVIDENCE -> evidence(body);

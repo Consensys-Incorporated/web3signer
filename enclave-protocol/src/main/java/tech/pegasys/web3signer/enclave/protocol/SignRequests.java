@@ -18,8 +18,6 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZ
 
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.AttestationData;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.BeaconBlockHeader;
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ProposerPreferences;
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ValidatorRegistration;
 
 import java.io.IOException;
 import java.util.Objects;
@@ -36,8 +34,6 @@ public final class SignRequests {
 
   static final ByteVector BEACON_PROPOSER = ByteVector.of(new byte[] {0, 0, 0, 0});
   static final ByteVector BEACON_ATTESTER = ByteVector.of(new byte[] {1, 0, 0, 0});
-  static final ByteVector APPLICATION_BUILDER = ByteVector.of(new byte[] {0, 0, 0, 1});
-  static final ByteVector PROPOSER_PREFERENCES_DOMAIN = ByteVector.of(new byte[] {0x0D, 0, 0, 0});
 
   private SignRequests() {}
 
@@ -77,12 +73,7 @@ public final class SignRequests {
   }
 
   /** What a request signs. */
-  public sealed interface SignPayload
-      permits BeaconBlockHeader,
-          AttestationData,
-          ValidatorRegistration,
-          ProposerPreferences,
-          ObjectRoot {
+  public sealed interface SignPayload permits BeaconBlockHeader, AttestationData, ObjectRoot {
 
     /** The root of the object that is signed. */
     ByteVector hashTreeRoot();
@@ -157,8 +148,6 @@ public final class SignRequests {
       case ObjectRoot p -> p.encode(out);
       case BeaconBlockHeader p -> p.encode(out);
       case AttestationData p -> p.encode(out);
-      case ValidatorRegistration p -> p.encode(out);
-      case ProposerPreferences p -> p.encode(out);
     }
     return out.vector(request.signingRoot()).toBytes();
   }
@@ -170,8 +159,6 @@ public final class SignRequests {
           case Protocol.SIGN -> ObjectRoot::decode;
           case Protocol.SIGN_BLOCK -> BeaconBlockHeader::decode;
           case Protocol.SIGN_ATTESTATION -> AttestationData::decode;
-          case Protocol.SIGN_VALIDATOR_REGISTRATION -> ValidatorRegistration::decode;
-          case Protocol.SIGN_PROPOSER_PREFERENCES -> ProposerPreferences::decode;
           default -> throw new IOException("Not a signing opcode: " + Protocol.opcodeName(opcode));
         };
     return Ssz.readContainer(

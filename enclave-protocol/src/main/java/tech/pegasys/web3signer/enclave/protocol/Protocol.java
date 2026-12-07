@@ -22,8 +22,6 @@ public final class Protocol {
   public static final int SIGN = 0x03;
   public static final int SIGN_BLOCK = 0x04;
   public static final int SIGN_ATTESTATION = 0x05;
-  public static final int SIGN_VALIDATOR_REGISTRATION = 0x06;
-  public static final int SIGN_PROPOSER_PREFERENCES = 0x07;
   public static final int GET_EVIDENCE = 0x10;
   public static final int UNWRAP_DEK = 0x11;
   public static final int LOAD_KEYS = 0x12;
@@ -103,7 +101,7 @@ public final class Protocol {
 
   public static final int SEALED_NONCE_SIZE = 12;
   public static final int SEALED_CIPHERTEXT_SIZE = 48;
-  public static final int KEY_SETTINGS_SIZE = 57;
+  public static final int KEY_SETTINGS_SIZE = 37;
   public static final int SEALED_KEY_SIZE =
       PUBLIC_KEY_SIZE + SEALED_NONCE_SIZE + SEALED_CIPHERTEXT_SIZE + KEY_SETTINGS_SIZE;
 
@@ -116,8 +114,6 @@ public final class Protocol {
       case SIGN -> "SIGN";
       case SIGN_BLOCK -> "SIGN_BLOCK";
       case SIGN_ATTESTATION -> "SIGN_ATTESTATION";
-      case SIGN_VALIDATOR_REGISTRATION -> "SIGN_VALIDATOR_REGISTRATION";
-      case SIGN_PROPOSER_PREFERENCES -> "SIGN_PROPOSER_PREFERENCES";
       case GET_EVIDENCE -> "GET_EVIDENCE";
       case UNWRAP_DEK -> "UNWRAP_DEK";
       case LOAD_KEYS -> "LOAD_KEYS";
@@ -137,8 +133,6 @@ public final class Protocol {
       case SIGN -> 149;
       case SIGN_BLOCK -> 228;
       case SIGN_ATTESTATION -> 244;
-      case SIGN_VALIDATOR_REGISTRATION -> 200;
-      case SIGN_PROPOSER_PREFERENCES -> 192;
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob
       case LOAD_KEYS -> MAX_LOAD_KEYS * SEALED_KEY_SIZE;

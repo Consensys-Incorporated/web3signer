@@ -16,8 +16,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomAttestationData;
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomHeader;
-import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomPreferences;
-import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomRegistration;
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomRequest;
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomVector;
 
@@ -46,8 +44,6 @@ class SignRequestsTest {
     return List.of(
         block(),
         randomRequest(random, randomAttestationData(random)),
-        randomRequest(random, randomRegistration(random, randomVector(random, 48))),
-        randomRequest(random, randomPreferences(random)),
         objectRoot(SignType.DEPOSIT));
   }
 
@@ -87,7 +83,7 @@ class SignRequestsTest {
   @Test
   void unknownTypeIsMalformed() {
     final byte[] body = SignRequests.encode(objectRoot(SignType.DEPOSIT));
-    for (final int code : new int[] {0, 11}) {
+    for (final int code : new int[] {0, 13}) {
       final byte[] bad = body.clone();
       bad[84] = (byte) code; // the type follows the public key and the fork fields
       assertThatThrownBy(() -> SignRequests.decode(Protocol.SIGN, bad))

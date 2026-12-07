@@ -45,10 +45,7 @@ class SignLatencyBenchmark {
   void printLatencies() throws Exception {
     final BLSKeyPair key = TestKeys.random(1).get(0);
     final byte[] pubKey = key.getPublicKey().toBytesCompressed().toArrayUnsafe();
-    final byte[] feeRecipient = new byte[20];
-    feeRecipient[0] = 1;
-    final KeySettings settings =
-        KeySettings.of(new byte[32], new byte[4], true, true, feeRecipient);
+    final KeySettings settings = KeySettings.of(new byte[32], new byte[4], true, true);
 
     try (InProcessEnclaveSigner signer = new InProcessEnclaveSigner();
         EnclaveClient client =
@@ -61,12 +58,6 @@ class SignLatencyBenchmark {
       final Map<String, Supplier<SignRequest>> cases = new LinkedHashMap<>();
       cases.put("SIGN_BLOCK", () -> TestSignRequests.block(pubKey, settings));
       cases.put("SIGN_ATTESTATION", () -> TestSignRequests.attestation(pubKey, settings));
-      cases.put(
-          "SIGN_VALIDATOR_REGISTRATION",
-          () -> TestSignRequests.registration(pubKey, feeRecipient, settings));
-      cases.put(
-          "SIGN_PROPOSER_PREFERENCES",
-          () -> TestSignRequests.preferences(pubKey, feeRecipient, settings));
       for (final SignType type : SignType.values()) {
         cases.put("SIGN " + type, () -> TestSignRequests.objectRoot(pubKey, type, settings));
       }

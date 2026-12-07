@@ -975,7 +975,7 @@ class EnclaveClientTest {
               publicKey,
               new byte[12],
               new byte[48],
-              KeySettings.of(new byte[32], new byte[4], false, false, null)));
+              KeySettings.of(new byte[32], new byte[4], false, false)));
     }
     return keys;
   }

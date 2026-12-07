@@ -25,8 +25,6 @@ import java.util.Objects;
  */
 public final class Eth2Containers {
   private static final int ROOT_SIZE = 32;
-  private static final int ADDRESS_SIZE = 20;
-  private static final int PUBLIC_KEY_SIZE = 48;
   private static final int VERSION_SIZE = 4;
 
   private Eth2Containers() {}
@@ -167,102 +165,6 @@ public final class Eth2Containers {
           in.byteVector(ROOT_SIZE),
           Checkpoint.decode(in),
           Checkpoint.decode(in));
-    }
-  }
-
-  public record ValidatorRegistration(
-      ByteVector feeRecipient, long gasLimit, long timestamp, ByteVector pubKey)
-      implements SignPayload {
-
-    public ValidatorRegistration {
-      check(feeRecipient, ADDRESS_SIZE, "feeRecipient");
-      check(pubKey, PUBLIC_KEY_SIZE, "pubKey");
-    }
-
-    @Override
-    public ByteVector hashTreeRoot() {
-      return ByteVector.of(
-          SszHash.merkleize(
-              SszHash.bytesChunk(feeRecipient.toArray()),
-              SszHash.uint64Chunk(gasLimit),
-              SszHash.uint64Chunk(timestamp),
-              SszHash.bytes48Root(pubKey.toArray())));
-    }
-
-    @Override
-    public int opcode() {
-      return Protocol.SIGN_VALIDATOR_REGISTRATION;
-    }
-
-    @Override
-    public ByteVector domainType() {
-      return SignRequests.APPLICATION_BUILDER;
-    }
-
-    @Override
-    public boolean genesisDomain() {
-      return true;
-    }
-
-    void encode(final Ssz.Writer out) {
-      out.vector(feeRecipient).uint64(gasLimit).uint64(timestamp).vector(pubKey);
-    }
-
-    static ValidatorRegistration decode(final Ssz.Reader in) throws IOException {
-      return new ValidatorRegistration(
-          in.byteVector(ADDRESS_SIZE), in.uint64(), in.uint64(), in.byteVector(PUBLIC_KEY_SIZE));
-    }
-  }
-
-  public record ProposerPreferences(
-      ByteVector dependentRoot,
-      long proposalSlot,
-      long validatorIndex,
-      ByteVector feeRecipient,
-      long targetGasLimit)
-      implements SignPayload {
-
-    public ProposerPreferences {
-      check(dependentRoot, ROOT_SIZE, "dependentRoot");
-      check(feeRecipient, ADDRESS_SIZE, "feeRecipient");
-    }
-
-    @Override
-    public ByteVector hashTreeRoot() {
-      return ByteVector.of(
-          SszHash.merkleize(
-              dependentRoot.toArray(),
-              SszHash.uint64Chunk(proposalSlot),
-              SszHash.uint64Chunk(validatorIndex),
-              SszHash.bytesChunk(feeRecipient.toArray()),
-              SszHash.uint64Chunk(targetGasLimit)));
-    }
-
-    @Override
-    public int opcode() {
-      return Protocol.SIGN_PROPOSER_PREFERENCES;
-    }
-
-    @Override
-    public ByteVector domainType() {
-      return SignRequests.PROPOSER_PREFERENCES_DOMAIN;
-    }
-
-    void encode(final Ssz.Writer out) {
-      out.vector(dependentRoot)
-          .uint64(proposalSlot)
-          .uint64(validatorIndex)
-          .vector(feeRecipient)
-          .uint64(targetGasLimit);
-    }
-
-    static ProposerPreferences decode(final Ssz.Reader in) throws IOException {
-      return new ProposerPreferences(
-          in.byteVector(ROOT_SIZE),
-          in.uint64(),
-          in.uint64(),
-          in.byteVector(ADDRESS_SIZE),
-          in.uint64());
     }
   }
 }
