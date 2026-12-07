@@ -19,8 +19,8 @@ What you do not get:
 - **Slashing protection still rests on Web3Signer.** Any process on the instance can ask the
   enclave to sign eth2 messages for the network the keys were sealed for, slashable blocks and
   attestations included. The enclave does not sign anything else: it refuses voluntary exits and
-  deposits unless the key was sealed to allow them, other networks, other fee recipients, and
-  registrations for other keys. Protect the instance as you protect a Web3Signer host today.
+  deposits unless the key was sealed to allow them, and other networks. Protect the instance as you
+  protect a Web3Signer host today.
 - **Whoever can change the key policy can release the keys to another image.** Choose who holds
   `ADMIN_ARN` with that in mind.
 - **The approved image is only as trustworthy as whoever built it.** Images are not reproducible
@@ -65,7 +65,7 @@ proves its image to KMS through the instance, receives the data key and loads th
 Web3Signer then asks the enclave for its public keys and sends it a typed signing request per
 message, checking slashing protection as today. The enclave computes the signing root from the
 message, checks it against the one Web3Signer sent, and checks the message against what the key was
-sealed for: network, exits, deposits and fee recipient. It signs only when all of that holds.
+sealed for: network, exits and deposits. It signs only when all of that holds.
 
 Where each secret exists:
 

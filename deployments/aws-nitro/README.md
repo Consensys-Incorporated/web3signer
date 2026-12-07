@@ -280,25 +280,12 @@ export AWS_PROFILE=<profile>
    you can read from your beacon node (`/eth/v1/beacon/genesis`). Both are required, and the enclave
    signs only for that network. The values above are Hoodi's.
 
-   Three more options widen what the enclave signs for these keys:
+   Two more options widen what the enclave signs for these keys:
 
    - `--allow-voluntary-exits` lets it sign voluntary exits. Leave it out unless you need exits
      signed through Web3Signer.
    - `--allow-deposits` lets it sign deposits. Leave it out unless you need deposits signed through
      Web3Signer.
-   - `--fee-recipients-file=<file>` fixes the fee recipient of each key. The file is a JSON object
-     from public key to address:
-
-     ```json
-     {
-       "0x8f2d…": "0x1111111111111111111111111111111111111111",
-       "0xa14b…": "0x2222222222222222222222222222222222222222"
-     }
-     ```
-
-     A key without an entry is not pinned, so its registrations can name any address. The zero
-     address is refused, because it is how a key is left unpinned. An entry for a key that you are
-     not sealing is an error.
 
    The bundle must hold every key the enclave should sign with: after each restart the enclave
    loads only `$BUNDLE`. Sealing fails on a keystore it cannot decrypt, on invalid JSON, on a
@@ -514,9 +501,9 @@ with the one Web3Signer sent. It then signs only what the key was sealed for. Ot
 - A deposit, unless the key was sealed with `--allow-deposits`. A deposit is also signed with the
   genesis fork version sealed with the key, so one made for another fork version gets a different
   root and fails the signing root check.
-- A validator registration or proposer preferences with a fee recipient other than the key's, when
-  the key is pinned to one.
-- A validator registration for another key than the one that signs it.
+
+The enclave does not check the fee recipients in validator registrations and proposer preferences
+yet.
 
 A validator client sees these as 403 `Enclave signer refused: <reason>`, for example
 `Enclave signer refused: voluntary exits are not allowed for this key`. Web3Signer logs each refusal
@@ -654,7 +641,7 @@ bundle. A bundle sealed as version 1 does not load until you seal the keys again
 | `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
 | `provision` fails with `Unsupported key bundle version: 1. Seal the keys again with this version of web3signer.` | The bundle was sealed by an older release | Seal the keys again with this release's `web3signer enclave seal`, with `--network` and `--genesis-validators-root` |
-| Signing answers 403 `Enclave signer refused: <reason>` | The enclave refused the request for what this key was sealed for ([what it refuses](#what-the-enclave-refuses)) | Fix the request, for example the network. To allow exits or deposits or to change the fee recipient, seal the keys again with the option |
+| Signing answers 403 `Enclave signer refused: <reason>` | The enclave refused the request for what this key was sealed for ([what it refuses](#what-the-enclave-refuses)) | Fix the request, for example the network. To allow exits or deposits, seal the keys again with the option |
 | Signing answers 500 with a signing root mismatch | A deposit for another genesis fork version, or Web3Signer's `--network` differs from the `--network` used at seal (registrations and builder authorisations then get another genesis fork version) | Use the same `--network` in both, or seal the key again for the network Web3Signer runs on |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
