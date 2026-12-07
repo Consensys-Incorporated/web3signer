@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.OpenedKey;
@@ -38,12 +39,22 @@ final class TestKeys {
   }
 
   static int load(final KeyTable table, final Blst blst, final List<BLSKeyPair> keys) {
+    return load(table, blst, keys, TestKeySettings.DEFAULT);
+  }
+
+  static int load(
+      final KeyTable table,
+      final Blst blst,
+      final List<BLSKeyPair> keys,
+      final KeySettings settings) {
     try (Arena arena = Arena.ofConfined()) {
       final List<OpenedKey> opened = new ArrayList<>(keys.size());
       for (final BLSKeyPair key : keys) {
         final MemorySegment scalar = arena.allocate(Blst.SCALAR_SIZE, 8);
         blst.scalarFromBigEndian(key.getSecretKey().toBytes().toArrayUnsafe(), scalar);
-        opened.add(new OpenedKey(key.getPublicKey().toBytesCompressed().toArrayUnsafe(), scalar));
+        opened.add(
+            new OpenedKey(
+                key.getPublicKey().toBytesCompressed().toArrayUnsafe(), scalar, settings));
       }
       return table.addAll(opened);
     } catch (final KeyTable.LimitReachedException e) {
@@ -61,7 +72,7 @@ final class TestKeys {
         final byte[] publicKey = new byte[48];
         RANDOM.nextBytes(publicKey);
         publicKeys.add(publicKey);
-        opened.add(new OpenedKey(publicKey, scalar));
+        opened.add(new OpenedKey(publicKey, scalar, TestKeySettings.DEFAULT));
       }
       table.addAll(opened);
     } catch (final KeyTable.LimitReachedException e) {

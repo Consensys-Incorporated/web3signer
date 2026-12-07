@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 
 import java.io.ByteArrayOutputStream;
@@ -107,17 +108,25 @@ public final class TestEnvelopes {
     return bytes;
   }
 
-  /** One LOAD_KEYS entry: AES-256-GCM of {@code secret} under {@code dek}, AAD = public key. */
+  /** {@link #seal(byte[], byte[], byte[], KeySettings)} with the default settings. */
   public static Messages.SealedKey seal(
       final byte[] dek, final byte[] publicKey, final byte[] secret) {
+    return seal(dek, publicKey, secret, TestKeySettings.DEFAULT);
+  }
+
+  /**
+   * One LOAD_KEYS entry: AES-256-GCM of {@code secret} under {@code dek}, AAD = public key and
+   * settings.
+   */
+  public static Messages.SealedKey seal(
+      final byte[] dek, final byte[] publicKey, final byte[] secret, final KeySettings settings) {
     try {
       final byte[] nonce = randomBytes(12);
       final Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");
       gcm.init(
           Cipher.ENCRYPT_MODE, new SecretKeySpec(dek, "AES"), new GCMParameterSpec(128, nonce));
-      gcm.updateAAD(publicKey);
-      return new Messages.SealedKey(
-          publicKey.clone(), nonce, gcm.doFinal(secret), TestKeySettings.DEFAULT);
+      gcm.updateAAD(settings.additionalData(publicKey));
+      return new Messages.SealedKey(publicKey.clone(), nonce, gcm.doFinal(secret), settings);
     } catch (final GeneralSecurityException e) {
       throw new IllegalStateException(e);
     }

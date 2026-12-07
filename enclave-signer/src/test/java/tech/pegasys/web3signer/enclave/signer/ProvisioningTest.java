@@ -22,12 +22,16 @@ import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.ByteArrayOutputStream;
@@ -105,6 +109,14 @@ class ProvisioningTest {
         TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true));
   }
 
+  /** A request signed by {@code key} gets the signature of its signing root. */
+  private void assertSigns(final BLSKeyPair key) {
+    final SignRequest request = TestSignRequests.any(publicKey(key));
+    assertThat(Bytes.wrap(client.sign(request)))
+        .isEqualTo(
+            BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot())).toBytesCompressed());
+  }
+
   private static int result(final Runnable call) {
     try {
       call.run();
@@ -124,11 +136,8 @@ class ProvisioningTest {
       assertThat(session.loadKeys(seal(dek, keys))).isEqualTo(new KeyLoadCounts(0, 5, 0));
       assertThat(session.status().keyCount()).isEqualTo(5);
     }
-    final Bytes root = Bytes.random(32);
     for (final BLSKeyPair key : keys) {
-      final byte[] signature = client.sign(publicKey(key), root.toArrayUnsafe());
-      assertThat(Bytes.wrap(signature))
-          .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
+      assertSigns(key);
     }
     assertThat(client.publicKeys()).hasSize(5);
   }
@@ -215,7 +224,7 @@ class ProvisioningTest {
           .isEqualTo(Protocol.INVALID_STATE);
     }
     // a refused load does not initialize the signer
-    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+    assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
         .isEqualTo(Protocol.NOT_INITIALIZED);
   }
 
@@ -357,13 +366,13 @@ class ProvisioningTest {
           .isEqualTo(Protocol.KEY_LIMIT_REACHED);
       assertThat(session.status().keyCount()).isEqualTo(held);
       // a refused load does not initialize the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.NOT_INITIALIZED);
       // the refusal leaves the data key in place: one key fits, then the limit is reached
       assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
       // an OK load initializes the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
       assertThat(result(() -> session.loadKeys(seal(dek, keys.subList(1, 2)))))
           .isEqualTo(Protocol.KEY_LIMIT_REACHED);
@@ -376,7 +385,7 @@ class ProvisioningTest {
   @Test
   void anOkLoadInitializesTheSignerWhateverItsCounts() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+    assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
         .isEqualTo(Protocol.NOT_INITIALIZED);
     assertThat(result(client::publicKeys)).isEqualTo(Protocol.NOT_INITIALIZED);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
@@ -385,7 +394,7 @@ class ProvisioningTest {
       assertThat(session.loadKeys(seal(TestEnvelopes.randomBytes(32), TestKeys.random(2))))
           .isEqualTo(new KeyLoadCounts(0, 0, 2));
     }
-    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+    assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
         .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
     assertThat(client.publicKeys()).isEmpty();
   }
@@ -452,9 +461,29 @@ class ProvisioningTest {
       release(session, dek);
       assertThat(session.loadKeys(List.of(bad, good))).isEqualTo(new KeyLoadCounts(1, 0, 1));
     }
-    final Bytes root = Bytes.random(32);
-    assertThat(Bytes.wrap(client.sign(publicKey(key), root.toArrayUnsafe())))
-        .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
+    assertSigns(key);
+  }
+
+  @Test
+  void editedSettingsAreRejected() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final List<BLSKeyPair> keys = TestKeys.random(3);
+    final KeySettings sealedWith = KeySettings.of(new byte[32], new byte[4], false, false, null);
+    final KeySettings edited = KeySettings.of(new byte[32], new byte[4], true, true, null);
+    final SealedKey original =
+        TestEnvelopes.seal(dek, publicKey(keys.get(1)), secret(keys.get(1)), sealedWith);
+    final List<SealedKey> entries =
+        List.of(
+            TestEnvelopes.seal(dek, publicKey(keys.get(0)), secret(keys.get(0)), sealedWith),
+            new SealedKey(original.pubKey(), original.nonce(), original.ciphertext(), edited),
+            TestEnvelopes.seal(dek, publicKey(keys.get(2)), secret(keys.get(2)), sealedWith));
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, dek);
+      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(2, 0, 1));
+    }
+    assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)), publicKey(keys.get(2)));
+    assertThat(result(() -> client.sign(TestSignRequests.any(publicKey(keys.get(1))))))
+        .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
   }
 
   @Test
@@ -516,14 +545,14 @@ class ProvisioningTest {
       assertThat(exchange(connection, 4, Protocol.LOAD_KEYS, new byte[0]).kind())
           .isEqualTo(Protocol.BAD_REQUEST);
       // malformed loads do not initialize the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.NOT_INITIALIZED);
       // the data key survives a malformed request
       final Frame loaded = exchange(connection, 5, Protocol.LOAD_KEYS, request);
       assertThat(Messages.decodeKeyLoadCounts(loaded.body(), 1))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
       // an OK load initializes the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
     }
   }
@@ -550,10 +579,32 @@ class ProvisioningTest {
       }
       client.publicKeys();
       for (final BLSKeyPair key : keys) {
-        client.sign(publicKey(key), TestEnvelopes.randomBytes(32));
+        client.sign(TestSignRequests.any(publicKey(key)));
       }
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
+      // refusals are logged too
+      final byte[] first = publicKey(keys.get(0));
+      assertThat(
+              result(
+                  () ->
+                      client.sign(
+                          TestSignRequests.objectRoot(
+                              first, SignType.VOLUNTARY_EXIT, TestKeySettings.DEFAULT))))
+          .isEqualTo(Protocol.NOT_ALLOWED);
+      final SignObjectRoot request = TestSignRequests.any(first);
+      assertThat(
+              result(
+                  () ->
+                      client.sign(
+                          new SignObjectRoot(
+                              first,
+                              request.type(),
+                              request.forkVersion(),
+                              request.genesisValidatorsRoot(),
+                              request.objectRoot(),
+                              new byte[32]))))
+          .isEqualTo(Protocol.SIGNING_ROOT_MISMATCH);
     } finally {
       System.setErr(originalErr);
     }
@@ -562,6 +613,9 @@ class ProvisioningTest {
     final String logText = log.toString(StandardCharsets.UTF_8);
     assertThat(captured.length).isGreaterThan(1000);
     assertThat(logText).contains("load keys");
+    assertThat(logText).contains("SIGN refused: voluntary exits are not allowed for this key");
+    assertThat(logText)
+        .contains("SIGN refused: the signing root differs from the one the enclave computed");
     final List<byte[]> secrets = new ArrayList<>();
     secrets.add(dek);
     keys.forEach(

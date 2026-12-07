@@ -25,22 +25,24 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.EOFException;
 import java.io.IOException;
-import java.lang.foreign.MemorySegment;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Serves one connection on its own thread: reads a request, answers it, and reads the next.
@@ -59,6 +61,10 @@ final class ConnectionHandler {
       Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
   private static final Reply NOT_INITIALIZED =
       Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
+  private static final String ROOT_MISMATCH_MESSAGE =
+      "the signing root differs from the one the enclave computed";
+  private static final Reply ROOT_MISMATCH =
+      Reply.refused(Protocol.SIGNING_ROOT_MISMATCH, ROOT_MISMATCH_MESSAGE);
 
   @SuppressWarnings("ArrayRecordComponent")
   private record Reply(int result, byte[] body) {
@@ -73,6 +79,7 @@ final class ConnectionHandler {
 
   private final Connection connection;
   private final SignerContext context;
+  private final SignChecks checks = new SignChecks();
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -122,7 +129,12 @@ final class ConnectionHandler {
   private Reply handle(final int opcode, final byte[] body) {
     try {
       return switch (opcode) {
-        case Protocol.SIGN -> sign(body);
+        case Protocol.SIGN,
+            Protocol.SIGN_BLOCK,
+            Protocol.SIGN_ATTESTATION,
+            Protocol.SIGN_VALIDATOR_REGISTRATION,
+            Protocol.SIGN_PROPOSER_PREFERENCES ->
+            sign(opcode, body);
         case Protocol.STATUS -> status(body);
         case Protocol.GET_PUBLIC_KEYS -> publicKeys(body);
         case Protocol.GET_EVIDENCE -> evidence(body);
@@ -138,16 +150,26 @@ final class ConnectionHandler {
     }
   }
 
-  private Reply sign(final byte[] body) throws IOException {
+  private Reply sign(final int opcode, final byte[] body) throws IOException {
     if (!context.initialized().get()) {
       return NOT_INITIALIZED;
     }
-    final SignRequest request = Messages.decodeSignRequest(body);
-    final MemorySegment secret = context.keys().lookup(request.pubKey());
-    if (secret == null) {
+    final SignRequest request = SignRequests.decode(opcode, body);
+    final KeyTable.LoadedKey key = context.keys().lookup(request.pubKey());
+    if (key == null) {
       return UNKNOWN_KEY;
     }
-    return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, request.signingRoot())));
+    final Optional<String> refusal = checks.refusal(request, key.settings());
+    if (refusal.isPresent()) {
+      Log.warn(Protocol.opcodeName(opcode) + " refused: " + refusal.get());
+      return Reply.refused(Protocol.NOT_ALLOWED, refusal.get());
+    }
+    final byte[] signingRoot = SignRequests.computeSigningRoot(request, key.settings());
+    if (!MessageDigest.isEqual(signingRoot, request.signingRoot())) {
+      Log.warn(Protocol.opcodeName(opcode) + " refused: " + ROOT_MISMATCH_MESSAGE);
+      return ROOT_MISMATCH;
+    }
+    return Reply.ok(Messages.encodeSignature(context.blst().sign(key.scalar(), signingRoot)));
   }
 
   private Reply status(final byte[] body) throws IOException {

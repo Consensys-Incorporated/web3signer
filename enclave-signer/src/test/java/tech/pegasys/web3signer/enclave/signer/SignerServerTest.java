@@ -18,15 +18,21 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.teku.bls.BLSSignature;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignBlock;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
@@ -118,7 +124,7 @@ class SignerServerTest {
     startServer();
     preload(TestKeys.random(1));
     final byte[] other = publicKey(TestKeys.random(1).get(0));
-    assertThatThrownBy(() -> client().sign(other, new byte[32]))
+    assertThatThrownBy(() -> client().sign(TestSignRequests.any(other)))
         .isInstanceOfSatisfying(
             EnclaveException.class,
             e -> {
@@ -131,8 +137,7 @@ class SignerServerTest {
   void signAndListKeysAreRefusedBeforeAnyLoadAnswerOk() throws IOException {
     startServer();
     final Connection connection = connect();
-    final byte[] signRequest =
-        Messages.encodeSignRequest(new SignRequest(new byte[48], new byte[32]));
+    final byte[] signRequest = SignRequests.encode(TestSignRequests.any(new byte[48]));
     assertThat(exchange(connection, 1, Protocol.SIGN, signRequest).kind())
         .isEqualTo(Protocol.NOT_INITIALIZED);
     // checked before the body is decoded: a body of the wrong layout gets the same answer
@@ -275,24 +280,156 @@ class SignerServerTest {
     }
   }
 
+  private static final byte[] GVR = TestEnvelopes.randomBytes(32);
+  private static final byte[] GENESIS_FORK = {0, 0, 0, 1};
+  private static final byte[] FEE_RECIPIENT = TestEnvelopes.randomBytes(20);
+
+  /** Every message type, each with the signing root the enclave computes. */
+  private static List<SignRequest> everyRequestType(
+      final byte[] pubKey, final KeySettings settings) {
+    final List<SignRequest> requests = new ArrayList<>();
+    requests.add(TestSignRequests.block(pubKey, settings));
+    requests.add(TestSignRequests.attestation(pubKey, settings));
+    requests.add(TestSignRequests.registration(pubKey, FEE_RECIPIENT, settings));
+    requests.add(TestSignRequests.preferences(pubKey, FEE_RECIPIENT, settings));
+    for (final SignType type : SignType.values()) {
+      requests.add(TestSignRequests.objectRoot(pubKey, type, settings));
+    }
+    return requests;
+  }
+
+  private static boolean verifies(
+      final BLSKeyPair key, final byte[] signingRoot, final byte[] signature) {
+    return BLS.verify(
+        key.getPublicKey(),
+        Bytes.wrap(signingRoot),
+        BLSSignature.fromBytesCompressed(Bytes.wrap(signature)));
+  }
+
+  @Test
+  void everyRequestTypeSignsItsSigningRoot() {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true, FEE_RECIPIENT);
+    TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
+    context.initialized().set(true);
+    final EnclaveClient client = client();
+    for (final SignRequest request : everyRequestType(publicKey(key), settings)) {
+      final byte[] signature = client.sign(request);
+      assertThat(verifies(key, request.signingRoot(), signature))
+          .as(Protocol.opcodeName(request.opcode()))
+          .isTrue();
+    }
+  }
+
+  @Test
+  void rootMismatchIsRefused() {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    preload(List.of(key));
+    final SignObjectRoot right = TestSignRequests.any(publicKey(key));
+    final SignObjectRoot wrong =
+        new SignObjectRoot(
+            right.pubKey(),
+            right.type(),
+            right.forkVersion(),
+            right.genesisValidatorsRoot(),
+            right.objectRoot(),
+            TestEnvelopes.randomBytes(32));
+    assertThatThrownBy(() -> client().sign(wrong))
+        .isInstanceOfSatisfying(
+            EnclaveException.class,
+            e -> {
+              assertThat(e.result()).isEqualTo(Protocol.SIGNING_ROOT_MISMATCH);
+              assertThat(e.detail())
+                  .isEqualTo("the signing root differs from the one the enclave computed");
+            });
+  }
+
+  @Test
+  void exitWithoutFlagIsRefusedOverTheWire() {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    preload(List.of(key));
+    final SignRequest exit =
+        TestSignRequests.objectRoot(
+            publicKey(key), SignType.VOLUNTARY_EXIT, TestKeySettings.DEFAULT);
+    assertThatThrownBy(() -> client().sign(exit))
+        .isInstanceOfSatisfying(
+            EnclaveException.class,
+            e -> {
+              assertThat(e.result()).isEqualTo(Protocol.NOT_ALLOWED);
+              assertThat(e.detail()).isEqualTo("voluntary exits are not allowed for this key");
+            });
+  }
+
+  @Test
+  void blockThroughSignIsImpossible() {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true, null);
+    TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
+    context.initialized().set(true);
+    final EnclaveClient client = client();
+    final SignBlock block = TestSignRequests.block(publicKey(key), settings);
+    for (final SignType type : SignType.values()) {
+      final SignObjectRoot viaSign =
+          TestSignRequests.objectRoot(publicKey(key), type, block.objectRoot(), settings);
+      final byte[] signature = client.sign(viaSign);
+      assertThat(verifies(key, viaSign.signingRoot(), signature)).as(type.name()).isTrue();
+      assertThat(verifies(key, block.signingRoot(), signature)).as(type.name()).isFalse();
+      // asking for the block's signing root outright is a mismatch
+      final SignObjectRoot claimingTheBlock =
+          new SignObjectRoot(
+              viaSign.pubKey(),
+              type,
+              viaSign.forkVersion(),
+              viaSign.genesisValidatorsRoot(),
+              viaSign.objectRoot(),
+              block.signingRoot());
+      assertThatThrownBy(() -> client.sign(claimingTheBlock))
+          .isInstanceOfSatisfying(
+              EnclaveException.class,
+              e -> assertThat(e.result()).isEqualTo(Protocol.SIGNING_ROOT_MISMATCH));
+    }
+  }
+
+  @Test
+  void unknownTypeIsBadRequest() throws IOException {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    preload(List.of(key));
+    final Connection connection = connect();
+    final byte[] body = SignRequests.encode(TestSignRequests.any(publicKey(key)));
+    int requestId = 1;
+    for (final int code : new int[] {0, 11, 255}) {
+      body[48] = (byte) code; // the type follows the public key
+      final Frame response = exchange(connection, requestId++, Protocol.SIGN, body);
+      assertThat(response.kind()).isEqualTo(Protocol.BAD_REQUEST);
+      assertThat(Messages.decodeErrorMessage(response.body())).contains("type");
+    }
+  }
+
   @Test
   void pipelinedRequestsAreAnsweredInOrder() throws IOException {
     startServer();
     final List<BLSKeyPair> keys = TestKeys.random(8);
     preload(keys);
-    final Bytes root = Bytes.random(32);
+    final List<SignRequest> requests = new ArrayList<>();
     final Connection connection = connect();
     for (int i = 0; i < 8; i++) {
-      final byte[] body =
-          Messages.encodeSignRequest(new SignRequest(publicKey(keys.get(i)), root.toArrayUnsafe()));
-      Frames.write(connection, new Frame(100 + i, Protocol.SIGN, body));
+      final SignRequest request = TestSignRequests.any(publicKey(keys.get(i)));
+      requests.add(request);
+      Frames.write(connection, new Frame(100 + i, Protocol.SIGN, SignRequests.encode(request)));
     }
     for (int i = 0; i < 8; i++) {
       final Frame response = Frames.readResponse(connection);
       assertThat(response.requestId()).isEqualTo(100 + i);
       assertThat(response.kind()).isEqualTo(Protocol.OK);
       assertThat(Bytes.wrap(Messages.decodeSignature(response.body())))
-          .isEqualTo(BLS.sign(keys.get(i).getSecretKey(), root).toBytesCompressed());
+          .isEqualTo(
+              BLS.sign(keys.get(i).getSecretKey(), Bytes.wrap(requests.get(i).signingRoot()))
+                  .toBytesCompressed());
     }
   }
 
@@ -301,9 +438,19 @@ class SignerServerTest {
     startServer();
     context.initialized().set(true); // otherwise SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED
     final Connection connection = connect();
-    // SIGN takes a 48-byte public key and a 32-byte signing root, nothing else
-    assertThat(exchange(connection, 1, Protocol.SIGN, new byte[79]).kind())
-        .isEqualTo(Protocol.BAD_REQUEST);
+    // every signing opcode takes a body of exactly its size
+    for (final int opcode :
+        new int[] {
+          Protocol.SIGN,
+          Protocol.SIGN_BLOCK,
+          Protocol.SIGN_ATTESTATION,
+          Protocol.SIGN_VALIDATOR_REGISTRATION,
+          Protocol.SIGN_PROPOSER_PREFERENCES
+        }) {
+      final int size = Protocol.maxRequestBodySize(opcode);
+      assertThat(exchange(connection, 1, opcode, new byte[size - 1]).kind())
+          .isEqualTo(Protocol.BAD_REQUEST);
+    }
     // the body of an unknown opcode is discarded unread and the connection stays in step
     final Frame unknown = exchange(connection, 3, 0x7f, new byte[100]);
     assertThat(unknown.kind()).isEqualTo(Protocol.UNSUPPORTED);

@@ -17,11 +17,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_KEYS;
 
+import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.signer.BlstTestLibrary;
+import tech.pegasys.web3signer.enclave.signer.TestEnvelopes;
+import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.LoadedKey;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.OpenedKey;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,6 +43,11 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
 class KeyTableTest {
+  private static final KeySettings SETTINGS =
+      KeySettings.of(new byte[32], new byte[4], false, false, null);
+  private static final KeySettings OTHER_SETTINGS =
+      KeySettings.of(new byte[32], new byte[4], true, true, null);
+
   /**
    * A public key that differs for each {@code id}; the table compares keys and never checks that
    * one is a point of the curve. The scalar holds {@code id}.
@@ -58,19 +71,24 @@ class KeyTableTest {
 
   private static int add(final KeyTable table, final int[] ids)
       throws KeyTable.LimitReachedException {
+    return add(table, ids, SETTINGS);
+  }
+
+  private static int add(final KeyTable table, final int[] ids, final KeySettings settings)
+      throws KeyTable.LimitReachedException {
     try (Arena arena = Arena.ofConfined()) {
       final List<OpenedKey> opened = new ArrayList<>(ids.length);
       for (final int id : ids) {
         final MemorySegment scalar = arena.allocate(32, 8);
         scalar.set(JAVA_INT, 0, id);
-        opened.add(new OpenedKey(publicKey(id), scalar));
+        opened.add(new OpenedKey(publicKey(id), scalar, settings));
       }
       return table.addAll(opened);
     }
   }
 
-  private static int scalarId(final MemorySegment scalar) {
-    return scalar.get(JAVA_INT, 0);
+  private static int scalarId(final LoadedKey key) {
+    return key.scalar().get(JAVA_INT, 0);
   }
 
   @Test
@@ -93,6 +111,53 @@ class KeyTableTest {
     assertThat(add(table, 0, 10)).isEqualTo(10);
     assertThat(add(table, 5, 10)).isEqualTo(5);
     assertThat(table.size()).isEqualTo(15);
+  }
+
+  @Test
+  void lookupGivesTheSettingsOfTheKey() throws Exception {
+    final KeyTable table = new KeyTable();
+    add(table, new int[] {1}, SETTINGS);
+    add(table, new int[] {2}, OTHER_SETTINGS);
+    assertThat(table.lookup(publicKey(1)).settings()).isEqualTo(SETTINGS);
+    assertThat(table.lookup(publicKey(2)).settings()).isEqualTo(OTHER_SETTINGS);
+  }
+
+  @Test
+  void aDuplicateKeepsItsFirstSettings() throws Exception {
+    final KeyTable table = new KeyTable();
+    add(table, new int[] {1}, SETTINGS);
+    assertThat(add(table, new int[] {1, 2}, OTHER_SETTINGS)).isEqualTo(1);
+    assertThat(table.lookup(publicKey(1)).settings()).isEqualTo(SETTINGS);
+    assertThat(table.lookup(publicKey(2)).settings()).isEqualTo(OTHER_SETTINGS);
+  }
+
+  /** Settings travel outside the ciphertext, so the loader must catch an edit to them. */
+  @Test
+  void editedSettingsAreRejected() throws Exception {
+    final Blst blst = BlstTestLibrary.blst();
+    final KeyTable table = new KeyTable();
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final SecureRandom random = new SecureRandom();
+    final BLSKeyPair edited = BLSKeyPair.random(random);
+    final BLSKeyPair kept = BLSKeyPair.random(random);
+    final SealedKey sealed = seal(dek, edited, SETTINGS);
+    final List<SealedKey> entries =
+        List.of(
+            new SealedKey(sealed.pubKey(), sealed.nonce(), sealed.ciphertext(), OTHER_SETTINGS),
+            seal(dek, kept, SETTINGS));
+    assertThat(new KeyLoader(blst, table, dek).load(entries)).isEqualTo(new KeyLoadCounts(1, 0, 1));
+    assertThat(table.contains(sealed.pubKey())).isFalse();
+    assertThat(table.lookup(blsPublicKey(kept)).settings()).isEqualTo(SETTINGS);
+  }
+
+  private static byte[] blsPublicKey(final BLSKeyPair key) {
+    return key.getPublicKey().toBytesCompressed().toArrayUnsafe();
+  }
+
+  private static SealedKey seal(
+      final byte[] dek, final BLSKeyPair key, final KeySettings settings) {
+    return TestEnvelopes.seal(
+        dek, blsPublicKey(key), key.getSecretKey().toBytes().toArrayUnsafe(), settings);
   }
 
   @Test
@@ -122,14 +187,16 @@ class KeyTableTest {
   void anOpenedKeyOfTheWrongSizeIsRefusedWhenItIsCreated() {
     try (Arena arena = Arena.ofConfined()) {
       final MemorySegment scalar = arena.allocate(32, 8);
-      assertThatThrownBy(() -> new OpenedKey(new byte[47], scalar))
+      assertThatThrownBy(() -> new OpenedKey(new byte[47], scalar, SETTINGS))
           .isInstanceOf(IllegalArgumentException.class);
-      assertThatThrownBy(() -> new OpenedKey(new byte[49], scalar))
+      assertThatThrownBy(() -> new OpenedKey(new byte[49], scalar, SETTINGS))
           .isInstanceOf(IllegalArgumentException.class);
-      assertThatThrownBy(() -> new OpenedKey(publicKey(1), arena.allocate(31, 1)))
+      assertThatThrownBy(() -> new OpenedKey(publicKey(1), arena.allocate(31, 1), SETTINGS))
           .isInstanceOf(IllegalArgumentException.class);
-      assertThatThrownBy(() -> new OpenedKey(publicKey(1), arena.allocate(33, 1)))
+      assertThatThrownBy(() -> new OpenedKey(publicKey(1), arena.allocate(33, 1), SETTINGS))
           .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> new OpenedKey(publicKey(1), scalar, null))
+          .isInstanceOf(NullPointerException.class);
     }
   }
 
@@ -139,7 +206,7 @@ class KeyTableTest {
    * they are the copies of the table, which a test cannot reach otherwise.
    */
   @SuppressWarnings("serial")
-  private static final class FailingMap extends ConcurrentHashMap<ByteBuffer, MemorySegment> {
+  private static final class FailingMap extends ConcurrentHashMap<ByteBuffer, LoadedKey> {
     private final int failingPut;
     private final List<MemorySegment> offered = new ArrayList<>();
     private int puts;
@@ -149,8 +216,8 @@ class KeyTableTest {
     }
 
     @Override
-    public MemorySegment put(final ByteBuffer key, final MemorySegment value) {
-      final MemorySegment previous = super.put(key, value);
+    public LoadedKey put(final ByteBuffer key, final LoadedKey value) {
+      final LoadedKey previous = super.put(key, value);
       if (++puts == failingPut) {
         throw new IllegalStateException("failed after storing the entry");
       }
@@ -159,7 +226,7 @@ class KeyTableTest {
 
     @Override
     public boolean remove(final Object key, final Object value) {
-      offered.add((MemorySegment) value);
+      offered.add(((LoadedKey) value).scalar());
       return super.remove(key, value);
     }
   }
@@ -176,9 +243,11 @@ class KeyTableTest {
     final MemorySegment gone = closed.allocate(32, 8);
     closed.close();
     try (Arena arena = Arena.ofConfined()) {
-      final OpenedKey first = new OpenedKey(publicKey(1), arena.allocate(32, 8).fill((byte) 0x55));
+      final OpenedKey first =
+          new OpenedKey(publicKey(1), arena.allocate(32, 8).fill((byte) 0x55), SETTINGS);
       // the copy of the second scalar fails after the first one was copied
-      assertThatThrownBy(() -> table.addAll(List.of(first, new OpenedKey(publicKey(2), gone))))
+      assertThatThrownBy(
+              () -> table.addAll(List.of(first, new OpenedKey(publicKey(2), gone, SETTINGS))))
           .isInstanceOf(IllegalStateException.class);
     }
     assertThat(table.size()).isZero();
@@ -279,9 +348,9 @@ class KeyTableTest {
                     assertThat(page).hasSize(size);
                     for (int i = 0; i < size; i++) {
                       assertThat(page.get(i)).isEqualTo(publicKey(i));
-                      final MemorySegment scalar = table.lookup(page.get(i));
-                      assertThat(scalar).isNotNull();
-                      assertThat(scalarId(scalar)).isEqualTo(i);
+                      final LoadedKey key = table.lookup(page.get(i));
+                      assertThat(key).isNotNull();
+                      assertThat(scalarId(key)).isEqualTo(i);
                     }
                     pages.incrementAndGet();
                   }

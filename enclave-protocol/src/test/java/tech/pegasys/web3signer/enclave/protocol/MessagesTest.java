@@ -430,6 +430,16 @@ class MessagesTest {
   }
 
   @Test
+  void loadKeysWithAnEntryWhoseSettingsHaveAnUnknownFlagIsMalformed() {
+    final byte[] body = Messages.encodeSealedKeys(List.of(sealedKey(), sealedKey()));
+    // the flags of the second entry: after its public key, nonce, ciphertext, root and version
+    body[Protocol.SEALED_KEY_SIZE + 48 + 12 + 48 + 32 + 4] = 8;
+    assertThatThrownBy(() -> Messages.decodeSealedKeys(body))
+        .isInstanceOf(IOException.class)
+        .hasMessageContaining("unknown flags");
+  }
+
+  @Test
   void nonceRespectsItsLimit() throws IOException {
     final byte[] nonce = new byte[Protocol.MAX_NONCE_SIZE];
     assertThat(Messages.decodeNonce(Messages.encodeNonce(nonce))).isEqualTo(nonce);
