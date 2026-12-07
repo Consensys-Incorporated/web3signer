@@ -39,7 +39,6 @@ import tech.pegasys.teku.spec.SpecFactory;
 import tech.pegasys.teku.spec.SpecMilestone;
 import tech.pegasys.teku.spec.TestSpecFactory;
 import tech.pegasys.teku.spec.constants.Domain;
-import tech.pegasys.teku.spec.logic.common.util.SyncCommitteeUtil;
 import tech.pegasys.teku.spec.signatures.SigningRootUtil;
 import tech.pegasys.teku.spec.util.DataStructureUtil;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
@@ -57,7 +56,6 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gl
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.PayloadAttestationData;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.phase0.BeaconBlockPhase0;
-import tech.pegasys.web3signer.core.util.DepositSigningRootUtil;
 import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
@@ -149,7 +147,8 @@ class EnclaveSignRequestMapperTest {
       final ArtifactType type,
       final UInt64 forkEpoch,
       final SpecMilestone milestone) {
-    final RequestAndRoot expected = new Requests(spec, milestone, forkEpoch).create(type);
+    final Eth2SigningRequestBody body = new Requests(spec, milestone, forkEpoch).create(type);
+    final Bytes expectedRoot = new Eth2SigningRoots(spec).compute(body);
     final KeySettings settings =
         KeySettings.of(
             GVR.toArray(),
@@ -158,13 +157,12 @@ class EnclaveSignRequestMapperTest {
             true,
             null);
 
-    final SignRequest request =
-        new EnclaveSignRequestMapper(spec).map(expected.body(), PUB_KEY, expected.root());
+    final SignRequest request = new EnclaveSignRequestMapper(spec).map(body, PUB_KEY, expectedRoot);
 
     assertThat(Bytes.wrap(request.pubKey().toArray())).isEqualTo(PUB_KEY);
-    assertThat(Bytes.wrap(request.signingRoot().toArray())).isEqualTo(expected.root());
+    assertThat(Bytes.wrap(request.signingRoot().toArray())).isEqualTo(expectedRoot);
     assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings).toArray()))
-        .isEqualTo(expected.root());
+        .isEqualTo(expectedRoot);
   }
 
   @ParameterizedTest(name = "{0}")
@@ -263,221 +261,132 @@ class EnclaveSignRequestMapperTest {
             .toArray());
   }
 
-  private record RequestAndRoot(Eth2SigningRequestBody body, Bytes root) {}
-
-  /** Builds each body and its root with Teku, the way the handler does. */
+  /** Builds a request body of each type with random content. */
   private static class Requests {
     private final Spec spec;
     private final SpecMilestone milestone;
     private final ForkInfo forkInfo;
-    private final tech.pegasys.teku.spec.datastructures.state.ForkInfo tekuForkInfo;
     private final DataStructureUtil data;
-    private final SigningRootUtil signingRootUtil;
     private final UInt64 slot;
 
     Requests(final Spec spec, final SpecMilestone milestone, final UInt64 forkEpoch) {
       this.spec = spec;
       this.milestone = milestone;
       this.forkInfo = new ForkInfo(new Fork(PREVIOUS_VERSION, CURRENT_VERSION, forkEpoch), GVR);
-      this.tekuForkInfo = forkInfo.asInternalForkInfo();
       this.data = new DataStructureUtil(spec);
-      this.signingRootUtil = new SigningRootUtil(spec);
       this.slot = spec.computeStartSlotAtEpoch(EPOCH).plus(1);
     }
 
     @SuppressWarnings("deprecation")
-    RequestAndRoot create(final ArtifactType type) {
+    Eth2SigningRequestBody create(final ArtifactType type) {
       return switch (type) {
-        case BLOCK -> {
-          final BeaconBlock block = new BeaconBlockPhase0(data.randomBeaconBlock(slot));
-          yield withRoot(
-              type,
-              block,
-              signingRootUtil.signingRootForSignBlock(
-                  block.asInternalBeaconBlock(spec), tekuForkInfo));
-        }
+        case BLOCK -> withFork(type, new BeaconBlockPhase0(data.randomBeaconBlock(slot)));
         case BLOCK_V2 -> {
           final tech.pegasys.teku.spec.datastructures.blocks.BeaconBlock block =
               data.randomBeaconBlock(slot);
           yield switch (milestone) {
-            case PHASE0, ALTAIR -> {
-              final BeaconBlock schemaBlock =
-                  milestone == SpecMilestone.PHASE0
-                      ? new BeaconBlockPhase0(block)
-                      : new BeaconBlockAltair(block);
-              yield withRoot(
-                  type,
-                  new BlockRequest(milestone, schemaBlock),
-                  signingRootUtil.signingRootForSignBlock(
-                      schemaBlock.asInternalBeaconBlock(spec), tekuForkInfo));
-            }
-            default -> {
-              final BeaconBlockHeader header =
-                  new BeaconBlockHeader(
-                      tech.pegasys.teku.spec.datastructures.blocks.BeaconBlockHeader.fromBlock(
-                          block));
-              yield withRoot(
-                  type,
-                  new BlockRequest(milestone, header),
-                  signingRootUtil.signingRootForSignBlockHeader(
-                      header.asInternalBeaconBlockHeader(), tekuForkInfo));
-            }
+            case PHASE0 ->
+                withFork(type, new BlockRequest(milestone, new BeaconBlockPhase0(block)));
+            case ALTAIR ->
+                withFork(type, new BlockRequest(milestone, new BeaconBlockAltair(block)));
+            default ->
+                withFork(
+                    type,
+                    new BlockRequest(
+                        milestone,
+                        new BeaconBlockHeader(
+                            tech.pegasys.teku.spec.datastructures.blocks.BeaconBlockHeader
+                                .fromBlock(block))));
           };
         }
-        case ATTESTATION -> {
-          final AttestationData attestation =
-              new AttestationData(
-                  slot,
-                  UInt64.valueOf(3),
-                  data.randomBytes32(),
-                  new Checkpoint(EPOCH.minus(1), data.randomBytes32()),
-                  new Checkpoint(EPOCH, data.randomBytes32()));
-          yield withRoot(
-              type,
-              attestation,
-              signingRootUtil.signingRootForSignAttestationData(
-                  attestation.asInternalAttestationData(), tekuForkInfo));
-        }
-        case AGGREGATION_SLOT ->
-            withRoot(
+        case ATTESTATION ->
+            withFork(
                 type,
-                new AggregationSlot(slot),
-                signingRootUtil.signingRootForSignAggregationSlot(slot, tekuForkInfo));
-        case AGGREGATE_AND_PROOF, AGGREGATE_AND_PROOF_V2 -> {
-          final AggregateAndProof aggregateAndProof =
-              new AggregateAndProof(data.randomAggregateAndProof(slot));
-          yield withRoot(
-              type,
-              new AggregateAndProofV2(
-                  type == AGGREGATE_AND_PROOF ? null : milestone, aggregateAndProof),
-              signingRootUtil.signingRootForSignAggregateAndProof(
-                  aggregateAndProof.asInternalAggregateAndProof(spec), tekuForkInfo));
-        }
-        case RANDAO_REVEAL ->
-            withRoot(
+                new AttestationData(
+                    slot,
+                    UInt64.valueOf(3),
+                    data.randomBytes32(),
+                    new Checkpoint(EPOCH.minus(1), data.randomBytes32()),
+                    new Checkpoint(EPOCH, data.randomBytes32())));
+        case AGGREGATION_SLOT -> withFork(type, new AggregationSlot(slot));
+        case AGGREGATE_AND_PROOF, AGGREGATE_AND_PROOF_V2 ->
+            withFork(
                 type,
-                new RandaoReveal(EPOCH),
-                signingRootUtil.signingRootForRandaoReveal(EPOCH, tekuForkInfo));
-        case VOLUNTARY_EXIT -> {
-          final VoluntaryExit exit = new VoluntaryExit(EPOCH, UInt64.valueOf(7));
-          yield withRoot(
-              type,
-              exit,
-              signingRootUtil.signingRootForSignVoluntaryExit(
-                  exit.asInternalVoluntaryExit(), tekuForkInfo));
-        }
+                new AggregateAndProofV2(
+                    type == AGGREGATE_AND_PROOF ? null : milestone,
+                    new AggregateAndProof(data.randomAggregateAndProof(slot))));
+        case RANDAO_REVEAL -> withFork(type, new RandaoReveal(EPOCH));
+        case VOLUNTARY_EXIT -> withFork(type, new VoluntaryExit(EPOCH, UInt64.valueOf(7)));
         case DEPOSIT -> {
-          final Bytes4 genesisForkVersion = spec.getGenesisSpecConfig().getGenesisForkVersion();
           final tech.pegasys.teku.spec.datastructures.operations.DepositMessage random =
               data.randomDepositMessage();
-          final DepositMessage deposit =
+          yield body(
+              type,
+              null,
               new DepositMessage(
                   new BLSPubKey(random.getPubkey()),
                   random.getWithdrawalCredentials(),
                   random.getAmount(),
-                  genesisForkVersion);
-          yield new RequestAndRoot(
-              body(type, null, deposit),
-              DepositSigningRootUtil.computeSigningRoot(
-                  deposit.asInternalDepositMessage(),
-                  DepositSigningRootUtil.computeDomain(
-                      Domain.DEPOSIT, genesisForkVersion, Bytes32.ZERO)));
+                  spec.getGenesisSpecConfig().getGenesisForkVersion()));
         }
         case VALIDATOR_REGISTRATION -> {
           final tech.pegasys.teku.spec.datastructures.builder.ValidatorRegistration random =
               data.randomValidatorRegistration();
-          final ValidatorRegistration registration =
+          yield body(
+              type,
+              null,
               new ValidatorRegistration(
                   new Bytes20(random.getFeeRecipient().getWrappedBytes()),
                   random.getGasLimit(),
                   random.getTimestamp(),
-                  new BLSPubKey(random.getPublicKey()));
-          yield new RequestAndRoot(
-              body(type, null, registration),
-              signingRootUtil.signingRootForValidatorRegistration(
-                  registration.asInternalValidatorRegistration()));
+                  new BLSPubKey(random.getPublicKey())));
         }
-        case SYNC_COMMITTEE_MESSAGE -> {
-          final Bytes32 blockRoot = data.randomBytes32();
-          yield withRoot(
-              type,
-              new SyncCommitteeMessage(blockRoot, slot),
-              syncCommitteeUtil()
-                  .getSyncCommitteeMessageSigningRoot(
-                      blockRoot, spec.computeEpochAtSlot(slot), tekuForkInfo));
-        }
-        case SYNC_COMMITTEE_SELECTION_PROOF -> {
-          final UInt64 subcommitteeIndex = UInt64.valueOf(2);
-          yield withRoot(
-              type,
-              new SyncAggregatorSelectionData(slot, subcommitteeIndex),
-              syncCommitteeUtil()
-                  .getSyncAggregatorSelectionDataSigningRoot(
-                      syncCommitteeUtil()
-                          .createSyncAggregatorSelectionData(slot, subcommitteeIndex),
-                      tekuForkInfo));
-        }
-        case SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF -> {
-          final tech.pegasys.teku.spec.datastructures.operations.versions.altair
-                  .ContributionAndProof
-              contributionAndProof =
-                  syncCommitteeUtil()
-                      .createContributionAndProof(
-                          UInt64.valueOf(11),
-                          data.randomSyncCommitteeContribution(slot),
-                          data.randomSignature());
-          yield withRoot(
-              type,
-              new ContributionAndProof(contributionAndProof),
-              syncCommitteeUtil()
-                  .getContributionAndProofSigningRoot(contributionAndProof, tekuForkInfo));
-        }
-        case PAYLOAD_ATTESTATION_MESSAGE -> {
-          final PayloadAttestationData payloadAttestation =
-              new PayloadAttestationData(data.randomBytes32(), slot, true, false);
-          yield withRoot(
-              type,
-              new VersionedRequest<>(milestone, payloadAttestation),
-              signingRootUtil.signingRootForSignPayloadAttestationData(
-                  payloadAttestation.asInternalPayloadAttestationData(spec.forMilestone(milestone)),
-                  tekuForkInfo));
-        }
-        case PROPOSER_PREFERENCES -> {
-          final ProposerPreferences preferences =
-              new ProposerPreferences(
-                  data.randomBytes32(),
-                  slot,
-                  data.randomUInt64(),
-                  data.randomEth1Address(),
-                  data.randomUInt64());
-          yield withRoot(
-              type,
-              new VersionedRequest<>(milestone, preferences),
-              signingRootUtil.signingRootForSignProposerPreferences(
-                  preferences.asInternalProposerPreferences(spec.forMilestone(milestone)),
-                  tekuForkInfo));
-        }
+        case SYNC_COMMITTEE_MESSAGE ->
+            withFork(type, new SyncCommitteeMessage(data.randomBytes32(), slot));
+        case SYNC_COMMITTEE_SELECTION_PROOF ->
+            withFork(type, new SyncAggregatorSelectionData(slot, UInt64.valueOf(2)));
+        case SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF ->
+            withFork(
+                type,
+                new ContributionAndProof(
+                    spec.getSyncCommitteeUtilRequired(slot)
+                        .createContributionAndProof(
+                            UInt64.valueOf(11),
+                            data.randomSyncCommitteeContribution(slot),
+                            data.randomSignature())));
+        case PAYLOAD_ATTESTATION_MESSAGE ->
+            withFork(
+                type,
+                new VersionedRequest<>(
+                    milestone,
+                    new PayloadAttestationData(data.randomBytes32(), slot, true, false)));
+        case PROPOSER_PREFERENCES ->
+            withFork(
+                type,
+                new VersionedRequest<>(
+                    milestone,
+                    new ProposerPreferences(
+                        data.randomBytes32(),
+                        slot,
+                        data.randomUInt64(),
+                        data.randomEth1Address(),
+                        data.randomUInt64())));
         case BUILDER_REQUEST_AUTH -> {
           final tech.pegasys.teku.spec.datastructures.builder.versions.gloas.BuilderRequestAuth
               random = data.randomBuilderRequestAuth();
-          final BuilderRequestAuth auth =
-              new BuilderRequestAuth(random.getData().getBytes(), random.getSlot());
-          yield new RequestAndRoot(
-              body(type, null, new VersionedRequest<>(milestone, auth)),
-              signingRootUtil.signingRootForSignBuilderRequestAuth(
-                  auth.asInternalBuilderRequestAuth()));
+          yield body(
+              type,
+              null,
+              new VersionedRequest<>(
+                  milestone,
+                  new BuilderRequestAuth(random.getData().getBytes(), random.getSlot())));
         }
         default -> throw new IllegalArgumentException("Unsupported type " + type);
       };
     }
 
-    private SyncCommitteeUtil syncCommitteeUtil() {
-      return spec.getSyncCommitteeUtilRequired(slot);
-    }
-
-    private RequestAndRoot withRoot(
-        final ArtifactType type, final Object payload, final Bytes root) {
-      return new RequestAndRoot(body(type, forkInfo, payload), root);
+    private Eth2SigningRequestBody withFork(final ArtifactType type, final Object payload) {
+      return body(type, forkInfo, payload);
     }
   }
 
