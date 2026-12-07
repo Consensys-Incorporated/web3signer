@@ -166,6 +166,10 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       routingContext.fail(
           FORBIDDEN, new ErrorResponseException("Enclave signer refused: " + e.reason(), e));
       return;
+    } catch (final UnsupportedOperationException e) {
+      // the mapper refuses the beacon builder types for enclave keys
+      routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));
+      return;
     }
     signature.ifPresentOrElse(
         signatureConsumer,

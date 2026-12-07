@@ -99,9 +99,16 @@ public class CommitBoostGenerateProxyKeyHandler implements Handler<RoutingContex
       final Bytes32 signingRoot =
           signingRootGenerator.computeSigningRoot(
               proxyDelegation.toMerkleizable(proxyKeyBody.scheme()).hashTreeRoot());
-      final Optional<String> optionalSig =
-          commitBoostSignerProvider.sign(
-              consensusPubKey, CommitBoostSignRequestType.CONSENSUS, signingRoot);
+      final Optional<String> optionalSig;
+      try {
+        optionalSig =
+            commitBoostSignerProvider.sign(
+                consensusPubKey, CommitBoostSignRequestType.CONSENSUS, signingRoot);
+      } catch (final UnsupportedOperationException e) {
+        // enclave keys sign typed eth2 requests only
+        context.fail(HTTP_BAD_REQUEST, new ErrorResponseException(e.getMessage()));
+        return;
+      }
       if (optionalSig.isEmpty()) {
         context.fail(HTTP_NOT_FOUND, new ErrorResponseException("Unknown pubkey"));
         return;
