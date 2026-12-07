@@ -170,6 +170,11 @@ tasks.register('enclaveImage', Sync) {
   }
 }
 
+// Passes -Denclave.bench=true on to the test JVM, for SignLatencyBenchmark.
+tasks.named('test') {
+  systemProperty 'enclave.bench', System.getProperty('enclave.bench', 'false')
+}
+
 // Doclint as for the rest of the repository, except for missing comments.
 javadoc {
   options.addStringOption('Xdoclint:all,-missing', '-quiet')
