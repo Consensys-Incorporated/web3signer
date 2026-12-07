@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -154,43 +155,6 @@ class KeyBundleFileTest {
   }
 
   @Test
-  void explicitNullFeeRecipientIsRefused() {
-    final String json =
-        KeyBundleFile.toJson(BUNDLE)
-            .replace(
-                "\"allow_deposits\" : false",
-                "\"allow_deposits\" : false, \"fee_recipient\" : null");
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys.0.fee_recipient`");
-  }
-
-  @Test
-  void aZeroFeeRecipientIsRefused() {
-    final String json =
-        KeyBundleFile.toJson(BUNDLE)
-            .replaceFirst(
-                "\"allow_deposits\" : false",
-                "\"allow_deposits\" : false, \"fee_recipient\" : \"0x" + "00".repeat(20) + "\"");
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys.0`:")
-        .hasMessageContaining("zero address");
-  }
-
-  @Test
-  void aFeeRecipientOfTheWrongSizeIsRefused() {
-    final String json =
-        KeyBundleFile.toJson(BUNDLE)
-            .replaceFirst(
-                "\"allow_deposits\" : false",
-                "\"allow_deposits\" : false, \"fee_recipient\" : \"0x01\"");
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys.0`:");
-  }
-
-  @Test
   void bundleWithEditedFlagsLoadsNoKey(@TempDir final Path dir) throws Exception {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
     final byte[] masterKey = new byte[32];
@@ -223,62 +187,90 @@ class KeyBundleFileTest {
     }
   }
 
-  @Test
-  void keysThatIsANonEmptyObjectIsRefused() {
-    assertThatThrownBy(
-            () ->
-                KeyBundleFile.fromJson(
-                    bundle("2", dek("\"dev\"", "{}", "0x010203"), "", "")
-                        .replace("\"keys\":[]", "\"keys\":{\"a\":1}")))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at `keys`");
+  private static Arguments refused(
+      final String description, final UnaryOperator<String> edit, final String startOfMessage) {
+    return Arguments.of(description, edit, startOfMessage);
   }
 
-  private static void assertRefused(final String json, final String startOfMessage) {
+  private static final String KEY_SCOPE = "Key bundle is not valid at `keys.0";
+  private static final String NETWORK_SCOPE = "Key bundle is not valid at `network`";
+
+  static Stream<Arguments> editedBundles() {
+    return Stream.of(
+        refused(
+            "explicit null fee recipient",
+            json ->
+                json.replaceFirst(
+                    "\"allow_deposits\" : false",
+                    "\"allow_deposits\" : false, \"fee_recipient\" : null"),
+            "Key bundle is not valid at `keys.0.fee_recipient`"),
+        refused(
+            "zero fee recipient",
+            json ->
+                json.replaceFirst(
+                    "\"allow_deposits\" : false",
+                    "\"allow_deposits\" : false, \"fee_recipient\" : \"0x"
+                        + "00".repeat(20)
+                        + "\""),
+            "Key bundle is not valid at `keys.0`: The fee recipient is the zero address"),
+        refused(
+            "fee recipient of the wrong size",
+            json ->
+                json.replaceFirst(
+                    "\"allow_deposits\" : false",
+                    "\"allow_deposits\" : false, \"fee_recipient\" : \"0x01\""),
+            "Key bundle is not valid at `keys.0`:"),
+        refused(
+            "keys as a non-empty object",
+            json -> json.replaceFirst("(?s)\"keys\"\\s*:\\s*\\[.*]", "\"keys\":{\"a\":1}"),
+            "Key bundle is not valid at `keys`"),
+        refused(
+            "missing allow_voluntary_exits",
+            json -> json.replaceFirst("\"allow_voluntary_exits\" : false,", ""),
+            KEY_SCOPE),
+        refused(
+            "missing allow_deposits",
+            json -> json.replaceFirst(",\\s*\"allow_deposits\" : false", ""),
+            KEY_SCOPE),
+        refused(
+            "allow_deposits as a string",
+            json ->
+                json.replaceFirst("\"allow_deposits\" : false", "\"allow_deposits\" : \"false\""),
+            "Key bundle is not valid at `keys.0.allow_deposits`"),
+        refused(
+            "allow_voluntary_exits as a number",
+            json ->
+                json.replaceFirst(
+                    "\"allow_voluntary_exits\" : false", "\"allow_voluntary_exits\" : 1"),
+            "Key bundle is not valid at `keys.0.allow_voluntary_exits`"),
+        refused(
+            "missing network",
+            json -> json.replaceFirst("\"network\" : \\{[^}]*\\},", ""),
+            NETWORK_SCOPE),
+        refused(
+            "genesis validators root of the wrong size",
+            json ->
+                json.replaceFirst(
+                    "\"genesis_validators_root\" : \"0x00", "\"genesis_validators_root\" : \"0x"),
+            NETWORK_SCOPE),
+        refused(
+            "genesis fork version of the wrong size",
+            json ->
+                json.replaceFirst(
+                    "\"genesis_fork_version\" : \"0x0000", "\"genesis_fork_version\" : \"0x00"),
+            NETWORK_SCOPE));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("editedBundles")
+  void editedBundleIsRefused(
+      final String description, final UnaryOperator<String> edit, final String startOfMessage) {
+    final String json = edit.apply(KeyBundleFile.toJson(BUNDLE));
+    assertThat(json).as("the edit applies").isNotEqualTo(KeyBundleFile.toJson(BUNDLE));
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .as(description)
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith(startOfMessage);
-  }
-
-  @Test
-  void missingFlagsAreRefused() {
-    final String json = KeyBundleFile.toJson(BUNDLE);
-    assertRefused(
-        json.replaceFirst("\"allow_voluntary_exits\" : false,", ""),
-        "Key bundle is not valid at `keys.0");
-    assertRefused(
-        json.replaceFirst(",\\s*\"allow_deposits\" : false", ""),
-        "Key bundle is not valid at `keys.0");
-  }
-
-  @Test
-  void missingNetworkIsRefused() {
-    final String json = KeyBundleFile.toJson(BUNDLE).replaceFirst("\"network\" : \\{[^}]*\\},", "");
-    assertRefused(json, "Key bundle is not valid at `network`");
-  }
-
-  @Test
-  void flagsThatAreNotBooleansAreRefused() {
-    final String json = KeyBundleFile.toJson(BUNDLE);
-    assertRefused(
-        json.replaceFirst("\"allow_deposits\" : false", "\"allow_deposits\" : \"false\""),
-        "Key bundle is not valid at `keys.0.allow_deposits`");
-    assertRefused(
-        json.replaceFirst("\"allow_voluntary_exits\" : false", "\"allow_voluntary_exits\" : 1"),
-        "Key bundle is not valid at `keys.0.allow_voluntary_exits`");
-  }
-
-  @Test
-  void networkOfTheWrongSizeIsRefused() {
-    final String json = KeyBundleFile.toJson(BUNDLE);
-    assertRefused(
-        json.replaceFirst(
-            "\"genesis_validators_root\" : \"0x00", "\"genesis_validators_root\" : \"0x"),
-        "Key bundle is not valid at `network`");
-    assertRefused(
-        json.replaceFirst(
-            "\"genesis_fork_version\" : \"0x0000", "\"genesis_fork_version\" : \"0x00"),
-        "Key bundle is not valid at `network`");
   }
 
   @Test
