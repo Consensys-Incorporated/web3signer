@@ -296,8 +296,9 @@ export AWS_PROFILE=<profile>
      }
      ```
 
-     A key without an entry gets no fee recipient, so its registrations can name any address. An
-     entry for a key that you are not sealing is an error.
+     A key without an entry is not pinned, so its registrations can name any address. The zero
+     address is refused, because it is how a key is left unpinned. An entry for a key that you are
+     not sealing is an error.
 
    The bundle must hold every key the enclave should sign with: after each restart the enclave
    loads only `$BUNDLE`. Sealing fails on a keystore it cannot decrypt, on invalid JSON, on a
@@ -514,7 +515,7 @@ with the one Web3Signer sent. It then signs only what the key was sealed for. Ot
   genesis fork version sealed with the key, so one made for another fork version gets a different
   root and fails the signing root check.
 - A validator registration or proposer preferences with a fee recipient other than the key's, when
-  the key has one.
+  the key is pinned to one.
 - A validator registration for another key than the one that signs it.
 
 A validator client sees these as 403 `Enclave signer refused: <reason>`, for example

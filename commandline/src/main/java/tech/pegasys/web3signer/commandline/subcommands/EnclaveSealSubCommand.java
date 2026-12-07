@@ -215,6 +215,13 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
       }
       final Bytes address =
           Bytes.wrap(hex(where + " fee recipient", entry.getValue().asText(), 20));
+      if (address.isZero()) {
+        throw new ParameterException(
+            spec.commandLine(),
+            where
+                + ": the fee recipient must not be the zero address, which means any."
+                + " Leave the key out to allow any.");
+      }
       if (feeRecipients.put(pubKey, address) != null) {
         throw new ParameterException(
             spec.commandLine(),

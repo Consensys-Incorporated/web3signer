@@ -265,6 +265,7 @@ class CommandlineParserEnclaveTest {
         Arguments.of("{\"" + pubKey + "\":\"0x0a\"}", "fee recipient: expected 20 bytes"),
         Arguments.of("{\"0x" + "zz".repeat(48) + "\":\"" + address + "\"}", "not hex"),
         Arguments.of("{\"" + pubKey + "\":12}", "must be a hex string"),
+        Arguments.of("{\"" + pubKey + "\":\"0x" + "00".repeat(20) + "\"}", "zero address"),
         Arguments.of("[]", "must hold a JSON object"),
         Arguments.of("not json", "cannot read"));
   }

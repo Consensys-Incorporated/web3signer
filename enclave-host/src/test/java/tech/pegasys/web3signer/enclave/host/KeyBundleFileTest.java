@@ -165,6 +165,19 @@ class KeyBundleFileTest {
   }
 
   @Test
+  void aZeroFeeRecipientIsRefused() {
+    final String json =
+        KeyBundleFile.toJson(BUNDLE)
+            .replaceFirst(
+                "\"allow_deposits\" : false",
+                "\"allow_deposits\" : false, \"fee_recipient\" : \"0x" + "00".repeat(20) + "\"");
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Key bundle is not valid at `keys.0`:")
+        .hasMessageContaining("zero address");
+  }
+
+  @Test
   void aFeeRecipientOfTheWrongSizeIsRefused() {
     final String json =
         KeyBundleFile.toJson(BUNDLE)
