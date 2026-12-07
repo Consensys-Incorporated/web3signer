@@ -226,8 +226,10 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             Eth2RequestUtils.createCannedRequest(ArtifactType.EXECUTION_PAYLOAD_BID),
             JSON);
 
-    // The mapper's UnsupportedOperationException is not translated yet, so it is a plain 500.
-    response.then().statusCode(500);
+    response
+        .then()
+        .statusCode(400)
+        .body("message", equalTo("Enclave keys do not sign EXECUTION_PAYLOAD_BID"));
     assertThat(response.body().asString()).doesNotContain("signature");
   }
 
@@ -386,10 +388,11 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     signer
         .callCommitBoostRequestForSignature("consensus", publicKey, Bytes32.ZERO)
         .then()
-        .statusCode(503)
-        .body("message", equalTo("Signer unavailable"));
+        .statusCode(400)
+        .body("message", containsString("typed eth2 signing requests only"));
+    // refused before it reaches the enclave, so it is not counted as unavailable
     assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
-        .containsEntry(UNAVAILABLE_METRIC, "2.0");
+        .containsEntry(UNAVAILABLE_METRIC, "1.0");
 
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("DOWN");
@@ -397,16 +400,15 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   }
 
   @Test
-  void aProxyKeyRequestWhileTheEnclaveIsStoppedLeavesNoProxyKey() throws Exception {
+  void aProxyKeyRequestForAnEnclaveKeyIsRefusedAndLeavesNoProxyKey() throws Exception {
     startWeb3Signer();
     final String publicKey = keys.get(0).getPublicKey().toString();
-    enclave.close();
 
     signer
         .callCommitBoostGenerateProxyKey(publicKey, "ECDSA")
         .then()
-        .statusCode(503)
-        .body("message", equalTo("Signer unavailable"));
+        .statusCode(400)
+        .body("message", containsString("typed eth2 signing requests only"));
 
     signer
         .callCommitBoostGetPubKeys()
