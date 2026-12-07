@@ -204,7 +204,7 @@ public final class KeyBundleFile {
       }
       // the one optional field takes null when absent, so an explicit null is refused here
       final JsonNode keys = tree.path("keys");
-      for (int i = 0; i < keys.size(); i++) {
+      for (int i = 0; keys.isArray() && i < keys.size(); i++) {
         if (keys.get(i).path("fee_recipient").isNull()) {
           throw new IllegalArgumentException(
               "Key bundle is not valid at `keys." + i + ".fee_recipient`: null");

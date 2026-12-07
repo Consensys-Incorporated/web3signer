@@ -210,6 +210,64 @@ class KeyBundleFileTest {
   }
 
   @Test
+  void keysThatIsANonEmptyObjectIsRefused() {
+    assertThatThrownBy(
+            () ->
+                KeyBundleFile.fromJson(
+                    bundle("2", dek("\"dev\"", "{}", "0x010203"), "", "")
+                        .replace("\"keys\":[]", "\"keys\":{\"a\":1}")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Key bundle is not valid at `keys`");
+  }
+
+  private static void assertRefused(final String json, final String startOfMessage) {
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith(startOfMessage);
+  }
+
+  @Test
+  void missingFlagsAreRefused() {
+    final String json = KeyBundleFile.toJson(BUNDLE);
+    assertRefused(
+        json.replaceFirst("\"allow_voluntary_exits\" : false,", ""),
+        "Key bundle is not valid at `keys.0");
+    assertRefused(
+        json.replaceFirst(",\\s*\"allow_deposits\" : false", ""),
+        "Key bundle is not valid at `keys.0");
+  }
+
+  @Test
+  void missingNetworkIsRefused() {
+    final String json = KeyBundleFile.toJson(BUNDLE).replaceFirst("\"network\" : \\{[^}]*\\},", "");
+    assertRefused(json, "Key bundle is not valid at `network`");
+  }
+
+  @Test
+  void flagsThatAreNotBooleansAreRefused() {
+    final String json = KeyBundleFile.toJson(BUNDLE);
+    assertRefused(
+        json.replaceFirst("\"allow_deposits\" : false", "\"allow_deposits\" : \"false\""),
+        "Key bundle is not valid at `keys.0.allow_deposits`");
+    assertRefused(
+        json.replaceFirst("\"allow_voluntary_exits\" : false", "\"allow_voluntary_exits\" : 1"),
+        "Key bundle is not valid at `keys.0.allow_voluntary_exits`");
+  }
+
+  @Test
+  void networkOfTheWrongSizeIsRefused() {
+    final String json = KeyBundleFile.toJson(BUNDLE);
+    assertRefused(
+        json.replaceFirst(
+            "\"genesis_validators_root\" : \"0x00", "\"genesis_validators_root\" : \"0x"),
+        "Key bundle is not valid at `network`");
+    assertRefused(
+        json.replaceFirst(
+            "\"genesis_fork_version\" : \"0x0000", "\"genesis_fork_version\" : \"0x00"),
+        "Key bundle is not valid at `network`");
+  }
+
+  @Test
   void writeReplacesAnExistingBundle(@TempDir final Path dir) throws Exception {
     final Path file = dir.resolve("keys.bundle.json");
     KeyBundleFile.write(
