@@ -170,11 +170,6 @@ class MessagesTest {
         .hasSize(Protocol.maxRequestBodySize(Protocol.STATUS));
     assertThat(Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 1)))
         .hasSize(Protocol.maxRequestBodySize(Protocol.GET_PUBLIC_KEYS));
-    assertThat(
-            Messages.encodeSignRequest(
-                new Messages.SignRequest(
-                    new byte[Protocol.PUBLIC_KEY_SIZE], new byte[Protocol.SIGNING_ROOT_SIZE])))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.SIGN));
     assertThat(Messages.encodeNonce(new byte[Protocol.MAX_NONCE_SIZE]))
         .hasSize(Protocol.maxRequestBodySize(Protocol.GET_EVIDENCE));
     assertThat(
@@ -297,7 +292,7 @@ class MessagesTest {
   void bodyShorterThanTheFixedPartIsMalformed() {
     assertThatThrownBy(() -> Messages.decodeEvidence(new byte[4]))
         .hasMessageContaining("shorter than its fixed part");
-    assertThatThrownBy(() -> Messages.decodeStatus(new byte[] {1, 0, 0, 0, 0, 0, 0}))
+    assertThatThrownBy(() -> Messages.decodeStatus(new byte[] {2, 0, 0, 0, 0, 0, 0}))
         .hasMessageContaining("shorter than its fixed part");
   }
 
@@ -536,11 +531,11 @@ class MessagesTest {
 
   @Test
   void anotherProtocolVersionIsReportedBeforeTheRestOfTheStatusIsRead() {
-    // a v2 STATUS may have another layout: only the version must be readable
-    final byte[] body = new byte[] {2};
+    // a v3 STATUS may have another layout: only the version must be readable
+    final byte[] body = new byte[] {3};
     assertThatThrownBy(() -> Messages.decodeStatus(body))
         .isInstanceOfSatisfying(
-            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
+            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(3));
   }
 
   @Test

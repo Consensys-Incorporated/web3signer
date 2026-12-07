@@ -16,6 +16,7 @@ import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
@@ -102,7 +103,7 @@ final class ScriptedTcpServer implements AutoCloseable {
   }
 
   static void respondToSign(final Connection connection, final Frame request) throws IOException {
-    final byte[] signingRoot = Messages.decodeSignRequest(request.body()).signingRoot();
+    final byte[] signingRoot = SignRequests.decode(request.kind(), request.body()).signingRoot();
     respond(connection, request, Protocol.OK, Messages.encodeSignature(fakeSignature(signingRoot)));
   }
 

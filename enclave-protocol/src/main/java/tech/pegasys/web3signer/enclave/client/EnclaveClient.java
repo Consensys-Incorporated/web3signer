@@ -16,9 +16,10 @@ import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
@@ -130,17 +131,17 @@ public final class EnclaveClient implements Closeable {
   }
 
   /**
-   * Signs a 32-byte signing root with the key {@code pubKey} held by the enclave.
+   * Signs a request with the key it names. The enclave computes the signing root itself and refuses
+   * the request when it differs from the request's own.
    *
    * @return the 96-byte compressed signature
-   * @throws IllegalArgumentException when the key is not 48 bytes or the root not 32
    * @throws EnclaveException when the enclave refuses, for example {@link
-   *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold
+   *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, {@link Protocol#NOT_ALLOWED}
+   *     when the key's settings forbid the request, or {@link Protocol#SIGNING_ROOT_MISMATCH}
    * @throws EnclaveUnavailableException on a timeout or a connection failure
    */
-  public byte[] sign(final byte[] pubKey, final byte[] signingRoot) {
-    final byte[] request = Messages.encodeSignRequest(new SignRequest(pubKey, signingRoot));
-    return sendPooled(Protocol.SIGN, request, Messages::decodeSignature);
+  public byte[] sign(final SignRequest request) {
+    return sendPooled(request.opcode(), SignRequests.encode(request), Messages::decodeSignature);
   }
 
   /**
