@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Run renovatebot
-        uses: Consensys-Incorporated/github-actions/renovatebot@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+        uses: Consensys-Incorporated/github-actions/renovatebot@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
         with:
           GH_APP_ID: ${{ secrets.GH_APP_ID }}
           GH_PRIVATE_KEY: ${{ secrets.GH_PRIVATE_KEY }}

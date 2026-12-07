@@ -19,6 +19,6 @@ jobs:
   workflow-audit:
     permissions:
       contents: read
-    uses: Consensys-Incorporated/github-actions/.github/workflows/workflow-audit.yml@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+    uses: Consensys-Incorporated/github-actions/.github/workflows/workflow-audit.yml@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
     with:
       report-only: true

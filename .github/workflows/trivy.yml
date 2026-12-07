@@ -33,7 +33,7 @@ jobs:
       actions: read
       contents: read
       security-events: write
-    uses: Consensys-Incorporated/github-actions/.github/workflows/trivy.yml@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+    uses: Consensys-Incorporated/github-actions/.github/workflows/trivy.yml@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
     with:
       environment: ${{ github.event_name == 'schedule' && 'security' || '' }}
     secrets:
@@ -62,7 +62,7 @@ jobs:
             ignorefile: gradle/trivyignore-distroless.txt
           - tag: develop-nitro-enclave
             ignorefile: gradle/trivyignore-distroless.txt
-    uses: Consensys-Incorporated/github-actions/.github/workflows/trivy.yml@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+    uses: Consensys-Incorporated/github-actions/.github/workflows/trivy.yml@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
     with:
       scan-type: image
       image-ref: consensys/web3signer:${{ matrix.tag }}

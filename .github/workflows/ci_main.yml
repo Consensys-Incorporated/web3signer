@@ -42,13 +42,13 @@ jobs:
 
       - name: Setup Java and Gradle
         id: setup-java-gradle
-        uses: Consensys-Incorporated/github-actions/java-setup-gradle@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+        uses: Consensys-Incorporated/github-actions/java-setup-gradle@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
         with:
           VERSION: '25'
 
       - name: Determine Web3Signer version
         id: project-version
-        uses: Consensys-Incorporated/github-actions/java-get-project-version@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+        uses: Consensys-Incorporated/github-actions/java-get-project-version@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
 
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -90,7 +90,7 @@ jobs:
 
       - name: Report slowest tests
         if: ${{ !cancelled() }}
-        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
         with:
           artifact_pattern: test-results
 
@@ -161,7 +161,7 @@ jobs:
       # created in docker-merge, which still allows only the push event.
       - name: Docker Metadata
         id: docker-metadata
-        uses: Consensys-Incorporated/github-actions/java-docker-metadata@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
@@ -387,17 +387,11 @@ jobs:
       # release candidates, matching the pre-release rule of the release job.
       - name: Docker Metadata
         id: docker-metadata
-        uses: Consensys-Incorporated/github-actions/java-docker-metadata@9f524b06cf3e6b299381fff1e40b7f73bdfe27e2 # 2.3.0
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
           tag-suffix: ${{ matrix.variant != 'default' && format('-{0}', matrix.variant) || '' }}
-
-      - name: Primary tag
-        id: primary-tag
-        env:
-          TAGS: ${{ steps.docker-metadata.outputs.tags }}
-        run: echo "tag=${TAGS%%,*}" >> $GITHUB_OUTPUT
 
       - name: Download per-arch digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -434,13 +428,13 @@ jobs:
 
       - name: Inspect manifest
         env:
-          PRIMARY_TAG: ${{ steps.primary-tag.outputs.tag }}
+          PRIMARY_TAG: ${{ steps.docker-metadata.outputs.primary-tag }}
         run: docker buildx imagetools inspect "$PRIMARY_TAG"
 
       - name: Capture manifest-list digest
         id: manifest
         env:
-          PRIMARY_TAG: ${{ steps.primary-tag.outputs.tag }}
+          PRIMARY_TAG: ${{ steps.docker-metadata.outputs.primary-tag }}
         run: |
           DIGEST=$(docker buildx imagetools inspect "$PRIMARY_TAG" --format '{{json .Manifest.Digest}}' | jq -r .)
           echo "digest=$DIGEST" >> $GITHUB_OUTPUT
