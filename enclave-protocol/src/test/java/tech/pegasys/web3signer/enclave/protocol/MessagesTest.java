@@ -349,6 +349,15 @@ class MessagesTest {
   }
 
   @Test
+  void uint64AboveSignedRangeRoundTrips() throws IOException {
+    final byte[] body = Ssz.writeContainer().uint64(-1L).uint64(Long.MIN_VALUE).toBytes();
+    assertThat(HexFormat.of().formatHex(body)).isEqualTo("ffffffffffffffff" + "0000000000000080");
+    final long[] read =
+        Ssz.readContainer(body, "test", in -> new long[] {in.uint64(), in.uint64()});
+    assertThat(read).containsExactly(-1L, Long.MIN_VALUE);
+  }
+
+  @Test
   void fixedFieldsMustComeBeforeVariableOnes() {
     assertThatThrownBy(
             () -> Ssz.writeContainer().byteList(new byte[1], 10).vector(new byte[4], 4).toBytes())
