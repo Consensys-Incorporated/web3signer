@@ -19,7 +19,7 @@ import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
 import tech.pegasys.web3signer.signing.ArtifactSignature;
@@ -83,9 +83,9 @@ class BlsEnclaveBulkLoaderTest {
         final ArtifactSigner signer = byIdentifier.get(key.getPublicKey().toString());
         assertThat(signer).isNotNull();
         assertThat(signer.getKeyType()).isEqualTo(KeyType.BLS);
-        final SignObjectRoot request =
+        final SignRequest request =
             FakeEnclaveSigner.signRequest(key.getPublicKey().toBytesCompressed().toArray());
-        final Bytes root = Bytes.wrap(request.signingRoot());
+        final Bytes root = Bytes.wrap(request.signingRoot().toArray());
         final BlsArtifactSignature signature = ((EnclaveBlsArtifactSigner) signer).sign(request);
         assertThat(signature.getSignatureData()).isEqualTo(BLS.sign(key.getSecretKey(), root));
         assertThat(signature.asHex())

@@ -141,7 +141,7 @@ public final class KeyBundleFile {
           hex(key.ciphertext()),
           settings.allowsVoluntaryExits(),
           settings.allowsDeposits(),
-          settings.feeRecipient().map(KeyBundleFile::hex).orElse(null));
+          settings.pinnedFeeRecipient().map(pinned -> hex(pinned.toArray())).orElse(null));
     }
 
     /** {@link SealedKey} checks the sizes. */

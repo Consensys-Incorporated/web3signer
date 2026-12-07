@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.signing;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
@@ -21,7 +22,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -33,7 +34,6 @@ import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -103,21 +103,19 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   /**
    * A signing request for {@code publicKey} whose root is right for a key with default settings.
    */
-  public static SignObjectRoot signRequest(final byte[] publicKey) {
-    final SignObjectRoot unsigned =
-        new SignObjectRoot(
-            publicKey,
-            SignType.RANDAO_REVEAL,
-            new byte[4],
-            new byte[32],
-            Bytes.random(32).toArray(),
-            new byte[32]);
-    return new SignObjectRoot(
-        publicKey,
-        unsigned.type(),
+  public static SignRequest signRequest(final byte[] publicKey) {
+    final SignRequest unsigned =
+        new SignRequest(
+            ByteVector.of(publicKey),
+            ByteVector.zeros(4),
+            ByteVector.zeros(32),
+            new ObjectRoot(SignType.RANDAO_REVEAL, ByteVector.of(Bytes.random(32).toArray())),
+            ByteVector.zeros(32));
+    return new SignRequest(
+        unsigned.pubKey(),
         unsigned.forkVersion(),
         unsigned.genesisValidatorsRoot(),
-        unsigned.objectRoot(),
+        unsigned.payload(),
         SignRequests.computeSigningRoot(unsigned, defaultSettings()));
   }
 
@@ -349,7 +347,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         } catch (final IOException e) {
           yield error(request, Protocol.BAD_REQUEST, "malformed request");
         }
-        final Bytes publicKey = Bytes.wrap(sign.pubKey());
+        final Bytes publicKey = Bytes.wrap(sign.pubKey().toArray());
         final BLSKeyPair key = byPublicKey.get(publicKey);
         if (key == null) {
           yield error(request, Protocol.RESOURCE_UNAVAILABLE, "the enclave does not hold this key");
@@ -358,16 +356,17 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         if (canned != null) {
           yield error(request, canned.result(), canned.message());
         }
-        final byte[] computed =
+        final ByteVector computed =
             SignRequests.computeSigningRoot(sign, settingsByPublicKey.get(publicKey));
-        if (!Arrays.equals(computed, sign.signingRoot())) {
+        if (!computed.equals(sign.signingRoot())) {
           yield error(
               request,
               Protocol.SIGNING_ROOT_MISMATCH,
               "the signing root differs from the one the enclave computed");
         }
         final Bytes signature =
-            BLS.sign(key.getSecretKey(), Bytes.wrap(sign.signingRoot())).toBytesCompressed();
+            BLS.sign(key.getSecretKey(), Bytes.wrap(sign.signingRoot().toArray()))
+                .toBytesCompressed();
         yield ok(request, Messages.encodeSignature(signature.toArray()));
       }
       default -> error(request, Protocol.UNSUPPORTED, "not supported by the fake");

@@ -20,6 +20,7 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
@@ -29,7 +30,6 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -114,7 +114,8 @@ class ProvisioningTest {
     final SignRequest request = TestSignRequests.any(publicKey(key));
     assertThat(Bytes.wrap(client.sign(request)))
         .isEqualTo(
-            BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot())).toBytesCompressed());
+            BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot().toArray()))
+                .toBytesCompressed());
   }
 
   private static int result(final Runnable call) {
@@ -592,18 +593,17 @@ class ProvisioningTest {
                           TestSignRequests.objectRoot(
                               first, SignType.VOLUNTARY_EXIT, TestKeySettings.DEFAULT))))
           .isEqualTo(Protocol.NOT_ALLOWED);
-      final SignObjectRoot request = TestSignRequests.any(first);
+      final SignRequest request = TestSignRequests.any(first);
       assertThat(
               result(
                   () ->
                       client.sign(
-                          new SignObjectRoot(
-                              first,
-                              request.type(),
+                          new SignRequest(
+                              request.pubKey(),
                               request.forkVersion(),
                               request.genesisValidatorsRoot(),
-                              request.objectRoot(),
-                              new byte[32]))))
+                              request.payload(),
+                              ByteVector.zeros(32)))))
           .isEqualTo(Protocol.SIGNING_ROOT_MISMATCH);
     } finally {
       System.setErr(originalErr);

@@ -108,7 +108,7 @@ class FrameHeader(Container):
   | `SIGN` | 149 |
   | `SIGN_BLOCK` | 228 |
   | `SIGN_ATTESTATION` | 244 |
-  | `SIGN_VALIDATOR_REGISTRATION` | 164 |
+  | `SIGN_VALIDATOR_REGISTRATION` | 200 |
   | `SIGN_PROPOSER_PREFERENCES` | 192 |
   | `GET_EVIDENCE` | 64 |
   | `UNWRAP_DEK` | 65,541 |
@@ -285,12 +285,12 @@ class ProposerPreferences(Container):  # 76 bytes
 class KeySettings(Container):  # 57 bytes
     genesis_validators_root: Bytes32
     genesis_fork_version: Bytes4
-    flags: uint8  # bit 0 allows exits, bit 1 allows deposits, bit 2 sets a fee recipient
-    fee_recipient: Bytes20  # zero when bit 2 is clear
+    flags: uint8  # bit 0 allows exits, bit 1 allows deposits
+    fee_recipient: Bytes20  # zero allows any fee recipient
 ```
 
-The settings a key was sealed with. Other flag bits, or a non-zero `fee_recipient` while bit 2 is
-clear, do not decode. They are bound into the key's ciphertext as additional data
+The settings a key was sealed with. A zero `fee_recipient` means the key is not pinned to one: any
+fee recipient is allowed. Other flag bits do not decode. They are bound into the key's ciphertext as additional data
 ([LOAD_KEYS](#load_keys)), so the parent cannot change them.
 
 #### `SealedKey`
@@ -365,20 +365,32 @@ Five opcodes sign. All answer with the compressed signature:
 )
 ```
 
-Each request names the key by `pubkey` and ends with the `signing_root` the caller expects. The
-enclave computes the root itself and checks the request against the key's settings first
+Every request has the same body: the key, the fork fields of the network, the part that is signed
+and the signing root the caller expects. Only the payload differs by opcode. `SIGN` also has a `type`
+before its payload.
+
+```
+pubkey: Bytes48
+fork_version: Bytes4
+genesis_validators_root: Bytes32
+type: Uint8                  # SIGN only
+payload                      # by opcode, below
+signing_root: Bytes32
+```
+
+The enclave computes the signing root itself and checks the request against the key's settings first
 ([Signing checks](#signing-checks)). The signing root is `hash_tree_root(SigningData(object_root,
 domain))`, with `domain = domain_type ‖ fork_data_root[:28]` and
 `fork_data_root = hash_tree_root(ForkData(fork_version, genesis_validators_root))`, as in the
 consensus spec.
 
-| Opcode | Name | Request content | Domain type | Fork version and root |
+| Opcode | Name | Payload | Domain type | Fork version and root |
 |---|---|---|---|---|
-| `0x03` | `SIGN` | `pubkey: Bytes48`, `type: Uint8`, `fork_version: Bytes4`, `genesis_validators_root: Bytes32`, `object_root: Bytes32`, `signing_root: Bytes32` | by `type`, below | by `type`, below |
-| `0x04` | `SIGN_BLOCK` | `pubkey`, `fork_version`, `genesis_validators_root`, `header: BeaconBlockHeader`, `signing_root` | `0x00000000` BEACON_PROPOSER | request |
-| `0x05` | `SIGN_ATTESTATION` | `pubkey`, `fork_version`, `genesis_validators_root`, `data: AttestationData`, `signing_root` | `0x01000000` BEACON_ATTESTER | request |
-| `0x06` | `SIGN_VALIDATOR_REGISTRATION` | `pubkey`, `registration: ValidatorRegistration`, `signing_root` | `0x00000001` APPLICATION_BUILDER | key's genesis fork version, zero root |
-| `0x07` | `SIGN_PROPOSER_PREFERENCES` | `pubkey`, `fork_version`, `genesis_validators_root`, `preferences: ProposerPreferences`, `signing_root` | `0x0D000000` | request |
+| `0x03` | `SIGN` | `object_root: Bytes32` | by `type`, below | by `type`, below |
+| `0x04` | `SIGN_BLOCK` | `header: BeaconBlockHeader` | `0x00000000` BEACON_PROPOSER | request |
+| `0x05` | `SIGN_ATTESTATION` | `data: AttestationData` | `0x01000000` BEACON_ATTESTER | request |
+| `0x06` | `SIGN_VALIDATOR_REGISTRATION` | `registration: ValidatorRegistration` | `0x00000001` APPLICATION_BUILDER | key's genesis fork version, zero root |
+| `0x07` | `SIGN_PROPOSER_PREFERENCES` | `preferences: ProposerPreferences` | `0x0D000000` | request |
 
 The object root of a typed message is the hash tree root of its container.
 
@@ -398,10 +410,10 @@ containers the enclave does not parse. `type` picks the domain:
 | 9 | `DEPOSIT` | `0x03000000` | key's genesis fork version, zero root | deposits flag |
 | 10 | `BUILDER_REQUEST_AUTH` | `0x0B000001` | key's genesis fork version, zero root | |
 
-A `type` that is not in the table does not decode and is a `BAD_REQUEST`. For the types whose domain
-uses the key's genesis fork version, the `fork_version` and `genesis_validators_root` in the request
-are not used. A `DEPOSIT` made for another genesis fork version than the key's therefore fails the
-signing root check.
+A `type` that is not in the table does not decode and is a `BAD_REQUEST`. For the types and the
+opcode whose domain uses the key's genesis fork version, the `fork_version` and
+`genesis_validators_root` in the request are not used. A `DEPOSIT` made for another genesis fork
+version than the key's therefore fails the signing root check.
 
 Web3Signer's signing extension endpoint, commit-boost requests and the builder bid and envelope
 types have no opcode. Web3Signer answers 400 for them for an enclave key.
@@ -413,12 +425,12 @@ The signer answers a signing request in this order, and stops at the first that 
 1. The signer is initialized, or `NOT_INITIALIZED`.
 2. The body decodes, or `BAD_REQUEST`.
 3. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
-4. The network: for the types that use the request's genesis validators root, it equals the key's,
-   or `NOT_ALLOWED`.
+4. The network: unless the domain uses the key's genesis fork version, the genesis validators root
+   equals the key's, or `NOT_ALLOWED`.
 5. What the key allows: `VOLUNTARY_EXIT` needs the exits flag and `DEPOSIT` the deposits flag. A
    `SIGN_VALIDATOR_REGISTRATION` whose `registration.pubkey` is not `pubkey` is for another key. The
-   fee recipient of a registration or of proposer preferences equals the key's, when the key has
-   one. Each failure is `NOT_ALLOWED`.
+   fee recipient of a registration or of proposer preferences equals the key's, when the key is pinned to
+   a fee recipient. Each failure is `NOT_ALLOWED`.
 6. The signing root the enclave computed equals `signing_root`, or `SIGNING_ROOT_MISMATCH`.
 
 The refusals carry fixed text:

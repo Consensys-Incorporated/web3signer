@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
@@ -28,7 +29,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignBlock;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
@@ -104,13 +105,14 @@ class EnclaveClientTest {
     return root;
   }
 
-  private static SignBlock blockRequest(final byte[] pubKey, final byte[] signingRoot) {
-    return new SignBlock(
-        pubKey,
-        new byte[4],
-        new byte[32],
-        new Eth2Containers.BeaconBlockHeader(1, 2, new byte[32], new byte[32], new byte[32]),
-        signingRoot);
+  private static SignRequest blockRequest(final byte[] pubKey, final byte[] signingRoot) {
+    return new SignRequest(
+        ByteVector.of(pubKey),
+        ByteVector.zeros(4),
+        ByteVector.zeros(32),
+        new Eth2Containers.BeaconBlockHeader(
+            1, 2, ByteVector.zeros(32), ByteVector.zeros(32), ByteVector.zeros(32)),
+        ByteVector.of(signingRoot));
   }
 
   private static byte[] signature(final int i) {
@@ -680,7 +682,7 @@ class EnclaveClientTest {
                 final int requestId =
                     index == 0 && answered == 1 ? request.requestId() + 1 : request.requestId();
                 final byte[] root =
-                    SignRequests.decode(request.kind(), request.body()).signingRoot();
+                    SignRequests.decode(request.kind(), request.body()).signingRoot().toArray();
                 Frames.write(
                     connection,
                     new Frame(

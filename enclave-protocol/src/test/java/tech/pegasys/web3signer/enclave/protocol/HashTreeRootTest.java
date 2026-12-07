@@ -53,6 +53,10 @@ class HashTreeRootTest {
     return value;
   }
 
+  private static ByteVector vec(final byte[] bytes) {
+    return ByteVector.of(bytes);
+  }
+
   private long number() {
     return random.nextLong();
   }
@@ -84,8 +88,9 @@ class HashTreeRootTest {
             Bytes32.wrap(state),
             Bytes32.wrap(body));
     assertThat(
-            new Eth2Containers.BeaconBlockHeader(slot, proposer, parent, state, body)
-                .hashTreeRoot())
+            new Eth2Containers.BeaconBlockHeader(slot, proposer, vec(parent), vec(state), vec(body))
+                .hashTreeRoot()
+                .toArray())
         .isEqualTo(teku.hashTreeRoot().toArrayUnsafe());
   }
 
@@ -110,10 +115,10 @@ class HashTreeRootTest {
           new Eth2Containers.AttestationData(
               slot,
               index,
-              head,
-              new Eth2Containers.Checkpoint(sourceEpoch, sourceRoot),
-              new Eth2Containers.Checkpoint(targetEpoch, targetRoot));
-      assertThat(ours.hashTreeRoot()).isEqualTo(teku.hashTreeRoot().toArrayUnsafe());
+              vec(head),
+              new Eth2Containers.Checkpoint(sourceEpoch, vec(sourceRoot)),
+              new Eth2Containers.Checkpoint(targetEpoch, vec(targetRoot)));
+      assertThat(ours.hashTreeRoot().toArray()).isEqualTo(teku.hashTreeRoot().toArrayUnsafe());
     }
   }
 
@@ -133,7 +138,9 @@ class HashTreeRootTest {
                   UInt64.fromLongBits(timestamp),
                   keyPair.getPublicKey());
       assertThat(
-              new ValidatorRegistration(feeRecipient, gasLimit, timestamp, pubKey).hashTreeRoot())
+              new ValidatorRegistration(vec(feeRecipient), gasLimit, timestamp, vec(pubKey))
+                  .hashTreeRoot()
+                  .toArray())
           .isEqualTo(teku.hashTreeRoot().toArrayUnsafe());
     }
   }
@@ -155,8 +162,10 @@ class HashTreeRootTest {
                   Eth1Address.fromBytes(Bytes.wrap(feeRecipient)),
                   UInt64.fromLongBits(gasLimit));
       assertThat(
-              new ProposerPreferences(dependentRoot, slot, validatorIndex, feeRecipient, gasLimit)
-                  .hashTreeRoot())
+              new ProposerPreferences(
+                      vec(dependentRoot), slot, validatorIndex, vec(feeRecipient), gasLimit)
+                  .hashTreeRoot()
+                  .toArray())
           .isEqualTo(teku.hashTreeRoot().toArrayUnsafe());
     }
   }
@@ -173,9 +182,9 @@ class HashTreeRootTest {
               new Bytes4(Bytes.wrap(domainType)),
               new Bytes4(Bytes.wrap(forkVersion)),
               Bytes32.wrap(gvr));
-      final byte[] domain = Eth2Containers.domain(domainType, forkVersion, gvr);
-      assertThat(domain).isEqualTo(teku.toArrayUnsafe());
-      assertThat(Eth2Containers.signingRoot(objectRoot, domain))
+      final ByteVector domain = Eth2Containers.domain(vec(domainType), vec(forkVersion), vec(gvr));
+      assertThat(domain.toArray()).isEqualTo(teku.toArrayUnsafe());
+      assertThat(Eth2Containers.signingRoot(vec(objectRoot), domain).toArray())
           .isEqualTo(
               MISC_HELPERS.computeSigningRoot(Bytes32.wrap(objectRoot), teku).toArrayUnsafe());
     }
@@ -183,18 +192,20 @@ class HashTreeRootTest {
 
   @Test
   void recordsRoundTripThroughSsz() throws IOException {
-    final var registration = new ValidatorRegistration(bytes(20), number(), number(), bytes(48));
+    final var registration =
+        new ValidatorRegistration(vec(bytes(20)), number(), number(), vec(bytes(48)));
     final var preferences =
-        new ProposerPreferences(bytes(32), number(), number(), bytes(20), number());
+        new ProposerPreferences(vec(bytes(32)), number(), number(), vec(bytes(20)), number());
     final var attestation =
         new Eth2Containers.AttestationData(
             number(),
             number(),
-            bytes(32),
-            new Eth2Containers.Checkpoint(number(), bytes(32)),
-            new Eth2Containers.Checkpoint(number(), bytes(32)));
+            vec(bytes(32)),
+            new Eth2Containers.Checkpoint(number(), vec(bytes(32))),
+            new Eth2Containers.Checkpoint(number(), vec(bytes(32))));
     final var header =
-        new Eth2Containers.BeaconBlockHeader(number(), number(), bytes(32), bytes(32), bytes(32));
+        new Eth2Containers.BeaconBlockHeader(
+            number(), number(), vec(bytes(32)), vec(bytes(32)), vec(bytes(32)));
 
     assertThat(
             Ssz.readContainer(
@@ -228,22 +239,17 @@ class HashTreeRootTest {
   }
 
   @Test
-  void recordsCopyTheirArraysAndCheckSizes() {
-    final byte[] root = bytes(32);
-    final var checkpoint = new Eth2Containers.Checkpoint(1, root);
-    root[0] ^= 1;
-    assertThat(checkpoint.root()).isNotEqualTo(root);
-    checkpoint.root()[0] ^= 1;
-    assertThat(checkpoint.root()).isNotEqualTo(root);
-    assertThat(checkpoint).isEqualTo(new Eth2Containers.Checkpoint(1, checkpoint.root()));
-    assertThat(checkpoint.hashCode())
-        .isEqualTo(new Eth2Containers.Checkpoint(1, checkpoint.root()).hashCode());
-
-    assertThatThrownBy(() -> new Eth2Containers.Checkpoint(1, new byte[31]))
+  void recordsCheckSizes() {
+    assertThatThrownBy(() -> new Eth2Containers.Checkpoint(1, ByteVector.zeros(31)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("root is 31 bytes, expected 32");
+    assertThatThrownBy(
+            () -> new ValidatorRegistration(ByteVector.zeros(20), 1, 1, ByteVector.zeros(47)))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new ValidatorRegistration(new byte[20], 1, 1, new byte[47]))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> Eth2Containers.domain(new byte[3], new byte[4], new byte[32]))
+    assertThatThrownBy(
+            () ->
+                Eth2Containers.domain(
+                    ByteVector.zeros(3), ByteVector.zeros(4), ByteVector.zeros(32)))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

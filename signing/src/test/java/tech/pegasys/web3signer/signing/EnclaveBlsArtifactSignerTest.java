@@ -20,9 +20,11 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.signing.config.metadata.SignerOrigin;
@@ -40,8 +42,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class EnclaveBlsArtifactSignerTest {
   private final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
   private final byte[] publicKey = key.getPublicKey().toBytesCompressed().toArray();
-  private final SignObjectRoot request = FakeEnclaveSigner.signRequest(publicKey);
-  private final Bytes root = Bytes.wrap(request.signingRoot());
+  private final SignRequest request = FakeEnclaveSigner.signRequest(publicKey);
+  private final Bytes root = Bytes.wrap(request.signingRoot().toArray());
 
   @Test
   void signerIsUnavailableOnceTheEnclaveIsStopped() {
@@ -197,14 +199,13 @@ class EnclaveBlsArtifactSignerTest {
       enclave.load(
           List.of(key), KeySettings.of(new byte[32], new byte[] {1, 2, 3, 4}, false, true, null));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-      final SignObjectRoot deposit =
-          new SignObjectRoot(
-              publicKey,
-              SignType.DEPOSIT,
-              new byte[4],
-              new byte[32],
-              Bytes.random(32).toArray(),
-              Bytes.random(32).toArray());
+      final SignRequest deposit =
+          new SignRequest(
+              ByteVector.of(publicKey),
+              ByteVector.zeros(4),
+              ByteVector.zeros(32),
+              new ObjectRoot(SignType.DEPOSIT, ByteVector.of(Bytes.random(32).toArray())),
+              ByteVector.of(Bytes.random(32).toArray()));
 
       assertThatThrownBy(() -> signer.sign(deposit))
           .isExactlyInstanceOf(EnclaveException.class)

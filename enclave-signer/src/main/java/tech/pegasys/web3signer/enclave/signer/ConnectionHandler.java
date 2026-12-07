@@ -155,7 +155,7 @@ final class ConnectionHandler {
       return NOT_INITIALIZED;
     }
     final SignRequest request = SignRequests.decode(opcode, body);
-    final KeyTable.LoadedKey key = context.keys().lookup(request.pubKey());
+    final KeyTable.LoadedKey key = context.keys().lookup(request.pubKey().toArray());
     if (key == null) {
       return UNKNOWN_KEY;
     }
@@ -164,8 +164,8 @@ final class ConnectionHandler {
       Log.warn(Protocol.opcodeName(opcode) + " refused: " + refusal.get());
       return Reply.refused(Protocol.NOT_ALLOWED, refusal.get());
     }
-    final byte[] signingRoot = SignRequests.computeSigningRoot(request, key.settings());
-    if (!MessageDigest.isEqual(signingRoot, request.signingRoot())) {
+    final byte[] signingRoot = SignRequests.computeSigningRoot(request, key.settings()).toArray();
+    if (!MessageDigest.isEqual(signingRoot, request.signingRoot().toArray())) {
       Log.warn(Protocol.opcodeName(opcode) + " refused: " + ROOT_MISMATCH_MESSAGE);
       return ROOT_MISMATCH;
     }

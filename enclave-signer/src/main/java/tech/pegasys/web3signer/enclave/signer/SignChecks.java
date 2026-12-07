@@ -12,15 +12,15 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
+import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.AttestationData;
+import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.BeaconBlockHeader;
+import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ProposerPreferences;
+import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ValidatorRegistration;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignAttestation;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignBlock;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignProposerPreferences;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignValidatorRegistration;
 
-import java.util.Arrays;
 import java.util.Optional;
 
 /**
@@ -41,30 +41,23 @@ final class SignChecks {
   }
 
   private Optional<String> network(final SignRequest request, final KeySettings settings) {
-    final byte[] root =
-        switch (request) {
-          case SignBlock r -> r.genesisValidatorsRoot();
-          case SignAttestation r -> r.genesisValidatorsRoot();
-          case SignProposerPreferences r -> r.genesisValidatorsRoot();
-          // genesis domain types sign under a zero root, whatever the request carries
-          case SignObjectRoot r -> r.type().genesisDomain() ? null : r.genesisValidatorsRoot();
-          case SignValidatorRegistration r -> null;
-        };
-    return root == null || Arrays.equals(root, settings.genesisValidatorsRoot())
+    // genesis domains sign under a zero root, whatever the request carries
+    return request.payload().genesisDomain()
+            || request.genesisValidatorsRoot().equals(settings.genesisValidatorsRoot())
         ? Optional.empty()
         : Optional.of(OTHER_NETWORK);
   }
 
   private Optional<String> allowed(final SignRequest request, final KeySettings settings) {
-    return switch (request) {
-      case SignObjectRoot r -> flag(r.type().requiredFlag(), settings);
-      case SignValidatorRegistration r ->
-          !Arrays.equals(r.registration().pubKey(), r.pubKey())
+    return switch (request.payload()) {
+      case ObjectRoot p -> flag(p.type().requiredFlag(), settings);
+      case ValidatorRegistration p ->
+          !p.pubKey().equals(request.pubKey())
               ? Optional.of(ANOTHER_KEY)
-              : feeRecipient(r.registration().feeRecipient(), settings);
-      case SignProposerPreferences r -> feeRecipient(r.preferences().feeRecipient(), settings);
-      case SignBlock r -> Optional.empty();
-      case SignAttestation r -> Optional.empty();
+              : feeRecipient(p.feeRecipient(), settings);
+      case ProposerPreferences p -> feeRecipient(p.feeRecipient(), settings);
+      case BeaconBlockHeader p -> Optional.empty();
+      case AttestationData p -> Optional.empty();
     };
   }
 
@@ -79,10 +72,10 @@ final class SignChecks {
     };
   }
 
-  private Optional<String> feeRecipient(final byte[] requested, final KeySettings settings) {
+  private Optional<String> feeRecipient(final ByteVector requested, final KeySettings settings) {
     return settings
-        .feeRecipient()
-        .filter(feeRecipient -> !Arrays.equals(feeRecipient, requested))
+        .pinnedFeeRecipient()
+        .filter(pinned -> !pinned.equals(requested))
         .map(differs -> OTHER_FEE_RECIPIENT);
   }
 }

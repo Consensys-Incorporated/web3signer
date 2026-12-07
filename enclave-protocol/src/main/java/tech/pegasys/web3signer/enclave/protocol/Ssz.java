@@ -157,6 +157,10 @@ final class Ssz {
       return this;
     }
 
+    Writer vector(final ByteVector value) {
+      return vector(value.toArray(), value.size());
+    }
+
     Writer byteList(final byte[] value, final int maxSize) {
       if (value.length > maxSize) {
         throw new IllegalArgumentException(
@@ -245,6 +249,10 @@ final class Ssz {
       final byte[] value = new byte[size];
       fixed(size).get(value);
       return value;
+    }
+
+    ByteVector byteVector(final int size) throws IOException {
+      return ByteVector.of(vector(size));
     }
 
     byte[] byteList(final int maxSize) throws IOException {

@@ -28,16 +28,16 @@ public enum SignType {
   PAYLOAD_ATTESTATION_MESSAGE(7, type(0x0C), false, 0),
   VOLUNTARY_EXIT(8, type(0x04), false, KeySettings.ALLOW_VOLUNTARY_EXITS),
   DEPOSIT(9, type(0x03), true, KeySettings.ALLOW_DEPOSITS),
-  BUILDER_REQUEST_AUTH(10, new byte[] {0x0B, 0, 0, 1}, true, 0);
+  BUILDER_REQUEST_AUTH(10, ByteVector.of(new byte[] {0x0B, 0, 0, 1}), true, 0);
 
   private final int code;
-  private final byte[] domainType;
+  private final ByteVector domainType;
   private final boolean genesisDomain;
   private final int requiredFlag;
 
   SignType(
       final int code,
-      final byte[] domainType,
+      final ByteVector domainType,
       final boolean genesisDomain,
       final int requiredFlag) {
     this.code = code;
@@ -46,16 +46,16 @@ public enum SignType {
     this.requiredFlag = requiredFlag;
   }
 
-  private static byte[] type(final int firstByte) {
-    return new byte[] {(byte) firstByte, 0, 0, 0};
+  private static ByteVector type(final int firstByte) {
+    return ByteVector.of(new byte[] {(byte) firstByte, 0, 0, 0});
   }
 
   public int code() {
     return code;
   }
 
-  public byte[] domainType() {
-    return domainType.clone();
+  public ByteVector domainType() {
+    return domainType;
   }
 
   /** Whether the domain uses the key's genesis fork version and a zero root, not the request's. */

@@ -21,6 +21,7 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.bls.BLSSignature;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
@@ -29,8 +30,6 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignBlock;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
@@ -316,7 +315,7 @@ class SignerServerTest {
     final EnclaveClient client = client();
     for (final SignRequest request : everyRequestType(publicKey(key), settings)) {
       final byte[] signature = client.sign(request);
-      assertThat(verifies(key, request.signingRoot(), signature))
+      assertThat(verifies(key, request.signingRoot().toArray(), signature))
           .as(Protocol.opcodeName(request.opcode()))
           .isTrue();
     }
@@ -327,15 +326,14 @@ class SignerServerTest {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
     preload(List.of(key));
-    final SignObjectRoot right = TestSignRequests.any(publicKey(key));
-    final SignObjectRoot wrong =
-        new SignObjectRoot(
+    final SignRequest right = TestSignRequests.any(publicKey(key));
+    final SignRequest wrong =
+        new SignRequest(
             right.pubKey(),
-            right.type(),
             right.forkVersion(),
             right.genesisValidatorsRoot(),
-            right.objectRoot(),
-            TestEnvelopes.randomBytes(32));
+            right.payload(),
+            ByteVector.of(TestEnvelopes.randomBytes(32)));
     assertThatThrownBy(() -> client().sign(wrong))
         .isInstanceOfSatisfying(
             EnclaveException.class,
@@ -371,21 +369,23 @@ class SignerServerTest {
     TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
     context.initialized().set(true);
     final EnclaveClient client = client();
-    final SignBlock block = TestSignRequests.block(publicKey(key), settings);
+    final SignRequest block = TestSignRequests.block(publicKey(key), settings);
     for (final SignType type : SignType.values()) {
-      final SignObjectRoot viaSign =
-          TestSignRequests.objectRoot(publicKey(key), type, block.objectRoot(), settings);
+      final SignRequest viaSign =
+          TestSignRequests.objectRoot(
+              publicKey(key), type, block.payload().hashTreeRoot(), settings);
       final byte[] signature = client.sign(viaSign);
-      assertThat(verifies(key, viaSign.signingRoot(), signature)).as(type.name()).isTrue();
-      assertThat(verifies(key, block.signingRoot(), signature)).as(type.name()).isFalse();
+      assertThat(verifies(key, viaSign.signingRoot().toArray(), signature))
+          .as(type.name())
+          .isTrue();
+      assertThat(verifies(key, block.signingRoot().toArray(), signature)).as(type.name()).isFalse();
       // asking for the block's signing root outright is a mismatch
-      final SignObjectRoot claimingTheBlock =
-          new SignObjectRoot(
+      final SignRequest claimingTheBlock =
+          new SignRequest(
               viaSign.pubKey(),
-              type,
               viaSign.forkVersion(),
               viaSign.genesisValidatorsRoot(),
-              viaSign.objectRoot(),
+              viaSign.payload(),
               block.signingRoot());
       assertThatThrownBy(() -> client.sign(claimingTheBlock))
           .isInstanceOfSatisfying(
@@ -403,7 +403,7 @@ class SignerServerTest {
     final byte[] body = SignRequests.encode(TestSignRequests.any(publicKey(key)));
     int requestId = 1;
     for (final int code : new int[] {0, 11, 255}) {
-      body[48] = (byte) code; // the type follows the public key
+      body[84] = (byte) code; // the type follows the public key and the fork fields
       final Frame response = exchange(connection, requestId++, Protocol.SIGN, body);
       assertThat(response.kind()).isEqualTo(Protocol.BAD_REQUEST);
       assertThat(Messages.decodeErrorMessage(response.body())).contains("type");
@@ -428,7 +428,9 @@ class SignerServerTest {
       assertThat(response.kind()).isEqualTo(Protocol.OK);
       assertThat(Bytes.wrap(Messages.decodeSignature(response.body())))
           .isEqualTo(
-              BLS.sign(keys.get(i).getSecretKey(), Bytes.wrap(requests.get(i).signingRoot()))
+              BLS.sign(
+                      keys.get(i).getSecretKey(),
+                      Bytes.wrap(requests.get(i).signingRoot().toArray()))
                   .toBytesCompressed());
     }
   }

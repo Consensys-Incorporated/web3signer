@@ -79,7 +79,8 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
    */
   public BlsArtifactSignature sign(final SignRequest request) {
     checkArgument(
-        Arrays.equals(publicKey, request.pubKey()), "The request is for another key than this one");
+        Arrays.equals(publicKey, request.pubKey().toArray()),
+        "The request is for another key than this one");
     final byte[] signature;
     try {
       signature = client.sign(request);

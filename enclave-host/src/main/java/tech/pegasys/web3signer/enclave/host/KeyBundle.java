@@ -45,8 +45,10 @@ public record KeyBundle(Dek dek, Network network, List<SealedKey> keys) {
         throw new IllegalArgumentException(
             "Key bundle holds public key 0x" + pubKey + " more than once");
       }
-      if (!Arrays.equals(key.settings().genesisValidatorsRoot(), network.genesisValidatorsRoot())
-          || !Arrays.equals(key.settings().genesisForkVersion(), network.genesisForkVersion())) {
+      if (!Arrays.equals(
+              key.settings().genesisValidatorsRoot().toArray(), network.genesisValidatorsRoot())
+          || !Arrays.equals(
+              key.settings().genesisForkVersion().toArray(), network.genesisForkVersion())) {
         throw new IllegalArgumentException(
             "Key bundle holds public key 0x" + pubKey + " sealed for another network");
       }

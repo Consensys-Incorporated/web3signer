@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 
@@ -44,10 +45,10 @@ class SignChecksTest {
   private static KeySettings otherNetwork(final KeySettings settings) {
     return KeySettings.of(
         TestEnvelopes.randomBytes(32),
-        settings.genesisForkVersion(),
+        settings.genesisForkVersion().toArray(),
         settings.allowsVoluntaryExits(),
         settings.allowsDeposits(),
-        settings.feeRecipient().orElse(null));
+        settings.pinnedFeeRecipient().map(ByteVector::toArray).orElse(null));
   }
 
   @Test

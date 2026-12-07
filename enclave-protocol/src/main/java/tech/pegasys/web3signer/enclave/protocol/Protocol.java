@@ -137,7 +137,7 @@ public final class Protocol {
       case SIGN -> 149;
       case SIGN_BLOCK -> 228;
       case SIGN_ATTESTATION -> 244;
-      case SIGN_VALIDATOR_REGISTRATION -> 164;
+      case SIGN_VALIDATOR_REGISTRATION -> 200;
       case SIGN_PROPOSER_PREFERENCES -> 192;
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob

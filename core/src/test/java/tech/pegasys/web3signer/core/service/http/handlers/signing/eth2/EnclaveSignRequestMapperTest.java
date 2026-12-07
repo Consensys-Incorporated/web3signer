@@ -58,6 +58,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gl
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.phase0.BeaconBlockPhase0;
 import tech.pegasys.web3signer.core.util.DepositSigningRootUtil;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
@@ -160,9 +161,9 @@ class EnclaveSignRequestMapperTest {
     final SignRequest request =
         new EnclaveSignRequestMapper(spec).map(expected.body(), PUB_KEY, expected.root());
 
-    assertThat(Bytes.wrap(request.pubKey())).isEqualTo(PUB_KEY);
-    assertThat(Bytes.wrap(request.signingRoot())).isEqualTo(expected.root());
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+    assertThat(Bytes.wrap(request.pubKey().toArray())).isEqualTo(PUB_KEY);
+    assertThat(Bytes.wrap(request.signingRoot().toArray())).isEqualTo(expected.root());
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings).toArray()))
         .isEqualTo(expected.root());
   }
 
@@ -196,7 +197,7 @@ class EnclaveSignRequestMapperTest {
         new EnclaveSignRequestMapper(spec)
             .map(body(ATTESTATION, forkInfo, attestation), PUB_KEY, expectedRoot);
 
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings).toArray()))
         .isEqualTo(expectedRoot);
   }
 
@@ -256,9 +257,10 @@ class EnclaveSignRequestMapperTest {
   private static Bytes32 domain(final Bytes4 domainType, final Bytes4 forkVersion) {
     return Bytes32.wrap(
         Eth2Containers.domain(
-            domainType.getWrappedBytes().toArray(),
-            forkVersion.getWrappedBytes().toArray(),
-            GVR.toArray()));
+                ByteVector.of(domainType.getWrappedBytes().toArray()),
+                ByteVector.of(forkVersion.getWrappedBytes().toArray()),
+                ByteVector.of(GVR.toArray()))
+            .toArray());
   }
 
   private record RequestAndRoot(Eth2SigningRequestBody body, Bytes root) {}

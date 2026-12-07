@@ -12,13 +12,16 @@
  */
 package tech.pegasys.web3signer.enclave.protocol;
 
+import static tech.pegasys.web3signer.enclave.protocol.ByteVector.check;
+
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
+
 import java.io.IOException;
-import java.util.Arrays;
 import java.util.Objects;
 
 /**
  * The eth2 containers that the enclave signs as typed requests, with their hash tree roots, and the
- * signing root computation. Byte arrays are copied in and out, and compared by content.
+ * signing root computation.
  */
 public final class Eth2Containers {
   private static final int ROOT_SIZE = 32;
@@ -29,174 +32,130 @@ public final class Eth2Containers {
   private Eth2Containers() {}
 
   /** {@code compute_domain}: the domain type, then the first 28 bytes of the fork data root. */
-  public static byte[] domain(
-      final byte[] domainType, final byte[] forkVersion, final byte[] genesisValidatorsRoot) {
-    checkSize(domainType, VERSION_SIZE, "domainType");
-    checkSize(forkVersion, VERSION_SIZE, "forkVersion");
-    checkSize(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
+  public static ByteVector domain(
+      final ByteVector domainType,
+      final ByteVector forkVersion,
+      final ByteVector genesisValidatorsRoot) {
+    check(domainType, VERSION_SIZE, "domainType");
+    check(forkVersion, VERSION_SIZE, "forkVersion");
+    check(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
     final byte[] forkDataRoot =
-        SszHash.merkleize(SszHash.bytesChunk(forkVersion), genesisValidatorsRoot);
+        SszHash.merkleize(
+            SszHash.bytesChunk(forkVersion.toArray()), genesisValidatorsRoot.toArray());
     final byte[] domain = new byte[ROOT_SIZE];
-    System.arraycopy(domainType, 0, domain, 0, VERSION_SIZE);
+    System.arraycopy(domainType.toArray(), 0, domain, 0, VERSION_SIZE);
     System.arraycopy(forkDataRoot, 0, domain, VERSION_SIZE, ROOT_SIZE - VERSION_SIZE);
-    return domain;
+    return ByteVector.of(domain);
   }
 
   /** {@code compute_signing_root}: the root of {@code SigningData(object_root, domain)}. */
-  public static byte[] signingRoot(final byte[] objectRoot, final byte[] domain) {
-    checkSize(objectRoot, ROOT_SIZE, "objectRoot");
-    checkSize(domain, ROOT_SIZE, "domain");
-    return SszHash.merkleize(objectRoot, domain);
+  public static ByteVector signingRoot(final ByteVector objectRoot, final ByteVector domain) {
+    check(objectRoot, ROOT_SIZE, "objectRoot");
+    check(domain, ROOT_SIZE, "domain");
+    return ByteVector.of(SszHash.merkleize(objectRoot.toArray(), domain.toArray()));
   }
 
-  private static void checkSize(final byte[] value, final int size, final String name) {
-    Objects.requireNonNull(value, name);
-    if (value.length != size) {
-      throw new IllegalArgumentException(name + " is " + value.length + " bytes, expected " + size);
-    }
-  }
-
-  private static byte[] copyOf(final byte[] value, final int size, final String name) {
-    checkSize(value, size, name);
-    return value.clone();
-  }
-
-  @SuppressWarnings("ArrayRecordComponent")
   public record BeaconBlockHeader(
-      long slot, long proposerIndex, byte[] parentRoot, byte[] stateRoot, byte[] bodyRoot) {
+      long slot,
+      long proposerIndex,
+      ByteVector parentRoot,
+      ByteVector stateRoot,
+      ByteVector bodyRoot)
+      implements SignPayload {
 
     public BeaconBlockHeader {
-      parentRoot = copyOf(parentRoot, ROOT_SIZE, "parentRoot");
-      stateRoot = copyOf(stateRoot, ROOT_SIZE, "stateRoot");
-      bodyRoot = copyOf(bodyRoot, ROOT_SIZE, "bodyRoot");
+      check(parentRoot, ROOT_SIZE, "parentRoot");
+      check(stateRoot, ROOT_SIZE, "stateRoot");
+      check(bodyRoot, ROOT_SIZE, "bodyRoot");
     }
 
     @Override
-    public byte[] parentRoot() {
-      return parentRoot.clone();
+    public ByteVector hashTreeRoot() {
+      return ByteVector.of(
+          SszHash.merkleize(
+              SszHash.uint64Chunk(slot),
+              SszHash.uint64Chunk(proposerIndex),
+              parentRoot.toArray(),
+              stateRoot.toArray(),
+              bodyRoot.toArray()));
     }
 
     @Override
-    public byte[] stateRoot() {
-      return stateRoot.clone();
+    public int opcode() {
+      return Protocol.SIGN_BLOCK;
     }
 
     @Override
-    public byte[] bodyRoot() {
-      return bodyRoot.clone();
-    }
-
-    public byte[] hashTreeRoot() {
-      return SszHash.merkleize(
-          SszHash.uint64Chunk(slot),
-          SszHash.uint64Chunk(proposerIndex),
-          parentRoot,
-          stateRoot,
-          bodyRoot);
+    public ByteVector domainType() {
+      return SignRequests.BEACON_PROPOSER;
     }
 
     void encode(final Ssz.Writer out) {
-      out.uint64(slot)
-          .uint64(proposerIndex)
-          .vector(parentRoot, ROOT_SIZE)
-          .vector(stateRoot, ROOT_SIZE)
-          .vector(bodyRoot, ROOT_SIZE);
+      out.uint64(slot).uint64(proposerIndex).vector(parentRoot).vector(stateRoot).vector(bodyRoot);
     }
 
     static BeaconBlockHeader decode(final Ssz.Reader in) throws IOException {
       return new BeaconBlockHeader(
           in.uint64(),
           in.uint64(),
-          in.vector(ROOT_SIZE),
-          in.vector(ROOT_SIZE),
-          in.vector(ROOT_SIZE));
-    }
-
-    // by content: the record default compares the arrays by identity
-    @Override
-    public boolean equals(final Object other) {
-      return other instanceof BeaconBlockHeader that
-          && slot == that.slot
-          && proposerIndex == that.proposerIndex
-          && Arrays.equals(parentRoot, that.parentRoot)
-          && Arrays.equals(stateRoot, that.stateRoot)
-          && Arrays.equals(bodyRoot, that.bodyRoot);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(
-          slot,
-          proposerIndex,
-          Arrays.hashCode(parentRoot),
-          Arrays.hashCode(stateRoot),
-          Arrays.hashCode(bodyRoot));
+          in.byteVector(ROOT_SIZE),
+          in.byteVector(ROOT_SIZE),
+          in.byteVector(ROOT_SIZE));
     }
   }
 
-  @SuppressWarnings("ArrayRecordComponent")
-  public record Checkpoint(long epoch, byte[] root) {
+  public record Checkpoint(long epoch, ByteVector root) {
 
     public Checkpoint {
-      root = copyOf(root, ROOT_SIZE, "root");
+      check(root, ROOT_SIZE, "root");
     }
 
-    @Override
-    public byte[] root() {
-      return root.clone();
-    }
-
-    public byte[] hashTreeRoot() {
-      return SszHash.merkleize(SszHash.uint64Chunk(epoch), root);
+    public ByteVector hashTreeRoot() {
+      return ByteVector.of(SszHash.merkleize(SszHash.uint64Chunk(epoch), root.toArray()));
     }
 
     void encode(final Ssz.Writer out) {
-      out.uint64(epoch).vector(root, ROOT_SIZE);
+      out.uint64(epoch).vector(root);
     }
 
     static Checkpoint decode(final Ssz.Reader in) throws IOException {
-      return new Checkpoint(in.uint64(), in.vector(ROOT_SIZE));
-    }
-
-    @Override
-    public boolean equals(final Object other) {
-      return other instanceof Checkpoint that
-          && epoch == that.epoch
-          && Arrays.equals(root, that.root);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(epoch, Arrays.hashCode(root));
+      return new Checkpoint(in.uint64(), in.byteVector(ROOT_SIZE));
     }
   }
 
-  @SuppressWarnings("ArrayRecordComponent")
   public record AttestationData(
-      long slot, long index, byte[] beaconBlockRoot, Checkpoint source, Checkpoint target) {
+      long slot, long index, ByteVector beaconBlockRoot, Checkpoint source, Checkpoint target)
+      implements SignPayload {
 
     public AttestationData {
-      beaconBlockRoot = copyOf(beaconBlockRoot, ROOT_SIZE, "beaconBlockRoot");
+      check(beaconBlockRoot, ROOT_SIZE, "beaconBlockRoot");
       Objects.requireNonNull(source, "source");
       Objects.requireNonNull(target, "target");
     }
 
     @Override
-    public byte[] beaconBlockRoot() {
-      return beaconBlockRoot.clone();
+    public ByteVector hashTreeRoot() {
+      return ByteVector.of(
+          SszHash.merkleize(
+              SszHash.uint64Chunk(slot),
+              SszHash.uint64Chunk(index),
+              beaconBlockRoot.toArray(),
+              source.hashTreeRoot().toArray(),
+              target.hashTreeRoot().toArray()));
     }
 
-    public byte[] hashTreeRoot() {
-      return SszHash.merkleize(
-          SszHash.uint64Chunk(slot),
-          SszHash.uint64Chunk(index),
-          beaconBlockRoot,
-          source.hashTreeRoot(),
-          target.hashTreeRoot());
+    @Override
+    public int opcode() {
+      return Protocol.SIGN_ATTESTATION;
+    }
+
+    @Override
+    public ByteVector domainType() {
+      return SignRequests.BEACON_ATTESTER;
     }
 
     void encode(final Ssz.Writer out) {
-      out.uint64(slot).uint64(index).vector(beaconBlockRoot, ROOT_SIZE);
+      out.uint64(slot).uint64(index).vector(beaconBlockRoot);
       source.encode(out);
       target.encode(out);
     }
@@ -205,145 +164,105 @@ public final class Eth2Containers {
       return new AttestationData(
           in.uint64(),
           in.uint64(),
-          in.vector(ROOT_SIZE),
+          in.byteVector(ROOT_SIZE),
           Checkpoint.decode(in),
           Checkpoint.decode(in));
     }
-
-    @Override
-    public boolean equals(final Object other) {
-      return other instanceof AttestationData that
-          && slot == that.slot
-          && index == that.index
-          && Arrays.equals(beaconBlockRoot, that.beaconBlockRoot)
-          && source.equals(that.source)
-          && target.equals(that.target);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(slot, index, Arrays.hashCode(beaconBlockRoot), source, target);
-    }
   }
 
-  @SuppressWarnings("ArrayRecordComponent")
   public record ValidatorRegistration(
-      byte[] feeRecipient, long gasLimit, long timestamp, byte[] pubKey) {
+      ByteVector feeRecipient, long gasLimit, long timestamp, ByteVector pubKey)
+      implements SignPayload {
 
     public ValidatorRegistration {
-      feeRecipient = copyOf(feeRecipient, ADDRESS_SIZE, "feeRecipient");
-      pubKey = copyOf(pubKey, PUBLIC_KEY_SIZE, "pubKey");
+      check(feeRecipient, ADDRESS_SIZE, "feeRecipient");
+      check(pubKey, PUBLIC_KEY_SIZE, "pubKey");
     }
 
     @Override
-    public byte[] feeRecipient() {
-      return feeRecipient.clone();
+    public ByteVector hashTreeRoot() {
+      return ByteVector.of(
+          SszHash.merkleize(
+              SszHash.bytesChunk(feeRecipient.toArray()),
+              SszHash.uint64Chunk(gasLimit),
+              SszHash.uint64Chunk(timestamp),
+              SszHash.bytes48Root(pubKey.toArray())));
     }
 
     @Override
-    public byte[] pubKey() {
-      return pubKey.clone();
+    public int opcode() {
+      return Protocol.SIGN_VALIDATOR_REGISTRATION;
     }
 
-    public byte[] hashTreeRoot() {
-      return SszHash.merkleize(
-          SszHash.bytesChunk(feeRecipient),
-          SszHash.uint64Chunk(gasLimit),
-          SszHash.uint64Chunk(timestamp),
-          SszHash.bytes48Root(pubKey));
+    @Override
+    public ByteVector domainType() {
+      return SignRequests.APPLICATION_BUILDER;
+    }
+
+    @Override
+    public boolean genesisDomain() {
+      return true;
     }
 
     void encode(final Ssz.Writer out) {
-      out.vector(feeRecipient, ADDRESS_SIZE)
-          .uint64(gasLimit)
-          .uint64(timestamp)
-          .vector(pubKey, PUBLIC_KEY_SIZE);
+      out.vector(feeRecipient).uint64(gasLimit).uint64(timestamp).vector(pubKey);
     }
 
     static ValidatorRegistration decode(final Ssz.Reader in) throws IOException {
       return new ValidatorRegistration(
-          in.vector(ADDRESS_SIZE), in.uint64(), in.uint64(), in.vector(PUBLIC_KEY_SIZE));
-    }
-
-    @Override
-    public boolean equals(final Object other) {
-      return other instanceof ValidatorRegistration that
-          && gasLimit == that.gasLimit
-          && timestamp == that.timestamp
-          && Arrays.equals(feeRecipient, that.feeRecipient)
-          && Arrays.equals(pubKey, that.pubKey);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(
-          Arrays.hashCode(feeRecipient), gasLimit, timestamp, Arrays.hashCode(pubKey));
+          in.byteVector(ADDRESS_SIZE), in.uint64(), in.uint64(), in.byteVector(PUBLIC_KEY_SIZE));
     }
   }
 
-  @SuppressWarnings("ArrayRecordComponent")
   public record ProposerPreferences(
-      byte[] dependentRoot,
+      ByteVector dependentRoot,
       long proposalSlot,
       long validatorIndex,
-      byte[] feeRecipient,
-      long targetGasLimit) {
+      ByteVector feeRecipient,
+      long targetGasLimit)
+      implements SignPayload {
 
     public ProposerPreferences {
-      dependentRoot = copyOf(dependentRoot, ROOT_SIZE, "dependentRoot");
-      feeRecipient = copyOf(feeRecipient, ADDRESS_SIZE, "feeRecipient");
+      check(dependentRoot, ROOT_SIZE, "dependentRoot");
+      check(feeRecipient, ADDRESS_SIZE, "feeRecipient");
     }
 
     @Override
-    public byte[] dependentRoot() {
-      return dependentRoot.clone();
+    public ByteVector hashTreeRoot() {
+      return ByteVector.of(
+          SszHash.merkleize(
+              dependentRoot.toArray(),
+              SszHash.uint64Chunk(proposalSlot),
+              SszHash.uint64Chunk(validatorIndex),
+              SszHash.bytesChunk(feeRecipient.toArray()),
+              SszHash.uint64Chunk(targetGasLimit)));
     }
 
     @Override
-    public byte[] feeRecipient() {
-      return feeRecipient.clone();
+    public int opcode() {
+      return Protocol.SIGN_PROPOSER_PREFERENCES;
     }
 
-    public byte[] hashTreeRoot() {
-      return SszHash.merkleize(
-          dependentRoot,
-          SszHash.uint64Chunk(proposalSlot),
-          SszHash.uint64Chunk(validatorIndex),
-          SszHash.bytesChunk(feeRecipient),
-          SszHash.uint64Chunk(targetGasLimit));
+    @Override
+    public ByteVector domainType() {
+      return SignRequests.PROPOSER_PREFERENCES_DOMAIN;
     }
 
     void encode(final Ssz.Writer out) {
-      out.vector(dependentRoot, ROOT_SIZE)
+      out.vector(dependentRoot)
           .uint64(proposalSlot)
           .uint64(validatorIndex)
-          .vector(feeRecipient, ADDRESS_SIZE)
+          .vector(feeRecipient)
           .uint64(targetGasLimit);
     }
 
     static ProposerPreferences decode(final Ssz.Reader in) throws IOException {
       return new ProposerPreferences(
-          in.vector(ROOT_SIZE), in.uint64(), in.uint64(), in.vector(ADDRESS_SIZE), in.uint64());
-    }
-
-    @Override
-    public boolean equals(final Object other) {
-      return other instanceof ProposerPreferences that
-          && proposalSlot == that.proposalSlot
-          && validatorIndex == that.validatorIndex
-          && targetGasLimit == that.targetGasLimit
-          && Arrays.equals(dependentRoot, that.dependentRoot)
-          && Arrays.equals(feeRecipient, that.feeRecipient);
-    }
-
-    @Override
-    public int hashCode() {
-      return Objects.hash(
-          Arrays.hashCode(dependentRoot),
-          proposalSlot,
-          validatorIndex,
-          Arrays.hashCode(feeRecipient),
-          targetGasLimit);
+          in.byteVector(ROOT_SIZE),
+          in.uint64(),
+          in.uint64(),
+          in.byteVector(ADDRESS_SIZE),
+          in.uint64());
     }
   }
 }

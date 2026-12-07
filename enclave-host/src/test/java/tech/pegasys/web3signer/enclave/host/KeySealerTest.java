@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.bls.keystore.model.CipherParam;
 import tech.pegasys.web3signer.bls.keystore.model.CipherSpec;
 import tech.pegasys.web3signer.bls.keystore.model.Pbkdf2Param;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
@@ -133,10 +134,11 @@ class KeySealerTest {
       final KeySettings withFee = bundle.keys().get(0).settings();
       assertThat(withFee.allowsVoluntaryExits()).isTrue();
       assertThat(withFee.allowsDeposits()).isFalse();
-      assertThat(withFee.feeRecipient()).hasValue(feeRecipient);
-      assertThat(withFee.genesisValidatorsRoot()).isEqualTo(network.genesisValidatorsRoot());
-      assertThat(withFee.genesisForkVersion()).isEqualTo(network.genesisForkVersion());
-      assertThat(bundle.keys().get(1).settings().feeRecipient()).isEmpty();
+      assertThat(withFee.pinnedFeeRecipient()).hasValue(ByteVector.of(feeRecipient));
+      assertThat(withFee.genesisValidatorsRoot().toArray())
+          .isEqualTo(network.genesisValidatorsRoot());
+      assertThat(withFee.genesisForkVersion().toArray()).isEqualTo(network.genesisForkVersion());
+      assertThat(bundle.keys().get(1).settings().pinnedFeeRecipient()).isEmpty();
       assertThat(bundle.keys().get(1).settings().allowsVoluntaryExits()).isTrue();
 
       // the enclave opens each entry with its public key and settings as additional data

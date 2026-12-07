@@ -362,7 +362,7 @@ public final class KeySealer {
    * @param network the network every key is for
    * @param allowVoluntaryExits whether keys may sign voluntary exits
    * @param allowDeposits whether keys may sign deposits
-   * @param feeRecipients fee recipient by public key; a key without an entry has none
+   * @param feeRecipients fee recipient by public key, never zero; a key without an entry allows any
    */
   public record Settings(
       KeyBundle.Network network,

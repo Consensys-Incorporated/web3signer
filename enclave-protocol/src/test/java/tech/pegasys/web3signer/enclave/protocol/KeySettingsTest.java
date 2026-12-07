@@ -47,8 +47,8 @@ class KeySettingsTest {
     final KeySettings s = settings();
     assertThat(s.allowsVoluntaryExits()).isTrue();
     assertThat(s.allowsDeposits()).isFalse();
-    assertThat(s.feeRecipient()).hasValue(filled(20, 3));
-    assertThat(TestKeySettings.DEFAULT.feeRecipient()).isEmpty();
+    assertThat(s.pinnedFeeRecipient()).hasValue(ByteVector.of(filled(20, 3)));
+    assertThat(TestKeySettings.DEFAULT.pinnedFeeRecipient()).isEmpty();
     assertThat(KeySettings.of(new byte[32], new byte[4], false, true, null).allowsDeposits())
         .isTrue();
   }
@@ -59,18 +59,25 @@ class KeySettingsTest {
     encoded[36] = 8;
 
     assertThatThrownBy(() -> KeySettings.decode(encoded)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> new KeySettings(new byte[32], new byte[4], 8, new byte[20]))
+    assertThatThrownBy(
+            () ->
+                new KeySettings(ByteVector.zeros(32), ByteVector.zeros(4), 8, ByteVector.zeros(20)))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
-  void feeRecipientWithoutFlagIsRefused() {
-    final byte[] encoded = TestKeySettings.DEFAULT.encode();
-    encoded[37] = 1;
+  void zeroFeeRecipientMeansNoneIsPinned() throws IOException {
+    final KeySettings decoded = KeySettings.decode(TestKeySettings.DEFAULT.encode());
 
-    assertThatThrownBy(() -> KeySettings.decode(encoded)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> new KeySettings(new byte[32], new byte[4], 0, filled(20, 1)))
-        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(decoded.pinnedFeeRecipient()).isEmpty();
+    assertThat(decoded.feeRecipient().isZero()).isTrue();
+  }
+
+  @Test
+  void explicitZeroFeeRecipientIsRefusedByTheFactory() {
+    assertThatThrownBy(() -> KeySettings.of(new byte[32], new byte[4], false, false, new byte[20]))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("zero address");
   }
 
   @Test
@@ -88,16 +95,6 @@ class KeySettingsTest {
     assertThat(data).hasSize(105);
     assertThat(Arrays.copyOf(data, 48)).isEqualTo(pubKey);
     assertThat(Arrays.copyOfRange(data, 48, 105)).isEqualTo(settings().encode());
-  }
-
-  @Test
-  void copiesItsArraysInAndOut() {
-    final byte[] root = new byte[32];
-    final KeySettings s = KeySettings.of(root, new byte[4], false, false, null);
-    root[0] = 1;
-    s.genesisValidatorsRoot()[1] = 1;
-
-    assertThat(s.genesisValidatorsRoot()).containsOnly(0);
   }
 
   @Test

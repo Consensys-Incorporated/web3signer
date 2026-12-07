@@ -20,12 +20,9 @@ import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.BeaconBlockHeader
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.Checkpoint;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ProposerPreferences;
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.ValidatorRegistration;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignAttestation;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignBlock;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignObjectRoot;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignProposerPreferences;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignValidatorRegistration;
 
 import java.io.IOException;
 import java.util.List;
@@ -35,57 +32,48 @@ import org.junit.jupiter.api.Test;
 
 class SignRequestsTest {
   private final Random random = new Random(11);
-  private final KeySettings settings = KeySettings.of(bytes(32), bytes(4), true, true, bytes(20));
+  private final KeySettings settings =
+      KeySettings.of(bytes(32).toArray(), bytes(4).toArray(), true, true, bytes(20).toArray());
 
-  private byte[] bytes(final int size) {
+  private ByteVector bytes(final int size) {
     final byte[] value = new byte[size];
     random.nextBytes(value);
-    return value;
+    return ByteVector.of(value);
   }
 
-  private SignBlock block() {
-    return new SignBlock(
-        bytes(48),
-        bytes(4),
-        bytes(32),
+  private SignRequest request(final SignPayload payload) {
+    return new SignRequest(bytes(48), bytes(4), bytes(32), payload, bytes(32));
+  }
+
+  private SignRequest block() {
+    return request(
         new BeaconBlockHeader(
-            random.nextLong(), random.nextLong(), bytes(32), bytes(32), bytes(32)),
-        bytes(32));
+            random.nextLong(), random.nextLong(), bytes(32), bytes(32), bytes(32)));
   }
 
-  private SignAttestation attestation() {
-    return new SignAttestation(
-        bytes(48),
-        bytes(4),
-        bytes(32),
+  private SignRequest attestation() {
+    return request(
         new AttestationData(
             random.nextLong(),
             random.nextLong(),
             bytes(32),
             new Checkpoint(random.nextLong(), bytes(32)),
-            new Checkpoint(random.nextLong(), bytes(32))),
-        bytes(32));
+            new Checkpoint(random.nextLong(), bytes(32))));
   }
 
-  private SignValidatorRegistration registration() {
-    return new SignValidatorRegistration(
-        bytes(48),
-        new ValidatorRegistration(bytes(20), random.nextLong(), random.nextLong(), bytes(48)),
-        bytes(32));
+  private SignRequest registration() {
+    return request(
+        new ValidatorRegistration(bytes(20), random.nextLong(), random.nextLong(), bytes(48)));
   }
 
-  private SignProposerPreferences preferences() {
-    return new SignProposerPreferences(
-        bytes(48),
-        bytes(4),
-        bytes(32),
+  private SignRequest preferences() {
+    return request(
         new ProposerPreferences(
-            bytes(32), random.nextLong(), random.nextLong(), bytes(20), random.nextLong()),
-        bytes(32));
+            bytes(32), random.nextLong(), random.nextLong(), bytes(20), random.nextLong()));
   }
 
-  private SignObjectRoot objectRoot(final SignType type) {
-    return new SignObjectRoot(bytes(48), type, bytes(4), bytes(32), bytes(32), bytes(32));
+  private SignRequest objectRoot(final SignType type) {
+    return request(new ObjectRoot(type, bytes(32)));
   }
 
   private List<SignRequest> oneOfEach() {
@@ -100,7 +88,7 @@ class SignRequestsTest {
           .isEqualTo(request);
     }
     for (final SignType type : SignType.values()) {
-      final SignObjectRoot request = objectRoot(type);
+      final SignRequest request = objectRoot(type);
       assertThat(SignRequests.decode(Protocol.SIGN, SignRequests.encode(request)))
           .isEqualTo(request);
     }
@@ -132,7 +120,7 @@ class SignRequestsTest {
     final byte[] body = SignRequests.encode(objectRoot(SignType.DEPOSIT));
     for (final int code : new int[] {0, 11}) {
       final byte[] bad = body.clone();
-      bad[48] = (byte) code; // the type follows the public key
+      bad[84] = (byte) code; // the type follows the public key and the fork fields
       assertThatThrownBy(() -> SignRequests.decode(Protocol.SIGN, bad))
           .isInstanceOf(IOException.class);
     }
@@ -140,46 +128,64 @@ class SignRequestsTest {
 
   @Test
   void genesisDomainIgnoresRequestForkFields() {
-    final byte[] objectRoot = bytes(32);
-    final byte[] signingRoot = bytes(32);
+    final SignRequest base = objectRoot(SignType.DEPOSIT);
     for (final SignType type : new SignType[] {SignType.DEPOSIT, SignType.BUILDER_REQUEST_AUTH}) {
-      final byte[] random1 =
+      final SignPayload payload = new ObjectRoot(type, bytes(32));
+      final ByteVector random1 =
           SignRequests.computeSigningRoot(
-              new SignObjectRoot(bytes(48), type, bytes(4), bytes(32), objectRoot, signingRoot),
+              new SignRequest(bytes(48), bytes(4), bytes(32), payload, base.signingRoot()),
               settings);
-      final byte[] zeros =
+      final ByteVector zeros =
           SignRequests.computeSigningRoot(
-              new SignObjectRoot(
-                  bytes(48), type, new byte[4], new byte[32], objectRoot, signingRoot),
+              new SignRequest(
+                  bytes(48),
+                  ByteVector.zeros(4),
+                  ByteVector.zeros(32),
+                  payload,
+                  base.signingRoot()),
               settings);
       assertThat(random1).isEqualTo(zeros);
       assertThat(random1)
           .isEqualTo(
               Eth2Containers.signingRoot(
-                  objectRoot,
+                  payload.hashTreeRoot(),
                   Eth2Containers.domain(
-                      type.domainType(), settings.genesisForkVersion(), new byte[32])));
+                      type.domainType(), settings.genesisForkVersion(), ByteVector.zeros(32))));
     }
   }
 
   @Test
   void validatorRegistrationUsesApplicationBuilderWithTheGenesisForkVersion() {
-    final SignValidatorRegistration request = registration();
+    final SignRequest request = registration();
     assertThat(SignRequests.computeSigningRoot(request, settings))
         .isEqualTo(
             Eth2Containers.signingRoot(
-                request.registration().hashTreeRoot(),
+                request.payload().hashTreeRoot(),
                 Eth2Containers.domain(
-                    new byte[] {0, 0, 0, 1}, settings.genesisForkVersion(), new byte[32])));
+                    ByteVector.of(new byte[] {0, 0, 0, 1}),
+                    settings.genesisForkVersion(),
+                    ByteVector.zeros(32))));
   }
 
   @Test
-  void otherTypesUseTheRequestsForkFields() {
-    final SignObjectRoot request = objectRoot(SignType.RANDAO_REVEAL);
+  void domainTypeFollowsThePayload() {
+    assertThat(block().payload().domainType()).isEqualTo(ByteVector.zeros(4));
+    assertThat(attestation().payload().domainType())
+        .isEqualTo(ByteVector.of(new byte[] {1, 0, 0, 0}));
+    assertThat(preferences().payload().domainType())
+        .isEqualTo(ByteVector.of(new byte[] {0x0D, 0, 0, 0}));
+    assertThat(block().payload().genesisDomain()).isFalse();
+    assertThat(preferences().payload().genesisDomain()).isFalse();
+    assertThat(registration().payload().genesisDomain()).isTrue();
+  }
+
+  @Test
+  void otherPayloadsUseTheRequestsForkFields() {
+    final SignRequest request = objectRoot(SignType.RANDAO_REVEAL);
     assertThat(SignRequests.computeSigningRoot(request, settings))
         .isEqualTo(
             Eth2Containers.signingRoot(
-                request.objectRoot(),
+                request.payload().hashTreeRoot(),
                 Eth2Containers.domain(
                     SignType.RANDAO_REVEAL.domainType(),
                     request.forkVersion(),
@@ -187,22 +193,16 @@ class SignRequestsTest {
   }
 
   @Test
-  void recordsCopyAndCompareArraysByContent() throws IOException {
-    final byte[] pubKey = bytes(48);
-    final SignObjectRoot request =
-        new SignObjectRoot(
-            pubKey, SignType.RANDAO_REVEAL, bytes(4), bytes(32), bytes(32), bytes(32));
-    final byte[] before = request.pubKey();
-    pubKey[0]++;
-    assertThat(request.pubKey()).isEqualTo(before);
-    request.pubKey()[0]++;
-    assertThat(request.pubKey()).isEqualTo(before);
-    assertThat(request)
-        .hasSameHashCodeAs(SignRequests.decode(Protocol.SIGN, SignRequests.encode(request)));
+  void sizesAreChecked() {
     assertThatThrownBy(
             () ->
-                new SignObjectRoot(
-                    bytes(47), SignType.RANDAO_REVEAL, bytes(4), bytes(32), bytes(32), bytes(32)))
-        .isInstanceOf(IllegalArgumentException.class);
+                new SignRequest(
+                    bytes(47),
+                    bytes(4),
+                    bytes(32),
+                    new ObjectRoot(SignType.RANDAO_REVEAL, bytes(32)),
+                    bytes(32)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("pubKey is 47 bytes, expected 48");
   }
 }

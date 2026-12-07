@@ -19,6 +19,7 @@ import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubComm
 import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
 import tech.pegasys.web3signer.enclave.host.KeyBundle;
 import tech.pegasys.web3signer.enclave.host.KeyBundleFile;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 
 import java.io.IOException;
@@ -221,7 +222,7 @@ class CommandlineParserEnclaveTest {
         KeyBundleFile.read(dir.resolve("args.bundle.json")).keys().getFirst().settings();
     assertThat(settings.allowsVoluntaryExits()).isFalse();
     assertThat(settings.allowsDeposits()).isFalse();
-    assertThat(settings.feeRecipient()).isEmpty();
+    assertThat(settings.pinnedFeeRecipient()).isEmpty();
   }
 
   @Test
@@ -252,7 +253,8 @@ class CommandlineParserEnclaveTest {
     final KeySettings settings = KeyBundleFile.read(output).keys().getFirst().settings();
     assertThat(settings.allowsVoluntaryExits()).isTrue();
     assertThat(settings.allowsDeposits()).isTrue();
-    assertThat(settings.feeRecipient()).hasValue(HexFormat.of().parseHex("0a".repeat(20)));
+    assertThat(settings.pinnedFeeRecipient())
+        .hasValue(ByteVector.of(HexFormat.of().parseHex("0a".repeat(20))));
   }
 
   private static Stream<Arguments> malformedFeeRecipientsFiles() {
