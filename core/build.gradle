@@ -21,6 +21,7 @@ dependencies {
   implementation project(':signing')
   implementation project(':slashing-protection')
   implementation project(':bls-keystore')
+  implementation project(':enclave-protocol')
 
   implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml'
   implementation 'com.github.arteam:simple-json-rpc-server'
@@ -53,6 +54,9 @@ dependencies {
   // Test dependencies
   testImplementation (testFixtures(project(":signing")))
   testImplementation 'tech.pegasys.teku.internal:networks'
+  testImplementation 'tech.pegasys.teku.internal:spec::test-fixtures'
+  testImplementation 'tech.pegasys.teku.internal:bls::test-fixtures'
+  testImplementation 'tech.pegasys.teku.internal:kzg::test-fixtures'
   testImplementation 'io.vertx:vertx-junit5'
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-junit-jupiter'

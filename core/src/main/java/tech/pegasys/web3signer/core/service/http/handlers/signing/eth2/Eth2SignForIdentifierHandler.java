@@ -22,15 +22,14 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.teku.spec.SpecVersion;
 import tech.pegasys.teku.spec.constants.Domain;
-import tech.pegasys.teku.spec.datastructures.operations.versions.altair.SyncAggregatorSelectionDataSchema;
 import tech.pegasys.teku.spec.logic.common.util.SyncCommitteeUtil;
 import tech.pegasys.teku.spec.signatures.SigningRootUtil;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
+import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.AttestationData;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.ContributionAndProof;
-import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.SyncCommitteeContribution;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.BuilderRequestAuth;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ExecutionPayloadBid;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ExecutionPayloadEnvelope;
@@ -38,6 +37,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gl
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.core.util.DepositSigningRootUtil;
+import tech.pegasys.web3signer.signing.EnclaveSigningRefusedException;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.slashingprotection.SlashingProtection;
 
@@ -70,9 +70,11 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
   private final ObjectMapper objectMapper;
   private final Spec eth2Spec;
   private final SigningRootUtil signingRootUtil;
+  private final EnclaveSignRequestMapper enclaveSignRequestMapper;
 
   public static final int NOT_FOUND = 404;
   public static final int BAD_REQUEST = 400;
+  public static final int FORBIDDEN = 403;
   public static final int SLASHING_PROTECTION_ENFORCED = 412;
 
   public Eth2SignForIdentifierHandler(
@@ -89,6 +91,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
     this.objectMapper = objectMapper;
     this.eth2Spec = eth2Spec;
     this.signingRootUtil = new SigningRootUtil(eth2Spec);
+    this.enclaveSignRequestMapper = new EnclaveSignRequestMapper(eth2Spec);
   }
 
   @Override
@@ -117,6 +120,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       if (slashingProtection.isPresent()) {
         handleSigning(
             routingContext,
+            eth2SigningRequestBody,
             signingRoot,
             normalisedIdentifier,
             signature ->
@@ -125,6 +129,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       } else {
         handleSigning(
             routingContext,
+            eth2SigningRequestBody,
             signingRoot,
             normalisedIdentifier,
             signature -> respondWithSignature(routingContext, signature));
@@ -134,15 +139,33 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
 
   private void handleSigning(
       final RoutingContext routingContext,
+      final Eth2SigningRequestBody eth2SigningRequestBody,
       final Bytes signingRoot,
       final String normalisedIdentifier,
       final Consumer<String> signatureConsumer) {
     final Optional<String> signature;
     try {
-      signature = signerForIdentifier.sign(normalisedIdentifier, signingRoot);
+      signature =
+          signerForIdentifier.signEth2(
+              normalisedIdentifier,
+              signingRoot,
+              () ->
+                  enclaveSignRequestMapper.map(
+                      eth2SigningRequestBody,
+                      Bytes.fromHexString(normalisedIdentifier),
+                      signingRoot));
     } catch (final SignerUnavailableException e) {
       httpMetrics.getSignerUnavailableCounter().inc();
       throw e;
+    } catch (final EnclaveSigningRefusedException e) {
+      LOG.warn(
+          "Enclave signer refused {} for {}: {}",
+          eth2SigningRequestBody.type(),
+          normalisedIdentifier,
+          e.reason());
+      routingContext.fail(
+          FORBIDDEN, new ErrorResponseException("Enclave signer refused: " + e.reason(), e));
+      return;
     }
     signature.ifPresentOrElse(
         signatureConsumer,
@@ -312,7 +335,8 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
             syncAggregatorSelectionData.getSlot(),
             utils ->
                 utils.getSyncAggregatorSelectionDataSigningRoot(
-                    asInternalSyncAggregatorSelectionData(syncAggregatorSelectionData),
+                    enclaveSignRequestMapper.asInternalSyncAggregatorSelectionData(
+                        syncAggregatorSelectionData),
                     body.forkInfo().asInternalForkInfo()));
       }
       case SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF -> {
@@ -322,7 +346,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
             contributionAndProof.contribution.slot,
             utils ->
                 utils.getContributionAndProofSigningRoot(
-                    asInternalContributionAndProof(contributionAndProof),
+                    enclaveSignRequestMapper.asInternalContributionAndProof(contributionAndProof),
                     body.forkInfo().asInternalForkInfo()));
       }
       case VALIDATOR_REGISTRATION -> {
@@ -385,28 +409,6 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
         field,
         request.version());
     return specVersion;
-  }
-
-  private tech.pegasys.teku.spec.datastructures.operations.versions.altair
-          .SyncAggregatorSelectionData
-      asInternalSyncAggregatorSelectionData(
-          final SyncAggregatorSelectionData syncAggregatorSelectionData) {
-    return SyncAggregatorSelectionDataSchema.INSTANCE.create(
-        syncAggregatorSelectionData.getSlot(), syncAggregatorSelectionData.getSubcommitteeIndex());
-  }
-
-  private tech.pegasys.teku.spec.datastructures.operations.versions.altair.ContributionAndProof
-      asInternalContributionAndProof(final ContributionAndProof contributionAndProof) {
-    final tech.pegasys.teku.spec.datastructures.operations.versions.altair.SyncCommitteeContribution
-        syncCommitteeContribution =
-            SyncCommitteeContribution.asInternalSyncCommitteeContribution(
-                eth2Spec, contributionAndProof.contribution);
-    return eth2Spec
-        .getSyncCommitteeUtilRequired(contributionAndProof.contribution.slot)
-        .createContributionAndProof(
-            contributionAndProof.aggregatorIndex,
-            syncCommitteeContribution,
-            contributionAndProof.selectionProof.asInternalBLSSignature());
   }
 
   private Bytes signingRootFromSyncCommitteeUtils(
