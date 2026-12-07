@@ -54,9 +54,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -64,9 +66,10 @@ import org.apache.tuweni.bytes.Bytes48;
 import org.junit.jupiter.api.Test;
 
 /**
- * Every message encoded by {@link Messages} equals Teku's SSZ encoding of the same container, and
- * decodes back to the same values. Teku's schemas take the README limits as literals, so that a
- * {@link Protocol} constant that drifts from the README fails the samples at and past the limit.
+ * Every message encoded by {@link Messages} and every request body encoded by {@link SignRequests}
+ * equals Teku's SSZ encoding of the same container, and decodes back to the same values. Teku's
+ * schemas take the README limits as literals, so that a {@link Protocol} constant that drifts from
+ * the README fails the samples at and past the limit.
  */
 class TekuSszCompatibilityTest {
   private static final int MAX_VERSION_SIZE = 256;
@@ -259,7 +262,8 @@ class TekuSszCompatibilityTest {
 
   private static final SszByteVectorSchema<?> VERSION = SszByteVectorSchema.create(4);
   private static final SszByteVectorSchema<?> ROOT = SszByteVectorSchema.create(32);
-  private static final Spec SPEC = SpecFactory.create("mainnet");
+  // minimal has a non-zero genesis fork version, which a zero default would not reveal
+  private static final Spec SPEC = SpecFactory.create("minimal");
   private static final MiscHelpers MISC_HELPERS = SPEC.getGenesisSpec().miscHelpers();
 
   private static Bytes32 root(final byte[] value) {
@@ -397,6 +401,9 @@ class TekuSszCompatibilityTest {
             UInt64.fromLongBits(preferences.targetGasLimit()));
   }
 
+  private static final Set<SignType> GENESIS_DOMAIN_TYPES =
+      EnumSet.of(SignType.DEPOSIT, SignType.BUILDER_REQUEST_AUTH);
+
   private static Bytes4 bytes4(final byte[] value) {
     return new Bytes4(Bytes.wrap(value));
   }
@@ -418,13 +425,11 @@ class TekuSszCompatibilityTest {
 
   @Test
   void signingRootMatchesTeku() {
+    final byte[] genesisForkVersion =
+        SPEC.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArrayUnsafe();
+    assertThat(genesisForkVersion).isNotEqualTo(new byte[4]);
     final KeySettings settings =
-        KeySettings.of(
-            randomBytes(32),
-            SPEC.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArrayUnsafe(),
-            true,
-            true,
-            null);
+        KeySettings.of(randomBytes(32), genesisForkVersion, true, true, null);
     for (int i = 0; i < 5; i++) {
       final byte[] pubKey = randomBytes(48);
       final byte[] fork = randomBytes(4);
@@ -434,7 +439,7 @@ class TekuSszCompatibilityTest {
       for (final SignType type : SignType.values()) {
         final byte[] objectRoot = randomBytes(32);
         final Bytes32 domain =
-            type.genesisDomain()
+            GENESIS_DOMAIN_TYPES.contains(type)
                 ? MISC_HELPERS.computeDomain(tekuDomainType(type))
                 : MISC_HELPERS.computeDomain(tekuDomainType(type), bytes4(fork), root(gvr));
         assertThat(

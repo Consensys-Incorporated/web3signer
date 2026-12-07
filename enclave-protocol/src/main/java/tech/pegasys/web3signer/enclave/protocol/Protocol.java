@@ -12,7 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.protocol;
 
-/** Constants of the enclave signer wire protocol, version 1. */
+/** Constants of the enclave signer wire protocol, version 2. */
 public final class Protocol {
   public static final int VERSION = 2;
 
@@ -35,7 +35,7 @@ public final class Protocol {
   public static final int BAD_REQUEST = 1;
   public static final int INTERNAL_ERROR = 2;
 
-  /** Initialized, but missing the key a {@code SIGN} asked for; see {@link #NOT_INITIALIZED}. */
+  /** Initialized, but missing the key a signing request asked for; see {@link #NOT_INITIALIZED}. */
   public static final int RESOURCE_UNAVAILABLE = 3;
 
   public static final int UNSUPPORTED = 128;
@@ -46,7 +46,9 @@ public final class Protocol {
   /** A {@code LOAD_KEYS} would take the signer past {@link #MAX_KEYS}. */
   public static final int KEY_LIMIT_REACHED = 132;
 
-  /** A {@code SIGN} or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}. */
+  /**
+   * A signing request or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}.
+   */
   public static final int NOT_INITIALIZED = 133;
 
   /** A signing request the key's settings do not allow. */
