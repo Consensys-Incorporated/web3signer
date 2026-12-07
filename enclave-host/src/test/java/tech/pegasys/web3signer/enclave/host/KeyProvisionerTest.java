@@ -78,7 +78,7 @@ class KeyProvisionerTest {
   }
 
   private KeyBundle seal(final List<BLSKeyPair> keys) {
-    return new KeySealer(dev).seal(keys, TestKeySettings.SETTINGS);
+    return new KeySealer(dev).seal(keys, TestSealSettings.SETTINGS);
   }
 
   private KeyProvisioner.Result provision(final KeyBundle bundle, final KeyReleaseBroker broker) {
@@ -153,11 +153,11 @@ class KeyProvisionerTest {
   void failsWhenEveryEntryIsSealedUnderAnotherDataKey() {
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
       final KeyBundle otherDek =
-          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), TestKeySettings.SETTINGS);
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), TestSealSettings.SETTINGS);
       final KeyBundle mixed =
           new KeyBundle(
               otherDek.dek(),
-              TestKeySettings.NETWORK,
+              TestSealSettings.NETWORK,
               seal(FakeEnclaveSigner.randomKeys(3)).keys());
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
@@ -174,10 +174,10 @@ class KeyProvisionerTest {
     provision(held, dev);
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
       final KeyBundle otherDek =
-          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), TestKeySettings.SETTINGS);
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), TestSealSettings.SETTINGS);
       final List<SealedKey> entries = new ArrayList<>(held.keys());
       entries.addAll(seal(FakeEnclaveSigner.randomKeys(3)).keys());
-      final KeyBundle mixed = new KeyBundle(otherDek.dek(), TestKeySettings.NETWORK, entries);
+      final KeyBundle mixed = new KeyBundle(otherDek.dek(), TestSealSettings.NETWORK, entries);
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -196,7 +196,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle =
         new KeyBundle(
             sealed.dek(),
-            TestKeySettings.NETWORK,
+            TestSealSettings.NETWORK,
             List.of(
                 new SealedKey(first.pubKey(), first.nonce(), damaged, first.settings()),
                 sealed.keys().get(1),
@@ -216,7 +216,7 @@ class KeyProvisionerTest {
     final KeyBundle swapped =
         new KeyBundle(
             sealed.dek(),
-            TestKeySettings.NETWORK,
+            TestSealSettings.NETWORK,
             List.of(
                 new SealedKey(
                     first.pubKey(), second.nonce(), second.ciphertext(), first.settings())));

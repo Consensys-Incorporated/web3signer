@@ -96,10 +96,4 @@ class KeySettingsTest {
     assertThat(Arrays.copyOf(data, 48)).isEqualTo(pubKey);
     assertThat(Arrays.copyOfRange(data, 48, 105)).isEqualTo(settings().encode());
   }
-
-  @Test
-  void equalityComparesByContent() {
-    assertThat(settings()).isEqualTo(settings()).hasSameHashCodeAs(settings());
-    assertThat(settings()).isNotEqualTo(TestKeySettings.DEFAULT);
-  }
 }

@@ -22,9 +22,9 @@ import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
-import tech.pegasys.web3signer.enclave.protocol.SignType;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
+import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
@@ -104,23 +104,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
    * A signing request for {@code publicKey} whose root is right for a key with default settings.
    */
   public static SignRequest signRequest(final byte[] publicKey) {
-    final SignRequest unsigned =
-        new SignRequest(
-            ByteVector.of(publicKey),
-            ByteVector.zeros(4),
-            ByteVector.zeros(32),
-            new ObjectRoot(SignType.RANDAO_REVEAL, ByteVector.of(Bytes.random(32).toArray())),
-            ByteVector.zeros(32));
-    return new SignRequest(
-        unsigned.pubKey(),
-        unsigned.forkVersion(),
-        unsigned.genesisValidatorsRoot(),
-        unsigned.payload(),
-        SignRequests.computeSigningRoot(unsigned, defaultSettings()));
-  }
-
-  private static KeySettings defaultSettings() {
-    return KeySettings.of(new byte[32], new byte[4], false, false, null);
+    return TestSignRequests.any(publicKey);
   }
 
   public EnclaveAddress address() {
@@ -208,7 +192,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
    * @throws IllegalArgumentException when {@code newKeys} is empty, which the real signer refuses
    */
   public synchronized void load(final List<BLSKeyPair> newKeys) {
-    load(newKeys, defaultSettings());
+    load(newKeys, TestKeySettings.DEFAULT);
   }
 
   /**

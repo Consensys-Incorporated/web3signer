@@ -20,6 +20,7 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -54,7 +55,7 @@ class KeyBundleFileTest {
               "arn:aws:kms:us-east-1:111122223333:key/0b9c",
               Map.of("purpose", "web3signer-enclave-bls-keys"),
               filled(20, 7)),
-          TestKeySettings.NETWORK,
+          TestSealSettings.NETWORK,
           List.of(
               new SealedKey(filled(48, 1), filled(12, 2), filled(48, 3), TestKeySettings.DEFAULT),
               new SealedKey(filled(48, 4), filled(12, 5), filled(48, 6), TestKeySettings.DEFAULT)));
@@ -199,7 +200,7 @@ class KeyBundleFileTest {
         EnclaveClient client =
             EnclaveClient.create(enclave.address(), EnclaveClient.Options.DEFAULT)) {
       final Path file = dir.resolve("keys.bundle.json");
-      KeyBundleFile.write(new KeySealer(broker).seal(keys, TestKeySettings.SETTINGS), file);
+      KeyBundleFile.write(new KeySealer(broker).seal(keys, TestSealSettings.SETTINGS), file);
       // the operator, or anyone with the file, grants voluntary exits
       Files.writeString(
           file,
@@ -284,7 +285,7 @@ class KeyBundleFileTest {
   void writeReplacesAnExistingBundle(@TempDir final Path dir) throws Exception {
     final Path file = dir.resolve("keys.bundle.json");
     KeyBundleFile.write(
-        new KeyBundle(BUNDLE.dek(), TestKeySettings.NETWORK, List.of(BUNDLE.keys().getFirst())),
+        new KeyBundle(BUNDLE.dek(), TestSealSettings.NETWORK, List.of(BUNDLE.keys().getFirst())),
         file);
     KeyBundleFile.write(BUNDLE, file);
     assertThat(KeyBundleFile.read(file)).isEqualTo(BUNDLE);
@@ -354,7 +355,7 @@ class KeyBundleFileTest {
                 "arn:aws:kms:us-east-1:111122223333:key/0b9c",
                 Map.of("d", "4", "b", "2", "e", "5", "a", "1", "c", "3"),
                 filled(20, 7)),
-            TestKeySettings.NETWORK,
+            TestSealSettings.NETWORK,
             List.of());
     final String json = KeyBundleFile.toJson(bundle).replaceAll("\\s+", "");
     assertThat(json)
@@ -679,7 +680,7 @@ class KeyBundleFileTest {
                 "arn:aws:kms:us-east-1:111122223333:key/0b9c",
                 Map.of("note", "caf\u00e9", "lone", "x\ud800y"),
                 filled(20, 7)),
-            TestKeySettings.NETWORK,
+            TestSealSettings.NETWORK,
             BUNDLE.keys());
     final Path file = dir.resolve("keys.bundle.json");
     KeyBundleFile.write(bundle, file);

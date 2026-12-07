@@ -14,6 +14,8 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
+import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -23,7 +25,6 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
-import java.security.SecureRandom;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.HexFormat;
@@ -48,7 +49,6 @@ import org.bouncycastle.operator.jcajce.JcaAlgorithmParametersConverter;
 /** Test helpers: KMS-style CMS envelopes made with BouncyCastle, and sealed key entries. */
 public final class TestEnvelopes {
   public static final HexFormat HEX = HexFormat.of();
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   private TestEnvelopes() {}
 
@@ -103,9 +103,7 @@ public final class TestEnvelopes {
   }
 
   public static byte[] randomBytes(final int size) {
-    final byte[] bytes = new byte[size];
-    RANDOM.nextBytes(bytes);
-    return bytes;
+    return TestSignRequests.randomBytes(size);
   }
 
   /** {@link #seal(byte[], byte[], byte[], KeySettings)} with the default settings. */

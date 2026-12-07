@@ -12,6 +12,7 @@
  */
 
 apply plugin: 'java-library'
+apply plugin: 'java-test-fixtures'
 
 jar {
   archiveBaseName = 'web3signer-enclave-protocol'

@@ -46,6 +46,7 @@ dependencies {
   runtimeOnly 'software.amazon.awssdk:ssooidc'
   runtimeOnly 'tech.pegasys:jblst'
 
+  testImplementation(testFixtures(project(':enclave-protocol')))
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-core'
   testImplementation 'org.mockito:mockito-junit-jupiter'

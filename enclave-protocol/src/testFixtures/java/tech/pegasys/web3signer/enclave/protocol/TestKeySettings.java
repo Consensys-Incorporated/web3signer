@@ -10,13 +10,12 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package tech.pegasys.web3signer.enclave.signer;
-
-import tech.pegasys.web3signer.enclave.protocol.KeySettings;
+package tech.pegasys.web3signer.enclave.protocol;
 
 /** Settings for tests that don't care about them. */
-final class TestKeySettings {
-  static final KeySettings DEFAULT = KeySettings.of(new byte[32], new byte[4], false, false, null);
+public final class TestKeySettings {
+  public static final KeySettings DEFAULT =
+      KeySettings.of(new byte[32], new byte[4], false, false, null);
 
   private TestKeySettings() {}
 }

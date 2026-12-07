@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.protocol.KeySettings;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable.OpenedKey;

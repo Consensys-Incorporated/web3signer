@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,7 +46,7 @@ class KeyBundleTest {
 
   @Test
   void needsADek() {
-    assertThatThrownBy(() -> new KeyBundle(null, TestKeySettings.NETWORK, List.of()))
+    assertThatThrownBy(() -> new KeyBundle(null, TestSealSettings.NETWORK, List.of()))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("dek");
   }
@@ -56,7 +57,7 @@ class KeyBundleTest {
             () ->
                 new KeyBundle(
                     DEK,
-                    TestKeySettings.NETWORK,
+                    TestSealSettings.NETWORK,
                     List.of(sealedKey(1), sealedKey(4), sealedKey(1))))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Key bundle holds public key 0x" + "01".repeat(48) + " more than once");
@@ -86,7 +87,7 @@ class KeyBundleTest {
 
   @Test
   void allowsNoKeys() {
-    assertThat(new KeyBundle(DEK, TestKeySettings.NETWORK, List.of()).keys()).isEmpty();
+    assertThat(new KeyBundle(DEK, TestSealSettings.NETWORK, List.of()).keys()).isEmpty();
   }
 
   @Test
@@ -164,7 +165,7 @@ class KeyBundleTest {
     final KeyBundle bundle =
         new KeyBundle(
             new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, context, wrapped),
-            TestKeySettings.NETWORK,
+            TestSealSettings.NETWORK,
             keys);
 
     wrapped[0] = 0;
@@ -181,7 +182,7 @@ class KeyBundleTest {
     final KeyBundle bundle =
         new KeyBundle(
             DEK,
-            TestKeySettings.NETWORK,
+            TestSealSettings.NETWORK,
             List.of(
                 sealedKey(1),
                 new SealedKey(pubKey, filled(12, 2), filled(48, 3), TestKeySettings.DEFAULT)));
@@ -196,9 +197,9 @@ class KeyBundleTest {
 
   @Test
   void bundlesWithTheSameContentAreEqual() {
-    assertThat(new KeyBundle(DEK, TestKeySettings.NETWORK, List.of(sealedKey(1), sealedKey(4))))
+    assertThat(new KeyBundle(DEK, TestSealSettings.NETWORK, List.of(sealedKey(1), sealedKey(4))))
         .isEqualTo(
-            new KeyBundle(DEK, TestKeySettings.NETWORK, List.of(sealedKey(1), sealedKey(4))));
+            new KeyBundle(DEK, TestSealSettings.NETWORK, List.of(sealedKey(1), sealedKey(4))));
   }
 
   @ParameterizedTest
@@ -240,7 +241,7 @@ class KeyBundleTest {
     assertThatThrownBy(() -> new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("wrapped");
-    assertThatThrownBy(() -> new KeyBundle(DEK, TestKeySettings.NETWORK, null))
+    assertThatThrownBy(() -> new KeyBundle(DEK, TestSealSettings.NETWORK, null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("keys");
     assertThatThrownBy(() -> new KeyReleaseBroker.DataKey(null, DEK))

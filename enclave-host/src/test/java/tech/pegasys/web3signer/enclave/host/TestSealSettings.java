@@ -10,11 +10,15 @@
  * an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations under the License.
  */
-package tech.pegasys.web3signer.enclave.protocol;
+package tech.pegasys.web3signer.enclave.host;
 
-/** Settings for tests that don't care about them. */
-final class TestKeySettings {
-  static final KeySettings DEFAULT = KeySettings.of(new byte[32], new byte[4], false, false, null);
+import java.util.Map;
 
-  private TestKeySettings() {}
+/** The network and seal settings that host tests use when they do not care. */
+final class TestSealSettings {
+  static final KeyBundle.Network NETWORK = new KeyBundle.Network(new byte[32], new byte[4]);
+  static final KeySealer.Settings SETTINGS =
+      new KeySealer.Settings(NETWORK, false, false, Map.of());
+
+  private TestSealSettings() {}
 }
