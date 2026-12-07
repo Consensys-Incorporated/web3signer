@@ -145,7 +145,10 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
   }
 
-  /** Answers the next signing request with {@code result} and {@code message}, once. */
+  /**
+   * Answers the next request for a key the fake holds with {@code result} and {@code message},
+   * once.
+   */
   public void refuseNext(final int result, final String message) {
     nextRefusal.set(new Refusal(result, message));
   }

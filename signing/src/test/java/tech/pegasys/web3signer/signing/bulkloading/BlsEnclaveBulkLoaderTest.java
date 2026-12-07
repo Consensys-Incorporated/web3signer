@@ -55,7 +55,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 class BlsEnclaveBulkLoaderTest {
-  private static BlsArtifactSignature signRequestThrough(final ArtifactSigner signer) {
+  private BlsArtifactSignature signRequestThrough(final ArtifactSigner signer) {
     final byte[] publicKey = Bytes.fromHexString(signer.getIdentifier()).toArrayUnsafe();
     return ((EnclaveBlsArtifactSigner) signer).sign(FakeEnclaveSigner.signRequest(publicKey));
   }

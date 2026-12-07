@@ -24,6 +24,7 @@ import java.lang.foreign.MemorySegment;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -38,23 +39,22 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 class SignLatencyBenchmark {
   private static final int WARM_UP = 2_000;
   private static final int REQUESTS = 20_000;
-  private static final byte[] FEE_RECIPIENT = new byte[20];
 
   @Test
   void printLatencies() throws Exception {
     final BLSKeyPair key = TestKeys.random(1).get(0);
     final byte[] pubKey = key.getPublicKey().toBytesCompressed().toArrayUnsafe();
-    FEE_RECIPIENT[0] = 1;
+    final byte[] feeRecipient = new byte[20];
+    feeRecipient[0] = 1;
     final KeySettings settings =
-        KeySettings.of(new byte[32], new byte[4], true, true, FEE_RECIPIENT);
+        KeySettings.of(new byte[32], new byte[4], true, true, feeRecipient);
 
     try (InProcessEnclaveSigner signer = new InProcessEnclaveSigner();
         EnclaveClient client =
             EnclaveClient.create(
                 signer.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
         Arena arena = Arena.ofConfined()) {
-      TestKeys.load(
-          signer.context().keys(), signer.context().blst(), java.util.List.of(key), settings);
+      TestKeys.load(signer.context().keys(), signer.context().blst(), List.of(key), settings);
       signer.context().initialized().set(true);
 
       final Map<String, Supplier<SignRequest>> cases = new LinkedHashMap<>();
@@ -62,10 +62,10 @@ class SignLatencyBenchmark {
       cases.put("SIGN_ATTESTATION", () -> TestSignRequests.attestation(pubKey, settings));
       cases.put(
           "SIGN_VALIDATOR_REGISTRATION",
-          () -> TestSignRequests.registration(pubKey, FEE_RECIPIENT, settings));
+          () -> TestSignRequests.registration(pubKey, feeRecipient, settings));
       cases.put(
           "SIGN_PROPOSER_PREFERENCES",
-          () -> TestSignRequests.preferences(pubKey, FEE_RECIPIENT, settings));
+          () -> TestSignRequests.preferences(pubKey, feeRecipient, settings));
       for (final SignType type : SignType.values()) {
         cases.put("SIGN " + type, () -> TestSignRequests.objectRoot(pubKey, type, settings));
       }
@@ -86,7 +86,7 @@ class SignLatencyBenchmark {
     }
   }
 
-  private static long[] measure(final Runnable call) {
+  private long[] measure(final Runnable call) {
     // the call counts itself: warm-up first, then the timed requests
     for (int i = 0; i < WARM_UP; i++) {
       call.run();
@@ -100,7 +100,7 @@ class SignLatencyBenchmark {
     return nanos;
   }
 
-  private static void print(final String name, final long[] nanos) {
+  private void print(final String name, final long[] nanos) {
     final long[] sorted = nanos.clone();
     Arrays.sort(sorted);
     final double mean = Arrays.stream(nanos).average().orElseThrow() / 1_000.0;
