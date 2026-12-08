@@ -86,6 +86,8 @@ public final class Protocol {
   // Field sizes and limits
   public static final int PUBLIC_KEY_SIZE = 48;
   public static final int SIGNING_ROOT_SIZE = 32;
+  public static final int ROOT_SIZE = 32;
+  public static final int FORK_VERSION_SIZE = 4;
   public static final int SIGNATURE_SIZE = 96;
   public static final int SECRET_KEY_SIZE = 32;
   public static final int DEK_SIZE = 32;

@@ -135,14 +135,7 @@ final class Ssz {
 
     /** Any {@code long} is a valid value: it is read as unsigned. */
     Writer uint64(final long value) {
-      final byte[] bytes = new byte[8];
-      for (int i = 0; i < 8; i++) {
-        bytes[i] = (byte) (value >>> (8 * i));
-      }
-      requireFixed();
-      fixed.add(bytes);
-      fixedLength += 8;
-      return this;
+      return uint(value, 8);
     }
 
     /** A byte vector of exactly {@code size} bytes. */
@@ -171,7 +164,8 @@ final class Ssz {
     }
 
     private Writer uint(final long value, final int size) {
-      if (value < 0 || value >= 1L << (8 * size)) {
+      // every long is a valid uint64, and 1L << 64 is not 2^64 but 1
+      if (size < 8 && (value < 0 || value >= 1L << (8 * size))) {
         throw new IllegalArgumentException("uint" + 8 * size + " out of range: " + value);
       }
       requireFixed();

@@ -13,7 +13,9 @@
 package tech.pegasys.web3signer.enclave.protocol;
 
 import static tech.pegasys.web3signer.enclave.protocol.ByteVector.check;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.FORK_VERSION_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.ROOT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
 
 import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.AttestationData;
@@ -28,12 +30,7 @@ import java.util.Objects;
  * caller expects, which the enclave checks against its own.
  */
 public final class SignRequests {
-  private static final int FORK_VERSION_SIZE = 4;
-  private static final int ROOT_SIZE = 32;
   private static final ByteVector ZERO_ROOT = ByteVector.zeros(ROOT_SIZE);
-
-  static final ByteVector BEACON_PROPOSER = ByteVector.of(new byte[] {0, 0, 0, 0});
-  static final ByteVector BEACON_ATTESTER = ByteVector.of(new byte[] {1, 0, 0, 0});
 
   private SignRequests() {}
 

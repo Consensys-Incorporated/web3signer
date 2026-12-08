@@ -13,6 +13,8 @@
 package tech.pegasys.web3signer.enclave.protocol;
 
 import static tech.pegasys.web3signer.enclave.protocol.ByteVector.check;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.FORK_VERSION_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.ROOT_SIZE;
 
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
 
@@ -24,8 +26,9 @@ import java.util.Objects;
  * signing root computation.
  */
 public final class Eth2Containers {
-  private static final int ROOT_SIZE = 32;
-  private static final int VERSION_SIZE = 4;
+  private static final int DOMAIN_TYPE_SIZE = 4;
+  private static final ByteVector BEACON_PROPOSER = ByteVector.of(new byte[] {0, 0, 0, 0});
+  private static final ByteVector BEACON_ATTESTER = ByteVector.of(new byte[] {1, 0, 0, 0});
 
   private Eth2Containers() {}
 
@@ -34,15 +37,15 @@ public final class Eth2Containers {
       final ByteVector domainType,
       final ByteVector forkVersion,
       final ByteVector genesisValidatorsRoot) {
-    check(domainType, VERSION_SIZE, "domainType");
-    check(forkVersion, VERSION_SIZE, "forkVersion");
+    check(domainType, DOMAIN_TYPE_SIZE, "domainType");
+    check(forkVersion, FORK_VERSION_SIZE, "forkVersion");
     check(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
     final byte[] forkDataRoot =
         SszHash.merkleize(
             SszHash.bytesChunk(forkVersion.toArray()), genesisValidatorsRoot.toArray());
     final byte[] domain = new byte[ROOT_SIZE];
-    System.arraycopy(domainType.toArray(), 0, domain, 0, VERSION_SIZE);
-    System.arraycopy(forkDataRoot, 0, domain, VERSION_SIZE, ROOT_SIZE - VERSION_SIZE);
+    System.arraycopy(domainType.toArray(), 0, domain, 0, DOMAIN_TYPE_SIZE);
+    System.arraycopy(forkDataRoot, 0, domain, DOMAIN_TYPE_SIZE, ROOT_SIZE - DOMAIN_TYPE_SIZE);
     return ByteVector.of(domain);
   }
 
@@ -85,7 +88,7 @@ public final class Eth2Containers {
 
     @Override
     public ByteVector domainType() {
-      return SignRequests.BEACON_PROPOSER;
+      return BEACON_PROPOSER;
     }
 
     void encode(final Ssz.Writer out) {
@@ -149,7 +152,7 @@ public final class Eth2Containers {
 
     @Override
     public ByteVector domainType() {
-      return SignRequests.BEACON_ATTESTER;
+      return BEACON_ATTESTER;
     }
 
     void encode(final Ssz.Writer out) {
