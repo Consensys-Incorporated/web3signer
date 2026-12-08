@@ -29,7 +29,7 @@ jobs:
       # Serves the AWS Secrets Manager and KMS tests without AWS credentials. The image's own
       # healthcheck gates the job until the gateway answers.
       ministack:
-        image: ministackorg/ministack:1.5.33@sha256:b58186186515a372798ccf0ca9975c295db219b5a811975337d6967b968e07b4
+        image: ministackorg/ministack:1.5.46@sha256:bdd080baba64f2062a512dac90398006460ce3a529b348681537a1c32efe36c0
         ports:
           - 4566:4566
     steps:
@@ -443,9 +443,9 @@ jobs:
       # 409 (entry already logged, e.g. a POST retried after a slow response). cosign v3.1.4
       # (sigstore-go v1.3.0) fetches the existing entry instead.
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
 
       - name: Sign manifest with keyless cosign (Sigstore OIDC)
         env:
