@@ -15,6 +15,8 @@ package tech.pegasys.web3signer.enclave.transport;
 import java.io.Closeable;
 import java.io.EOFException;
 import java.io.IOException;
+import java.util.Optional;
+import javax.net.ssl.SSLSession;
 
 /**
  * A blocking byte stream to or from an enclave signer. One thread at a time reads and writes;
@@ -32,6 +34,20 @@ public interface Connection extends Closeable {
 
   /** Writes all bytes, as one write to the transport where it allows. */
   void write(byte[] buffer, int offset, int length) throws IOException;
+
+  /**
+   * Writes head then tail. A transport that frames its writes, such as TLS, sends them as one
+   * record where they fit.
+   */
+  default void write(final byte[] head, final byte[] tail) throws IOException {
+    write(head, 0, head.length);
+    write(tail, 0, tail.length);
+  }
+
+  /** The TLS session of this connection, or empty when it is not a TLS connection. */
+  default Optional<SSLSession> tlsSession() {
+    return Optional.empty();
+  }
 
   /** Reads exactly {@code length} bytes. Throws {@link EOFException} at the end of the stream. */
   default void readFully(final byte[] buffer, final int offset, final int length)
