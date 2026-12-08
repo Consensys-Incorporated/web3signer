@@ -24,6 +24,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import tech.pegasys.web3signer.enclave.host.EnclaveHostException;
 import tech.pegasys.web3signer.enclave.host.KeyBundle;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
@@ -785,5 +786,38 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.accountRootOf(arn))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Not a KMS key ARN: " + arn);
+  }
+
+  // ------------------------------------------------------------------ nonce
+
+  private static final byte[] NONCE = TestAttestationDocuments.filled(32, 0x11);
+  private static final byte[] USER_DATA = TestAttestationDocuments.filled(91, 0x22);
+
+  @Test
+  void theNonceCheckPassesWhenTheDocumentCarriesTheNonce() {
+    broker.checkNonce(evidence(TestAttestationDocuments.document(NONCE, USER_DATA)), NONCE);
+    verifyNoInteractions(kms);
+  }
+
+  @Test
+  void theNonceCheckFailsOnAnotherNonceOrNone() {
+    final String message =
+        "The enclave's attestation document does not carry this provisioning's nonce";
+    final Evidence evidence = evidence(TestAttestationDocuments.document(NONCE, USER_DATA));
+    final byte[] otherNonce = TestAttestationDocuments.filled(32, 0x12);
+    assertThatThrownBy(() -> broker.checkNonce(evidence, otherNonce))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(message);
+    final Evidence noNonce = evidence(TestAttestationDocuments.document(null, USER_DATA));
+    assertThatThrownBy(() -> broker.checkNonce(noNonce, NONCE))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(message);
+  }
+
+  @Test
+  void theNonceCheckRefusesADocumentThatDoesNotParse() {
+    assertThatThrownBy(() -> broker.checkNonce(evidence(new byte[] {1, 2}), NONCE))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Attestation document is not valid CBOR: ");
   }
 }

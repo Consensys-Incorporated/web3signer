@@ -194,6 +194,10 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
     }
   }
 
+  /** Accepts any nonce: dev evidence proves nothing. */
+  @Override
+  public void checkNonce(final Evidence evidence, final byte[] nonce) {}
+
   /** Always fails: anyone with the master key can open the data key, with no evidence. */
   @Override
   public void assertEvidenceRequired(final KeyBundle.Dek dek) {

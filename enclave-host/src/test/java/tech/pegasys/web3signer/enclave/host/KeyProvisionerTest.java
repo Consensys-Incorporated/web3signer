@@ -103,6 +103,28 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void checksTheNonceAfterTheReleaseWithAFreshNonceEachTime() {
+    try (TestBroker broker = new TestBroker(dev)) {
+      provision(seal(FakeEnclaveSigner.randomKeys(1)), broker);
+      provision(seal(FakeEnclaveSigner.randomKeys(1)), broker);
+      assertThat(broker.nonceChecks).hasSize(2);
+      final NonceCheck first = broker.nonceChecks.get(0);
+      assertThat(first.releasesBefore()).isEqualTo(1);
+      assertThat(first.nonce()).hasSize(32).isNotEqualTo(broker.nonceChecks.get(1).nonce());
+    }
+  }
+
+  @Test
+  void aFailedNonceCheckStopsBeforeTheDataKeyReachesTheEnclave() {
+    try (TestBroker broker = new TestBroker(dev)) {
+      broker.nonceCheckFailure = new EnclaveHostException("not this provisioning's nonce");
+      assertThatThrownBy(() -> provision(seal(FakeEnclaveSigner.randomKeys(1)), broker))
+          .isSameAs(broker.nonceCheckFailure);
+    }
+    assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
   void addsToTheKeysAlreadyLoaded() {
     provision(seal(FakeEnclaveSigner.randomKeys(2)), dev);
     assertThat(provision(seal(FakeEnclaveSigner.randomKeys(3)), dev).enclaveKeyCount()).hasValue(5);
@@ -450,14 +472,20 @@ class KeyProvisionerTest {
     return EnclaveClient.create(EnclaveAddress.tcp("127.0.0.1", 1), EnclaveClient.Options.DEFAULT);
   }
 
+  /** A call of {@link KeyReleaseBroker#checkNonce}, after so many releases. */
+  @SuppressWarnings("ArrayRecordComponent")
+  private record NonceCheck(int releasesBefore, byte[] nonce) {}
+
   /** Delegates to a real broker, with overrides for the checks under test. */
   private static final class TestBroker implements KeyReleaseBroker {
     private final KeyReleaseBroker delegate;
     private KeyBundle.Provider provider;
     private Integer platform;
     private RuntimeException policyFailure;
+    private RuntimeException nonceCheckFailure;
     private int policyChecks;
     private int releases;
+    private final List<NonceCheck> nonceChecks = new ArrayList<>();
 
     TestBroker(final KeyReleaseBroker delegate) {
       this.delegate = delegate;
@@ -487,6 +515,15 @@ class KeyProvisionerTest {
     public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
       releases++;
       return delegate.release(dek, evidence);
+    }
+
+    @Override
+    public void checkNonce(final Evidence evidence, final byte[] nonce) {
+      nonceChecks.add(new NonceCheck(releases, nonce.clone()));
+      if (nonceCheckFailure != null) {
+        throw nonceCheckFailure;
+      }
+      delegate.checkNonce(evidence, nonce);
     }
 
     @Override
