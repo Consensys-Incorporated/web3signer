@@ -20,6 +20,7 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
@@ -173,10 +174,30 @@ class EnclaveBlsArtifactSignerTest {
   }
 
   @Test
-  void mismatchIsAnEnclaveException() {
+  void notAllowedBecomesRefusedWithReason() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
+      enclave.refuseNext(Protocol.NOT_ALLOWED, "voluntary exits are not allowed for this key");
+      final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
+
+      assertThatThrownBy(() -> signer.sign(request))
+          .isExactlyInstanceOf(EnclaveSigningRefusedException.class)
+          .hasMessageContaining("voluntary exits are not allowed for this key")
+          .satisfies(
+              e ->
+                  assertThat(((EnclaveSigningRefusedException) e).reason())
+                      .isEqualTo("voluntary exits are not allowed for this key"));
+    }
+  }
+
+  @Test
+  void mismatchIsAnEnclaveException() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        EnclaveClient client = client(enclave.address(), 2000)) {
+      // sealed with a genesis fork version the request's root was not computed for
+      enclave.load(
+          List.of(key), KeySettings.of(new byte[32], new byte[] {1, 2, 3, 4}, false, true));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
       final SignRequest deposit =
           new SignRequest(

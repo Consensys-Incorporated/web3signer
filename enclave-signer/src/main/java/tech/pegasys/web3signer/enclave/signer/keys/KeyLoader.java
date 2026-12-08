@@ -37,10 +37,10 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Loads sealed keys into a {@link KeyTable}. An entry is opened with AES-256-GCM under the data key
- * with its public key as additional data, then {@code blst_sk_check}, then the public key derived
- * from the secret must equal the entry's. Opened scalars are collected in a staging segment and go
- * into the table in one call, so that a batch is added whole or not at all. The staging segment,
- * the plaintext and the data key's cipher state are wiped when the load ends.
+ * with its public key and settings as additional data, then {@code blst_sk_check}, then the public
+ * key derived from the secret must equal the entry's. Opened scalars are collected in a staging
+ * segment and go into the table in one call, so that a batch is added whole or not at all. The
+ * staging segment, the plaintext and the data key's cipher state are wiped when the load ends.
  *
  * <p>One {@link Cipher} serves every entry. Each {@code init} gets a new nonce and the same key,
  * for which the JDK keeps the expanded key schedule instead of computing it again. A new cipher per
@@ -114,7 +114,7 @@ public final class KeyLoader {
         duplicates++;
       } else if (open(entry, scalar)) {
         seen.add(publicKey);
-        opened.add(new OpenedKey(entry.pubKey(), scalar));
+        opened.add(new OpenedKey(entry.pubKey(), scalar, entry.settings()));
       } else {
         rejected++;
       }
@@ -152,7 +152,8 @@ public final class KeyLoader {
     try {
       lastNonce = key.nonce();
       gcm.init(Cipher.DECRYPT_MODE, dek, new GCMParameterSpec(128, lastNonce));
-      gcm.updateAAD(key.pubKey());
+      // the settings travel in the clear, so an edit to them must fail the tag
+      gcm.updateAAD(key.settings().additionalData(key.pubKey()));
       // 32 bytes of ciphertext and the tag give exactly 32 bytes, or an exception
       gcm.doFinal(key.ciphertext(), 0, SEALED_CIPHERTEXT_SIZE, secret, 0);
       blst.scalarFromBigEndian(secret, scalar);

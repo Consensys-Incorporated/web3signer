@@ -70,7 +70,8 @@ public final class Protocol {
    */
   public static final int UNAUTHORIZED = 135;
 
-  // 136 is reserved
+  /** A signing request the key's settings do not allow. */
+  public static final int NOT_ALLOWED = 136;
 
   /** The signing root of a request differs from the one the enclave computed. */
   public static final int SIGNING_ROOT_MISMATCH = 137;
@@ -123,8 +124,9 @@ public final class Protocol {
 
   public static final int SEALED_NONCE_SIZE = 12;
   public static final int SEALED_CIPHERTEXT_SIZE = 48;
+  public static final int KEY_SETTINGS_SIZE = 37;
   public static final int SEALED_KEY_SIZE =
-      PUBLIC_KEY_SIZE + SEALED_NONCE_SIZE + SEALED_CIPHERTEXT_SIZE;
+      PUBLIC_KEY_SIZE + SEALED_NONCE_SIZE + SEALED_CIPHERTEXT_SIZE + KEY_SETTINGS_SIZE;
 
   /** Largest DER trust certificate of {@code LOAD_TRUST}. */
   public static final int MAX_CERTIFICATE_SIZE = 4096;
@@ -193,6 +195,7 @@ public final class Protocol {
       case NOT_INITIALIZED -> "NOT_INITIALIZED";
       case TRUST_REJECTED -> "TRUST_REJECTED";
       case UNAUTHORIZED -> "UNAUTHORIZED";
+      case NOT_ALLOWED -> "NOT_ALLOWED";
       case SIGNING_ROOT_MISMATCH -> "SIGNING_ROOT_MISMATCH";
       default -> "RESULT_" + result;
     };

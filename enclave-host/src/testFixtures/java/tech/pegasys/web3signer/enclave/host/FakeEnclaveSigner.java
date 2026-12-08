@@ -51,7 +51,8 @@ import org.bouncycastle.cms.jcajce.JceKeyTransEnvelopedRecipient;
  * A dev platform enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS},
  * {@code GET_EVIDENCE}, {@code UNWRAP_DEK} and {@code LOAD_KEYS}. It does the same crypto as the
  * real one: a fresh RSA release key per {@code GET_EVIDENCE}, a CMS unwrap of the data key, and an
- * AES-GCM open of each sealed key, checked against its public key.
+ * AES-GCM open of each sealed key, with its public key and settings as additional data, checked
+ * against its public key.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -271,7 +272,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     private BLSSecretKey open(final SealedKey entry) {
       try (AesGcm gcm = new AesGcm(dek)) {
         final byte[] secret =
-            gcm.open(entry.pubKey(), new AesGcm.Sealed(entry.nonce(), entry.ciphertext()));
+            gcm.open(
+                entry.settings().additionalData(entry.pubKey()),
+                new AesGcm.Sealed(entry.nonce(), entry.ciphertext()));
         final BLSSecretKey key = BLSSecretKey.fromBytes(Bytes32.wrap(secret));
         final boolean matches =
             !key.toBytes().isZero()

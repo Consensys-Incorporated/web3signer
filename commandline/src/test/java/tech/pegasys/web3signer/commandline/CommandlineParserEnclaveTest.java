@@ -17,6 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
 import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
+import tech.pegasys.web3signer.enclave.host.KeyBundle;
+import tech.pegasys.web3signer.enclave.host.KeyBundleFile;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -31,10 +34,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -43,10 +48,13 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 class CommandlineParserEnclaveTest {
+  private static final String GENESIS_VALIDATORS_ROOT = "0x" + "11".repeat(32);
+
   private final StringWriter commandOutput = new StringWriter();
   private final StringWriter commandError = new StringWriter();
   private final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
@@ -87,6 +95,8 @@ class CommandlineParserEnclaveTest {
             parser.parseCommandLine(
                 "enclave",
                 "seal",
+                "--network=mainnet",
+                "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
                 "--platform=dev",
                 "--dev-master-key-file=" + masterKeyFile(),
                 "--raw-keys-file=" + raw,
@@ -147,107 +157,177 @@ class CommandlineParserEnclaveTest {
         .contains("--dev-master-key-file is required for a bundle sealed with --platform=dev");
   }
 
-  @Test
-  void sealForTheDevPlatformNeedsAMasterKey() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--platform=dev",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--dev-master-key-file is required for --platform=dev");
+  private List<String> sealArgs(final String... extra) throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw-for-args.txt"), "11".repeat(32));
+    final List<String> args =
+        new ArrayList<>(
+            List.of(
+                "enclave",
+                "seal",
+                "--platform=dev",
+                "--dev-master-key-file=" + masterKeyFile(),
+                "--raw-keys-file=" + raw,
+                "--output=" + dir.resolve("args.bundle.json")));
+    args.addAll(List.of(extra));
+    return args;
   }
 
   @Test
-  void sealNeedsARegionForAKmsAlias() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
+  void sealRequiresNetworkAndGenesisValidatorsRoot() throws IOException {
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs("--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT)
+                    .toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString()).contains("Missing required option: '--network=<NETWORK>'");
+
+    assertThat(parser.parseCommandLine(sealArgs("--network=mainnet").toArray(String[]::new)))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--genesis-validators-root=<ROOT>'");
+    assertThat(dir.resolve("args.bundle.json")).doesNotExist();
+  }
+
+  @ParameterizedTest
+  @CsvSource({"mainnet,00000000", "hoodi,10000910"})
+  void sealTakesGenesisForkVersionFromNetwork(final String network, final String forkVersion)
+      throws IOException {
+    assertThat(
+            parser.parseCommandLine(
+                sealArgs(
+                        "--network=" + network,
+                        "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT)
+                    .toArray(String[]::new)))
+        .as(commandError.toString())
+        .isZero();
+    final KeyBundle bundle = KeyBundleFile.read(dir.resolve("args.bundle.json"));
+    assertThat(bundle.network().genesisForkVersion())
+        .isEqualTo(HexFormat.of().parseHex(forkVersion));
+    assertThat(bundle.network().genesisValidatorsRoot())
+        .isEqualTo(HexFormat.of().parseHex("11".repeat(32)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "no flags|false|false|",
+        "exits and deposits|true|true|--allow-voluntary-exits --allow-deposits"
+      })
+  void sealFlagsAreSealed(
+      final String description, final boolean exits, final boolean deposits, final String flags)
+      throws IOException {
+    final String[] extra =
+        Stream.concat(
+                Stream.of(
+                    "--network=mainnet", "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT),
+                flags == null ? Stream.<String>empty() : Arrays.stream(flags.split(" ")))
+            .toArray(String[]::new);
+    assertThat(parser.parseCommandLine(sealArgs(extra).toArray(String[]::new)))
+        .as(commandError.toString())
+        .isZero();
+    final KeySettings settings =
+        KeyBundleFile.read(dir.resolve("args.bundle.json")).keys().getFirst().settings();
+    assertThat(settings.allowsVoluntaryExits()).isEqualTo(exits);
+    assertThat(settings.allowsDeposits()).isEqualTo(deposits);
+  }
+
+  private static Arguments seal(
+      final String description, final String message, final String... args) {
+    return Arguments.of(description, args, message);
+  }
+
+  // {dir} stands for the test's temporary directory
+  private static Stream<Arguments> refusedSealArguments() {
+    final String keys = "--raw-keys-file={dir}/keys.txt";
+    final String dev = "--dev-master-key-file={dir}/master.hex";
+    final String kmsKey = "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc";
+    return Stream.of(
+        seal(
+            "malformed genesis validators root",
+            "--genesis-validators-root: expected 32 bytes",
+            "--genesis-validators-root=0x1234",
+            "--platform=dev",
+            dev,
+            keys),
+        seal(
+            "dev platform without a master key",
+            "--dev-master-key-file is required for --platform=dev",
+            "--platform=dev",
+            keys),
+        seal(
+            "KMS alias without a region",
+            "--aws-region is required unless --aws-kms-key-id is an ARN",
             "--aws-kms-key-id=alias/validators",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--aws-region is required unless --aws-kms-key-id is an ARN");
-  }
-
-  @Test
-  void sealRefusesARegionThatDoesNotMatchTheKeyArn() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
+            keys),
+        seal(
+            "region that does not match the key ARN",
+            "--aws-region us-east-1 does not match the region eu-west-1 of --aws-kms-key-id",
+            kmsKey,
             "--aws-region=us-east-1",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--aws-region us-east-1 does not match the region eu-west-1 of --aws-kms-key-id");
-  }
-
-  @Test
-  void sealRefusesAMalformedKeyArn() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
+            keys),
+        seal(
+            "malformed key ARN",
+            "--aws-kms-key-id: Not a KMS key ARN: arn:aws:s3:eu-west-1",
             "--aws-kms-key-id=arn:aws:s3:eu-west-1:111122223333:bucket/x",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--aws-kms-key-id: Not a KMS key ARN: arn:aws:s3:eu-west-1");
+            keys),
+        seal(
+            "no key source",
+            "One of --keystores-path or --raw-keys-file is required",
+            "--platform=dev",
+            dev),
+        seal(
+            "dev platform with a KMS key",
+            "--aws-kms-key-id is not used with --platform=dev",
+            "--platform=dev",
+            dev,
+            kmsKey,
+            keys),
+        seal(
+            "aws-nitro platform with a dev master key",
+            "--dev-master-key-file is not used with --platform=aws-nitro",
+            kmsKey,
+            dev,
+            keys),
+        seal(
+            "keystores password without keystores",
+            "--keystores-password-file and --keystores-passwords-path need --keystores-path",
+            keys,
+            "--keystores-password-file={dir}/pw.txt"),
+        seal(
+            "keystores with both password options",
+            "--keystores-path needs exactly one of --keystores-password-file or"
+                + " --keystores-passwords-path",
+            "--keystores-path={dir}/keys",
+            "--keystores-password-file={dir}/pw.txt",
+            "--keystores-passwords-path={dir}/pw"),
+        seal(
+            "keystores with no password option",
+            "--keystores-path needs exactly one of --keystores-password-file or"
+                + " --keystores-passwords-path",
+            "--keystores-path={dir}/keys"),
+        seal("unknown platform", "--platform: Unknown platform: sgx", "--platform=sgx", keys));
   }
 
-  @Test
-  void sealNeedsAKeySource() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--platform=dev",
-            "--dev-master-key-file=" + dir.resolve("m"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("One of --keystores-path or --raw-keys-file is required");
-  }
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("refusedSealArguments")
+  void sealRefusesInvalidOptions(
+      final String description, final String[] arguments, final String message) throws IOException {
+    masterKeyFile();
+    final List<String> args = new ArrayList<>(List.of("enclave", "seal"));
+    Arrays.stream(arguments).forEach(arg -> args.add(arg.replace("{dir}", dir.toString())));
+    // the cases only say what is wrong, so give them a valid network unless they set their own
+    if (args.stream().noneMatch(arg -> arg.startsWith("--network"))) {
+      args.add("--network=mainnet");
+    }
+    if (args.stream().noneMatch(arg -> arg.startsWith("--genesis-validators-root"))) {
+      args.add("--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT);
+    }
+    args.add("--output=" + dir.resolve("out.json"));
 
-  @Test
-  void sealForTheDevPlatformRefusesAKmsKey() throws IOException {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--platform=dev",
-            "--dev-master-key-file=" + masterKeyFile(),
-            "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--aws-kms-key-id is not used with --platform=dev");
+    assertThat(parser.parseCommandLine(args.toArray(String[]::new))).as(description).isNotZero();
+    assertThat(commandError.toString()).contains(message);
     assertThat(dir.resolve("out.json")).doesNotExist();
-  }
-
-  @Test
-  void sealForAwsNitroRefusesADevMasterKey() throws IOException {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
-            "--dev-master-key-file=" + masterKeyFile(),
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--dev-master-key-file is not used with --platform=aws-nitro");
   }
 
   @Test
@@ -326,55 +406,6 @@ class CommandlineParserEnclaveTest {
     // longer than the 2 second connect timeout: the answer is given the response timeout
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(2900));
     assertThat(commandError.toString()).contains("did not answer within 3000 ms");
-  }
-
-  @Test
-  void sealNeedsKeystoresForAPasswordOption() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--keystores-password-file=" + dir.resolve("pw.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains("--keystores-password-file and --keystores-passwords-path need --keystores-path");
-  }
-
-  @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void sealNeedsExactlyOnePasswordOptionForKeystores(final boolean both) {
-    final List<String> args =
-        new ArrayList<>(
-            List.of(
-                "enclave",
-                "seal",
-                "--keystores-path=" + dir.resolve("keys"),
-                "--output=" + dir.resolve("out.json")));
-    if (both) {
-      args.add("--keystores-password-file=" + dir.resolve("pw.txt"));
-      args.add("--keystores-passwords-path=" + dir.resolve("pw"));
-    }
-    final int result = parser.parseCommandLine(args.toArray(String[]::new));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString())
-        .contains(
-            "--keystores-path needs exactly one of --keystores-password-file or"
-                + " --keystores-passwords-path");
-  }
-
-  @Test
-  void sealRefusesAnUnknownPlatform() {
-    final int result =
-        parser.parseCommandLine(
-            "enclave",
-            "seal",
-            "--platform=sgx",
-            "--raw-keys-file=" + dir.resolve("keys.txt"),
-            "--output=" + dir.resolve("out.json"));
-    assertThat(result).isNotZero();
-    assertThat(commandError.toString()).contains("--platform: Unknown platform: sgx");
   }
 
   @Test
@@ -460,6 +491,8 @@ class CommandlineParserEnclaveTest {
               "--logging=DEBUG",
               "enclave",
               "seal",
+              "--network=mainnet",
+              "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
               "--aws-kms-key-id=" + keyArn,
               "--raw-keys-file=" + raw,
               "--output=" + dir.resolve("out.json"));
@@ -502,6 +535,8 @@ class CommandlineParserEnclaveTest {
             "--config-file=" + config,
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + raw);
@@ -570,6 +605,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + Files.writeString(dir.resolve("bad-keys.txt"), "not a key\n"),
@@ -592,6 +629,8 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            "--network=mainnet",
+            "--genesis-validators-root=" + GENESIS_VALIDATORS_ROOT,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--keystores-path=" + typo,

@@ -78,7 +78,7 @@ class KeyProvisionerTest {
   }
 
   private KeyBundle seal(final List<BLSKeyPair> keys) {
-    return new KeySealer(dev).seal(keys);
+    return new KeySealer(dev).seal(keys, TestSealSettings.SETTINGS);
   }
 
   private KeyProvisioner.Result provision(final KeyBundle bundle, final KeyReleaseBroker broker) {
@@ -152,9 +152,13 @@ class KeyProvisionerTest {
   @Test
   void failsWhenEveryEntryIsSealedUnderAnotherDataKey() {
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
-      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), TestSealSettings.SETTINGS);
       final KeyBundle mixed =
-          new KeyBundle(otherDek.dek(), seal(FakeEnclaveSigner.randomKeys(3)).keys());
+          new KeyBundle(
+              otherDek.dek(),
+              TestSealSettings.NETWORK,
+              seal(FakeEnclaveSigner.randomKeys(3)).keys());
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -169,10 +173,11 @@ class KeyProvisionerTest {
     final KeyBundle held = seal(FakeEnclaveSigner.randomKeys(2));
     provision(held, dev);
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
-      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), TestSealSettings.SETTINGS);
       final List<SealedKey> entries = new ArrayList<>(held.keys());
       entries.addAll(seal(FakeEnclaveSigner.randomKeys(3)).keys());
-      final KeyBundle mixed = new KeyBundle(otherDek.dek(), entries);
+      final KeyBundle mixed = new KeyBundle(otherDek.dek(), TestSealSettings.NETWORK, entries);
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -191,8 +196,9 @@ class KeyProvisionerTest {
     final KeyBundle bundle =
         new KeyBundle(
             sealed.dek(),
+            TestSealSettings.NETWORK,
             List.of(
-                new SealedKey(first.pubKey(), first.nonce(), damaged),
+                new SealedKey(first.pubKey(), first.nonce(), damaged, first.settings()),
                 sealed.keys().get(1),
                 sealed.keys().get(2)));
     assertThatThrownBy(() -> provision(bundle, dev))
@@ -210,7 +216,10 @@ class KeyProvisionerTest {
     final KeyBundle swapped =
         new KeyBundle(
             sealed.dek(),
-            List.of(new SealedKey(first.pubKey(), second.nonce(), second.ciphertext())));
+            TestSealSettings.NETWORK,
+            List.of(
+                new SealedKey(
+                    first.pubKey(), second.nonce(), second.ciphertext(), first.settings())));
     assertThatThrownBy(() -> provision(swapped, dev))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessageContaining("1 rejected of 1");

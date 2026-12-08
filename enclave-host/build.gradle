@@ -32,7 +32,7 @@ dependencies {
   api project(':enclave-protocol')
   implementation project(':bls-keystore')
   implementation 'com.fasterxml.jackson.core:jackson-databind'
-  implementation 'io.consensys.tuweni:tuweni-bytes'
+  api 'io.consensys.tuweni:tuweni-bytes'
   implementation 'org.apache.logging.log4j:log4j-api'
   implementation 'org.bouncycastle:bcpkix-jdk18on'
   implementation 'org.bouncycastle:bcprov-jdk18on'
@@ -46,6 +46,7 @@ dependencies {
   runtimeOnly 'software.amazon.awssdk:ssooidc'
   runtimeOnly 'tech.pegasys:jblst'
 
+  testImplementation(testFixtures(project(':enclave-protocol')))
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-core'
   testImplementation 'org.mockito:mockito-junit-jupiter'

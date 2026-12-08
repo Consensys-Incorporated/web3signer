@@ -59,8 +59,8 @@ public enum SignType {
   }
 
   /**
-   * Whether the domain uses a zero genesis validators root, not the request's. The request's fork
-   * version is then a genesis fork version: the network's, or a deposit's own.
+   * Whether the domain uses the key's genesis fork version and a zero genesis validators root, not
+   * the request's fork fields.
    */
   public boolean genesisDomain() {
     return genesisDomain;
