@@ -632,6 +632,11 @@ class KeySealerTest {
     }
 
     @Override
+    public void checkNonce(final Evidence evidence, final byte[] nonce) {
+      delegate.checkNonce(evidence, nonce);
+    }
+
+    @Override
     public void assertEvidenceRequired(final KeyBundle.Dek dek) {
       delegate.assertEvidenceRequired(dek);
     }

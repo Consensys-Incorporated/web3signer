@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.host.aws;
 
+import tech.pegasys.web3signer.enclave.host.EnclaveHostException;
 import tech.pegasys.web3signer.enclave.host.KeyBundle;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
@@ -244,6 +245,20 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
       throw new IllegalStateException("KMS returned no CiphertextForRecipient");
     }
     return response.ciphertextForRecipient().asByteArray();
+  }
+
+  /**
+   * Reads the attestation document that {@link #release} sent: KMS validated these bytes (AWS
+   * signature, certificate chain, key policy) before it released the data key, so they are only
+   * parsed here.
+   */
+  @Override
+  public void checkNonce(final Evidence evidence, final byte[] nonce) {
+    final AttestationDocument document = AttestationDocument.parse(evidence.evidence());
+    if (!document.nonce().map(n -> Arrays.equals(n, nonce)).orElse(false)) {
+      throw new EnclaveHostException(
+          "The enclave's attestation document does not carry this provisioning's nonce");
+    }
   }
 
   private static boolean isEmpty(final SdkBytes bytes) {

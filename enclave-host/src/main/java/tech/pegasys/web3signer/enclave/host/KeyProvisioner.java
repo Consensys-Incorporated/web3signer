@@ -26,6 +26,7 @@ import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionExcept
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.OptionalLong;
 import java.util.concurrent.ScheduledExecutorService;
@@ -35,17 +36,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Loads a bundle into a running enclave signer: get the enclave's evidence, have the broker release
- * the data key to the release key the evidence binds, unwrap it there, load the sealed keys.
- * Additive; never retried once the enclave answers.
+ * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
+ * the broker release the data key to the release key the evidence binds, check that the evidence
+ * carries the nonce, unwrap the data key there, load the sealed keys. Additive; never retried once
+ * the enclave answers.
  */
 public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
   // the shortest wait for the first STATUS of a session, whatever is left of connectWait
   private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
 
-  // KMS checks no nonce, and each GET_EVIDENCE binds a new release key, so a replay gains nothing
-  private static final byte[] NO_NONCE = new byte[0];
+  private static final int NONCE_SIZE = 32;
+  private static final SecureRandom RANDOM = new SecureRandom();
 
   /**
    * Provisioning options.
@@ -92,10 +94,11 @@ public final class KeyProvisioner {
    * Provisions {@code bundle}.
    *
    * @throws IllegalArgumentException when the bundle, the enclave's platform or its evidence is not
-   *     for this broker
+   *     for this broker, or the evidence does not parse
    * @throws IllegalStateException when the broker fails the key policy check or refuses the release
-   * @throws EnclaveHostException when the enclave cannot be reached, refuses a step, speaks another
-   *     protocol version, or does not load every key
+   * @throws EnclaveHostException when the enclave cannot be reached, its evidence does not carry
+   *     this provisioning's nonce, it refuses a step, speaks another protocol version, or does not
+   *     load every key
    */
   public Result provision(final KeyBundle bundle) {
     if (bundle.keys().isEmpty()) {
@@ -109,9 +112,13 @@ public final class KeyProvisioner {
     try (Connected connected = connect()) {
       final ProvisioningSession session = connected.session();
       broker.checkPlatform(connected.status().platform());
-      final Evidence evidence = session.evidence(NO_NONCE);
+      final byte[] nonce = new byte[NONCE_SIZE];
+      RANDOM.nextBytes(nonce);
+      final Evidence evidence = session.evidence(nonce);
       final byte[] blob = broker.release(bundle.dek(), evidence);
       dumpReleaseBlob(blob);
+      // only now has the provider validated the evidence, and the enclave has no data key yet
+      broker.checkNonce(evidence, nonce);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
       checkCounts(counts, bundle.keys().size());
