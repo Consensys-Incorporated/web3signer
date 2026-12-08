@@ -1,0 +1,177 @@
+# Web3Signer with an AWS Nitro Enclave signer: design and security
+
+This page explains what the [deployment guide](README.md) sets up and why. You do not need it to
+follow the guide.
+
+## What it protects and what it does not
+
+What you get:
+
+| Guarantee | How |
+|---|---|
+| Nobody on the EC2 instance can read the keys, not even root | The instance only ever holds the keys encrypted. The enclave has no network and no call that returns key material. |
+| Only the enclave image you approved can open the keys | KMS hands out the key that opens your keys only to an enclave that proves, with a document signed by AWS, that it runs the image named in the KMS key policy. The answer is encrypted to a key that exists only inside that enclave. |
+| An enclave started in debug mode gets nothing | Debug mode makes the enclave report a measurement of all zeros, which the key policy does not accept. |
+| Only one instance can open the keys | The key policy also names the instance id (PCR4). A second instance started from the same image, for example a replacement with its own slashing database, gets nothing until the policy is moved to it, so two instances never sign with the same keys. |
+
+What you do not get:
+
+- **Slashing protection still rests on Web3Signer.** Any process on the instance can ask the
+  enclave to sign any data, slashable messages included. Protect the instance as you protect a
+  Web3Signer host today.
+- **Whoever can change the key policy can release the keys to another image.** Choose who holds
+  `ADMIN_ARN` with that in mind.
+- **The approved image is only as trustworthy as whoever built it.** Images are not reproducible
+  yet, so nobody can check a PCR0 against the source. Whoever builds the image could add code that
+  hands out the keys and report its PCR0.
+- **Every rebuild of the enclave image changes its measurement**, so the key policy must be
+  updated before the new image can load keys.
+- **The signing extension does not work with enclave keys.** The enclave signs 32-byte signing
+  roots only, so `/api/v1/eth2/ext/sign` answers 400 for an enclave key.
+
+## How it works
+
+```mermaid
+flowchart LR
+  VC[Validator client] -- "HTTPS, Web3Signer API" --> W3S
+  subgraph PARENT["Parent EC2 instance: untrusted for key custody"]
+    W3S["Web3Signer eth2<br/>HTTP, signing roots, slashing protection"]
+    PROV["web3signer enclave provision<br/>one-shot, ciphertext only"]
+  end
+  subgraph ENC["Nitro Enclave: measured image, no network"]
+    SIG["Enclave signer, Java 25<br/>key table, blst through FFM"]
+  end
+  W3S -- "vsock 16:5000<br/>STATUS, GET_PUBLIC_KEYS, SIGN" --> SIG
+  PROV -- "vsock 16:5000<br/>STATUS, GET_EVIDENCE, UNWRAP_DEK, LOAD_KEYS" --> SIG
+  PROV -- "kms:Decrypt with Recipient" --> KMS[(AWS KMS)]
+  W3S -- "JDBC, TLS" --> DB[(PostgreSQL)]
+```
+
+- **Enclave image (EIF)**: the file `nitro-cli` builds from a Docker image and starts as an enclave.
+- **PCR0**: the measurement (a SHA-384 hash) of an enclave image. Any change to the image gives
+  another.
+- **PCR4**: a measurement of the parent instance's id.
+- **Attestation document**: a document signed by the Nitro hypervisor that states the enclave's
+  PCRs and carries a public key generated inside it. KMS reads it.
+- **Data key**: a random AES key that encrypts your BLS keys. KMS wraps it under the KMS key, and
+  the bundle keeps the wrapped copy.
+- **Bundle**: the file with your encrypted BLS keys and the wrapped data key.
+
+Sealing runs once, on your own machine. Provisioning runs after every enclave start: the enclave
+proves its image to KMS through the instance, receives the data key and loads the bundle.
+Web3Signer then asks the enclave for its public keys and sends it a signing root per request,
+checking slashing protection as today.
+
+Where each secret exists:
+
+| Item | Machine that seals | Parent instance | Enclave |
+|---|---|---|---|
+| BLS secret keys | In memory, during sealing only | Encrypted, in the bundle | Plaintext, in memory |
+| Data key | In memory, during sealing only | Wrapped by KMS, then encrypted to the enclave | Plaintext, only while a bundle is being loaded |
+| AWS credentials | Your own | The instance role | None |
+
+## The key policy
+
+`kms-key-policy.json.tmpl` has four statements and no statement that delegates to IAM, so only the
+principals it names can use the key:
+
+- `KeyAdministration` gives `ADMIN_ARN` the management actions, and no use of the key.
+- `SealWithADataKey` lets `OPERATOR_ARN` create data keys with the encryption context
+  `purpose=web3signer-enclave-bls-keys`. It cannot decrypt them later.
+- `DecryptOnlyForTheMeasuredEnclave` lets `PARENT_ROLE_ARN` decrypt a data key only with that
+  encryption context and only for an attestation document whose PCR0 and PCR4 equal the policy's.
+  KMS then encrypts the answer to the enclave's own key.
+- `NoGrantsExceptByTheKeyAdministrator` refuses `kms:CreateGrant` to everyone but `ADMIN_ARN`. A
+  grant carries no attestation condition, so a principal that could create one could give itself
+  `Decrypt` without an enclave, even if someone later adds a statement that lets IAM policies apply
+  to the key.
+
+`PARENT_ROLE_ARN` must never be `ADMIN_ARN` or `OPERATOR_ARN`: the instance could then change the
+policy or seal keys itself.
+
+`ADMIN_ARN` is the only principal that can ever change the policy. If that role is deleted or
+recreated, a new role with the same name is a different principal, and nobody can change the
+policy again without AWS Support. The next image rebuild or instance move then leaves you with no
+keys until you seal them again under a new KMS key. A role from IAM Identity Center is a risk here:
+it is recreated with a new suffix when all its assignments are removed
+([reference](https://docs.aws.amazon.com/singlesignon/latest/userguide/referencingpermissionsets.html)).
+In production, prefer a dedicated IAM role that you never delete.
+
+PCR4 is the SHA-384 of 48 zero bytes followed by the instance id
+([reference](https://docs.aws.amazon.com/enclaves/latest/user/set-up-attestation.html#pcr4)).
+
+A key in another account than the instance also needs an IAM policy on the instance role that
+allows `kms:Decrypt` on that key; neither policy is enough alone
+([reference](https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-modifying-external-accounts.html)).
+Pass `seal` the key or alias ARN, not `alias/…`. This has not been tried with this deployment.
+
+## Splitting the roles for production
+
+The guide has one person do everything. In production, give each role its own identity:
+
+| Role | Does | Needs | Cannot |
+|---|---|---|---|
+| Key administrator (`ADMIN_ARN`) | Creates the KMS key, writes its policy | In IAM: `kms:CreateKey` on `*`, `kms:CreateAlias` on `alias/w3s-enclave-*`, `kms:TagResource` if tagging at creation. Everything else comes from the key policy | Use the key (unless it is also the operator) |
+| Operator (`OPERATOR_ARN`) | Seals validator keys into a bundle | Nothing in IAM, within the key's account | Open a bundle later |
+| Image builder | Builds the EIF from a reviewed tag, on a machine the key administrator trusts | `nitro-cli` and Docker | |
+| Instance administrator | Runs the enclave and Web3Signer | The instance role (`PARENT_ROLE_ARN`), which needs nothing in IAM | Obtain the data key or a BLS key, as long as it does not build the image |
+
+Seal on a machine you trust, never on the instance: while sealing, the BLS secrets and the
+plaintext data key are in memory together. The key policy stops the instance role from creating
+data keys, but not a person who logs in on the instance with their own credentials.
+
+## Debugging with a debug enclave
+
+A debug enclave has a console, which helps when the signer will not start. It reports a PCR0 of 96
+zeros, so the key policy refuses it. To load keys into one, create a second KMS key whose policy
+accepts that PCR0, and seal **throwaway keys only** under it: any debug enclave started by the
+instance role can open them. Make `raw-keys.txt` as in step 4 of the guide.
+
+```bash
+policy "$(printf '0%.0s' {1..96})" "$INSTANCE_ID" > w3s-enclave-debug-policy.json    # policy: see step 3 of the guide
+id=$(aws kms create-key --description "web3signer enclave signer: debug" \
+       --policy file://w3s-enclave-debug-policy.json --query KeyMetadata.KeyId --output text)
+aws kms create-alias --alias-name alias/w3s-enclave-debug --target-key-id "$id"
+web3signer enclave seal --platform=aws-nitro --aws-region="$AWS_REGION" \
+  --aws-kms-key-id=alias/w3s-enclave-debug --raw-keys-file=raw-keys.txt --output=debug.bundle.json
+```
+
+Copy `debug.bundle.json` to your home directory on the instance. There, stop the services and
+start the debug enclave with its console:
+
+```bash
+sudo systemctl stop web3signer web3signer-enclave
+nitro-cli run-enclave --enclave-name "$ENCLAVE_NAME" --eif-path "$EIF" \
+  --cpu-count 2 --memory 1024 --enclave-cid 16 --debug-mode --attach-console
+```
+
+In a second terminal, load the throwaway keys:
+
+```bash
+$W3S enclave provision --address=$ENCLAVE --bundle="$HOME/debug.bundle.json"
+```
+
+When you are done, stop the debug enclave yourself. The service runs as another user, so it cannot
+stop your enclave and would fail to start its own:
+
+```bash
+nitro-cli terminate-enclave --enclave-name "$ENCLAVE_NAME"
+sudo systemctl start web3signer-enclave web3signer
+```
+
+## Sizing
+
+Measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 keys in the enclave:
+
+- An enclave with 2 vCPUs is one physical core. One BLS signature took 452 µs.
+- One signing request from the instance took 715 µs at the median (p99 about 1.1 ms): the vsock hop
+  adds about 265 µs to the signature.
+- Under load the enclave signed 2,150 to 2,160 signatures per second, close to what its core can
+  compute. That was measured with an earlier client that sent up to 8 requests per write; the
+  current client sends one request at a time per connection and has not been measured on Nitro yet.
+- Debug and production mode signed at the same rate.
+- Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The signer
+  left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
+- The enclave accepted connections about 2.3 s after `nitro-cli run-enclave` started. Provisioning
+  10,000 keys took about 2 s; after `systemctl restart web3signer-enclave` the keys were back about
+  8 s later.

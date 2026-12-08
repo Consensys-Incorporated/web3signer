@@ -1,5 +1,12 @@
 # Changelog
 
+## 26.12.1
+### Features Added
+- Experimental enclave signer for eth2 on AWS Nitro Enclaves, which keeps BLS keys in plaintext only inside the enclave. Enabled with the hidden `--Xenclave-signer-*` options, and keys are managed with the `web3signer enclave` subcommands. Enclave keys can't be used with the signing extension endpoint. See `deployments/aws-nitro/README.md`. [#1301][issue_1301]
+
+[issue_1301]: https://github.com/Consensys-Incorporated/web3signer/issues/1301
+
+---
 ## 26.12.0
 ### Security
 
