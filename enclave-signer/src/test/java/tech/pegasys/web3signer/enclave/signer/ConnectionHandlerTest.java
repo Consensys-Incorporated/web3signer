@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
@@ -94,7 +95,8 @@ class ConnectionHandlerTest {
           }
 
           @Override
-          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+          public byte[] evidence(
+              final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
             clock.addAndGet(Duration.ofSeconds(31).toNanos());
             watchdog.check();
             return releaseKeySpki.clone();
@@ -106,7 +108,7 @@ class ConnectionHandlerTest {
     final ScriptedConnection connection =
         new ScriptedConnection(
             new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])));
-    new ConnectionHandler(connection, context, watchdog).run();
+    new ConnectionHandler(connection, context, Optional.empty(), watchdog).run();
     assertThat(halts).containsExactly(Watchdog.HALT_STATUS);
     assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
 
@@ -133,7 +135,7 @@ class ConnectionHandlerTest {
           clock.addAndGet(Duration.ofMinutes(10).toNanos());
           watchdog.check();
         };
-    new ConnectionHandler(connection, context, watchdog).run();
+    new ConnectionHandler(connection, context, Optional.empty(), watchdog).run();
     assertThat(halts).isEmpty();
     assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
   }

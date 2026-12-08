@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -45,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class KeyProvisionerTest {
+  private static final TestChannelPki PKI = TestChannelPki.shared();
   private static final SecureRandom RANDOM = new SecureRandom();
   // the dev broker has no key policy, so its check always fails
   private static final KeyProvisioner.Options OPTIONS = options(false, null);
@@ -53,7 +55,7 @@ class KeyProvisionerTest {
 
   private final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
   private final EnclaveClient client =
-      EnclaveClient.create(enclave.address(), EnclaveClient.Options.DEFAULT);
+      EnclaveClient.create(enclave.address(), PKI.clientContext(), EnclaveClient.Options.DEFAULT);
   private final DevKeyReleaseBroker dev = new DevKeyReleaseBroker(randomMasterKey());
 
   @AfterEach
@@ -79,7 +81,7 @@ class KeyProvisionerTest {
   }
 
   private KeyBundle seal(final List<BLSKeyPair> keys) {
-    return new KeySealer(dev).seal(keys);
+    return new KeySealer(dev).seal(keys, PKI.ca());
   }
 
   private KeyProvisioner.Result provision(final KeyBundle bundle, final KeyReleaseBroker broker) {
@@ -90,32 +92,59 @@ class KeyProvisionerTest {
   void loadsEveryKeyIntoTheEnclave() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
     final KeyProvisioner.Result result = provision(seal(keys), dev);
-    assertThat(result)
-        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(3, 0, 0), OptionalLong.of(3)));
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(3, 0, 0));
+    assertThat(result.enclaveKeyCount()).isEqualTo(OptionalLong.of(3));
     assertThat(keys).allMatch(enclave::holds);
+  }
+
+  @Test
+  void returnsTheEnclaveKeyAndHandsOverTheTrustCertificate() {
+    final KeyProvisioner.Result result = provision(seal(FakeEnclaveSigner.randomKeys(1)), dev);
+    assertThat(result.enclavePublicKey())
+        .isEqualTo(PKI.enclave().certificate().getPublicKey().getEncoded());
+    assertThat(enclave.trustCertificate()).contains(PKI.ca());
   }
 
   @Test
   void provisioningTwiceCountsDuplicates() {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(5));
     provision(bundle, dev);
-    assertThat(provision(bundle, dev))
-        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(0, 5, 0), OptionalLong.of(5)));
+    final KeyProvisioner.Result again = provision(bundle, dev);
+    assertThat(again.counts()).isEqualTo(new KeyLoadCounts(0, 5, 0));
+    assertThat(again.enclaveKeyCount()).isEqualTo(OptionalLong.of(5));
   }
 
   @Test
-  void releasesForTheNonceTheEnclaveGotAFreshOneEachTime() {
+  void releasesForTheNonceTheEnclaveGotAndTheConnectionsTlsKeyAFreshNonceEachTime() {
     try (TestBroker broker = new TestBroker(dev)) {
       // one provisioner, two calls: a fresh nonce for each call, not for each provisioner
       final KeyProvisioner provisioner = new KeyProvisioner(broker, client, OPTIONS);
       provisioner.provision(seal(FakeEnclaveSigner.randomKeys(1)));
       provisioner.provision(seal(FakeEnclaveSigner.randomKeys(1)));
-      assertThat(broker.releaseNonces).hasSize(2);
-      final byte[] first = broker.releaseNonces.get(0);
-      final byte[] second = broker.releaseNonces.get(1);
-      assertThat(first).hasSize(32).isNotEqualTo(second);
+      assertThat(broker.releaseCalls).hasSize(2);
+      final Release first = broker.releaseCalls.get(0);
+      final Release second = broker.releaseCalls.get(1);
+      assertThat(first.nonce()).hasSize(32).isNotEqualTo(second.nonce());
       // the nonce the release checks is the one the enclave was asked to bind into its evidence
-      assertThat(enclave.evidenceNonces()).containsExactly(first, second);
+      assertThat(enclave.evidenceNonces()).containsExactly(first.nonce(), second.nonce());
+      // and the key it checks is the TLS key of the provisioning connection
+      assertThat(first.enclavePublicKey())
+          .isEqualTo(PKI.enclave().certificate().getPublicKey().getEncoded());
+    }
+  }
+
+  @Test
+  void reportsATrustCertificateTheEnclaveRejects() {
+    final KeyBundle sealed = seal(FakeEnclaveSigner.randomKeys(1));
+    try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), PKI.ca());
+      // the trust certificate's tag was made under another data key
+      final KeyBundle bundle = new KeyBundle(sealed.dek(), otherDek.trust(), sealed.keys());
+      assertThatThrownBy(() -> provision(bundle, dev))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessageContaining("TRUST_REJECTED")
+          .hasMessageContaining("the trust certificate is not sealed under this data key");
     }
   }
 
@@ -123,7 +152,7 @@ class KeyProvisionerTest {
   void aRefusedReleaseSendsTheEnclaveNothing() {
     final Path blob = dir.resolve("release.der");
     try (TestBroker broker = new TestBroker(dev)) {
-      broker.releaseFailure = new EnclaveHostException("not this provisioning's nonce");
+      broker.releaseFailure = new EnclaveHostException("not the attested key");
       assertThatThrownBy(
               () ->
                   new KeyProvisioner(broker, client, options(false, blob))
@@ -132,6 +161,7 @@ class KeyProvisionerTest {
     }
     assertThat(enclave.unwrapRequests()).isZero();
     assertThat(enclave.keyCount()).isZero();
+    assertThat(enclave.trustCertificate()).isEmpty();
     assertThat(blob).doesNotExist();
   }
 
@@ -185,9 +215,11 @@ class KeyProvisionerTest {
   @Test
   void failsWhenEveryEntryIsSealedUnderAnotherDataKey() {
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
-      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), PKI.ca());
       final KeyBundle mixed =
-          new KeyBundle(otherDek.dek(), seal(FakeEnclaveSigner.randomKeys(3)).keys());
+          new KeyBundle(
+              otherDek.dek(), otherDek.trust(), seal(FakeEnclaveSigner.randomKeys(3)).keys());
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -202,10 +234,11 @@ class KeyProvisionerTest {
     final KeyBundle held = seal(FakeEnclaveSigner.randomKeys(2));
     provision(held, dev);
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
-      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), PKI.ca());
       final List<SealedKey> entries = new ArrayList<>(held.keys());
       entries.addAll(seal(FakeEnclaveSigner.randomKeys(3)).keys());
-      final KeyBundle mixed = new KeyBundle(otherDek.dek(), entries);
+      final KeyBundle mixed = new KeyBundle(otherDek.dek(), otherDek.trust(), entries);
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -225,6 +258,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle =
         new KeyBundle(
             sealed.dek(),
+            sealed.trust(),
             List.of(new SealedKey(first.pubKey(), first.nonce(), damaged), sealed.keys().get(1)));
     // a duplicate would pass, and the damaged entry fail only at the next start; the duplicate
     // opened, so the data key is the bundle's: incomplete, not a data key mismatch
@@ -242,6 +276,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle =
         new KeyBundle(
             sealed.dek(),
+            sealed.trust(),
             List.of(
                 new SealedKey(first.pubKey(), first.nonce(), damaged),
                 sealed.keys().get(1),
@@ -261,6 +296,7 @@ class KeyProvisionerTest {
     final KeyBundle swapped =
         new KeyBundle(
             sealed.dek(),
+            sealed.trust(),
             List.of(new SealedKey(first.pubKey(), second.nonce(), second.ciphertext())));
     assertThatThrownBy(() -> provision(swapped, dev))
         .isInstanceOf(EnclaveHostException.class)
@@ -479,7 +515,9 @@ class KeyProvisionerTest {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     try (EnclaveClient shortRequests =
         EnclaveClient.create(
-            enclave.address(), new EnclaveClient.Options(1, Duration.ofMillis(300)))) {
+            enclave.address(),
+            PKI.clientContext(),
+            new EnclaveClient.Options(1, Duration.ofMillis(300)))) {
       final KeyProvisioner.Options longResponses =
           new KeyProvisioner.Options(Duration.ofSeconds(1), Duration.ofMinutes(5), false, null);
       // the session's 5 minute response timeout must not apply while waiting for the enclave
@@ -555,8 +593,13 @@ class KeyProvisionerTest {
 
   /** A client for port 1, where nothing listens without root, even with other test JVMs running. */
   private static EnclaveClient clientWhereNothingListens() {
-    return EnclaveClient.create(EnclaveAddress.tcp("127.0.0.1", 1), EnclaveClient.Options.DEFAULT);
+    return EnclaveClient.create(
+        EnclaveAddress.tcp("127.0.0.1", 1), PKI.anonymousContext(), EnclaveClient.Options.DEFAULT);
   }
+
+  /** A call of {@link KeyReleaseBroker#release}: the nonce and the enclave key it checks. */
+  @SuppressWarnings("ArrayRecordComponent")
+  private record Release(byte[] nonce, byte[] enclavePublicKey) {}
 
   /** Delegates to a real broker, with overrides for the checks under test. */
   private static final class TestBroker implements KeyReleaseBroker {
@@ -567,8 +610,7 @@ class KeyProvisionerTest {
     private RuntimeException releaseFailure;
     private int policyChecks;
     private int releases;
-    // the nonce of each release
-    private final List<byte[]> releaseNonces = new ArrayList<>();
+    private final List<Release> releaseCalls = new ArrayList<>();
 
     TestBroker(final KeyReleaseBroker delegate) {
       this.delegate = delegate;
@@ -595,13 +637,17 @@ class KeyProvisionerTest {
     }
 
     @Override
-    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
+    public byte[] release(
+        final KeyBundle.Dek dek,
+        final Evidence evidence,
+        final byte[] nonce,
+        final byte[] enclavePublicKey) {
       releases++;
-      releaseNonces.add(nonce.clone());
+      releaseCalls.add(new Release(nonce.clone(), enclavePublicKey.clone()));
       if (releaseFailure != null) {
         throw releaseFailure;
       }
-      return delegate.release(dek, evidence, nonce);
+      return delegate.release(dek, evidence, nonce, enclavePublicKey);
     }
 
     @Override

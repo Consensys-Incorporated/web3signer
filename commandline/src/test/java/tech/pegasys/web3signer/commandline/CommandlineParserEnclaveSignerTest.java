@@ -17,6 +17,8 @@ import static tech.pegasys.web3signer.CmdlineHelpers.validBaseCommandOptions;
 
 import tech.pegasys.web3signer.CmdlineHelpers;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -33,6 +35,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CommandlineParserEnclaveSignerTest {
+  private static final ClientFiles FILES = TestChannelPki.shared().clientFiles();
+  private static final String KEYSTORE_OPTION =
+      " --Xenclave-signer-tls-keystore-file=" + FILES.keyStore();
+  private static final String PASSWORD_OPTION =
+      " --Xenclave-signer-tls-keystore-password-file=" + FILES.keyStorePasswordFile();
+  private static final String PUBLIC_KEY_OPTION =
+      " --Xenclave-signer-public-key-file=" + FILES.enclavePublicKeyFile();
+  private static final String TLS_OPTIONS = KEYSTORE_OPTION + PASSWORD_OPTION + PUBLIC_KEY_OPTION;
+
   private final StringWriter commandOutput = new StringWriter();
   private final StringWriter commandError = new StringWriter();
   private CommandlineParser parser;
@@ -73,18 +84,26 @@ class CommandlineParserEnclaveSignerTest {
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
                     + " --Xenclave-signer-max-connections=2"
-                    + " --Xenclave-signer-request-timeout-ms=500"))
+                    + " --Xenclave-signer-request-timeout-ms=500"
+                    + TLS_OPTIONS))
+        .as(commandError.toString())
         .isZero();
     final var parameters = eth2.getEnclaveSignerParameters();
     assertThat(parameters.isEnabled()).isTrue();
     assertThat(parameters.getAddress()).isEqualTo("vsock:16:5000");
     assertThat(parameters.getMaxConnections()).isEqualTo(2);
     assertThat(parameters.getRequestTimeoutMillis()).isEqualTo(500);
+    assertThat(parameters.getTlsKeyStoreFile()).isEqualTo(FILES.keyStore());
+    assertThat(parameters.getTlsKeyStorePasswordFile()).isEqualTo(FILES.keyStorePasswordFile());
+    assertThat(parameters.getEnclavePublicKeyFile()).isEqualTo(FILES.enclavePublicKeyFile());
   }
 
   @Test
   void defaultsApplyWhenOnlyTheAddressIsGiven() {
-    assertThat(parse("--Xenclave-signer-enabled=true --Xenclave-signer-address=tcp:127.0.0.1:5000"))
+    assertThat(
+            parse(
+                "--Xenclave-signer-enabled=true --Xenclave-signer-address=tcp:127.0.0.1:5000"
+                    + TLS_OPTIONS))
         .isZero();
     final var parameters = eth2.getEnclaveSignerParameters();
     assertThat(parameters.getMaxConnections()).isEqualTo(32);
@@ -103,7 +122,14 @@ class CommandlineParserEnclaveSignerTest {
                 eth2.Xenclave-signer-address: "vsock:16:5000"
                 eth2.Xenclave-signer-max-connections: 4
                 eth2.Xenclave-signer-request-timeout-ms: 750
-                """);
+                """
+                + "eth2.Xenclave-signer-tls-keystore-file: \""
+                + FILES.keyStore()
+                + "\"\neth2.Xenclave-signer-tls-keystore-password-file: \""
+                + FILES.keyStorePasswordFile()
+                + "\"\neth2.Xenclave-signer-public-key-file: \""
+                + FILES.enclavePublicKeyFile()
+                + "\"\n");
 
     assertThat(
             parser.parseCommandLine(
@@ -114,6 +140,9 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(parameters.getAddress()).isEqualTo("vsock:16:5000");
     assertThat(parameters.getMaxConnections()).isEqualTo(4);
     assertThat(parameters.getRequestTimeoutMillis()).isEqualTo(750);
+    assertThat(parameters.getTlsKeyStoreFile()).isEqualTo(FILES.keyStore());
+    assertThat(parameters.getTlsKeyStorePasswordFile()).isEqualTo(FILES.keyStorePasswordFile());
+    assertThat(parameters.getEnclavePublicKeyFile()).isEqualTo(FILES.enclavePublicKeyFile());
   }
 
   @Test
@@ -123,7 +152,12 @@ class CommandlineParserEnclaveSignerTest {
             "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_ENABLED", "true",
             "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_ADDRESS", "tcp:127.0.0.1:5000",
             "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_MAX_CONNECTIONS", "4",
-            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_REQUEST_TIMEOUT_MS", "750"));
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_REQUEST_TIMEOUT_MS", "750",
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_TLS_KEYSTORE_FILE", FILES.keyStore().toString(),
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_TLS_KEYSTORE_PASSWORD_FILE",
+                FILES.keyStorePasswordFile().toString(),
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_PUBLIC_KEY_FILE",
+                FILES.enclavePublicKeyFile().toString()));
 
     assertThat(parse("")).isZero();
     final var parameters = eth2.getEnclaveSignerParameters();
@@ -166,7 +200,8 @@ class CommandlineParserEnclaveSignerTest {
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
                     + " --Xenclave-signer-max-connections="
-                    + connections))
+                    + connections
+                    + TLS_OPTIONS))
         .isNotZero();
     assertThat(commandError.toString())
         .contains(
@@ -179,7 +214,8 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-max-connections=64"))
+                    + " --Xenclave-signer-max-connections=64"
+                    + TLS_OPTIONS))
         .isNotZero();
     assertThat(commandError.toString())
         .contains(
@@ -192,7 +228,8 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
-                    + " --Xenclave-signer-max-connections=63"))
+                    + " --Xenclave-signer-max-connections=63"
+                    + TLS_OPTIONS))
         .isZero();
     assertThat(eth2.getEnclaveSignerParameters().getMaxConnections()).isEqualTo(63);
   }
@@ -204,12 +241,58 @@ class CommandlineParserEnclaveSignerTest {
             parse(
                 "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
                     + " --Xenclave-signer-request-timeout-ms="
-                    + timeout))
+                    + timeout
+                    + TLS_OPTIONS))
         .isNotZero();
     assertThat(commandError.toString())
         .contains(
             "--Xenclave-signer-request-timeout-ms: Enclave signer request timeout must be"
                 + " at least 1 ms");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--Xenclave-signer-tls-keystore-file",
+        "--Xenclave-signer-tls-keystore-password-file",
+        "--Xenclave-signer-public-key-file"
+      })
+  void eachTlsOptionIsRequired(final String missing) {
+    final String others = TLS_OPTIONS.replaceAll(" " + missing + "=[^ ]*", "");
+    assertThat(
+            parse(
+                "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000" + others))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("--Xenclave-signer-enabled=true requires " + missing);
+  }
+
+  @Test
+  void anUnreadableKeystoreIsAnError(@TempDir final Path tempDir) throws IOException {
+    final Path notAKeystore = Files.writeString(tempDir.resolve("client.p12"), "not a keystore");
+    assertThat(
+            parse(
+                "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
+                    + " --Xenclave-signer-tls-keystore-file="
+                    + notAKeystore
+                    + PASSWORD_OPTION
+                    + PUBLIC_KEY_OPTION))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("--Xenclave-signer-tls-keystore-file: Cannot load TLS keystore " + notAKeystore);
+  }
+
+  @Test
+  void theEnclavePublicKeyFileMayAppearLater(@TempDir final Path tempDir) {
+    assertThat(
+            parse(
+                "--Xenclave-signer-enabled=true --Xenclave-signer-address=vsock:16:5000"
+                    + KEYSTORE_OPTION
+                    + PASSWORD_OPTION
+                    + " --Xenclave-signer-public-key-file="
+                    + tempDir.resolve("not-yet.pem")))
+        .as(commandError.toString())
+        .isZero();
   }
 
   @Test

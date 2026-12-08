@@ -16,8 +16,9 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.EvidenceProvider;
 
 /**
- * Development platform: the "evidence" is the SPKI of the release key itself. It proves nothing and
- * exists so that the same provisioning path runs in tests and local runs.
+ * Development platform: the "evidence" is the SPKI of the release key itself. It proves nothing,
+ * not even the enclave's TLS key, and exists so that the same provisioning path runs in tests and
+ * local runs.
  */
 public final class DevEvidenceProvider implements EvidenceProvider {
   @Override
@@ -26,7 +27,8 @@ public final class DevEvidenceProvider implements EvidenceProvider {
   }
 
   @Override
-  public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+  public byte[] evidence(
+      final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
     return releaseKeySpki.clone();
   }
 }

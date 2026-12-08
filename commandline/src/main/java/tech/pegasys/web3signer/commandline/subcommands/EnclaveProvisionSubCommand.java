@@ -19,10 +19,13 @@ import tech.pegasys.web3signer.enclave.host.KeyProvisioner;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.signing.config.EnclavePublicKeyFile;
+import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import javax.net.ssl.SSLContext;
 
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -45,6 +48,28 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
       description = "Key bundle file written by 'enclave seal'.",
       paramLabel = "<FILE>")
   private Path bundle;
+
+  @Option(
+      names = "--tls-keystore-file",
+      description =
+          "PKCS#12 keystore with the client certificate that the bundle's trust certificate"
+              + " accepts.",
+      paramLabel = "<FILE>")
+  private Path tlsKeyStoreFile;
+
+  @Option(
+      names = "--tls-keystore-password-file",
+      description = "File whose first line is the password of the TLS keystore.",
+      paramLabel = "<FILE>")
+  private Path tlsKeyStorePasswordFile;
+
+  @Option(
+      names = "--enclave-public-key-file",
+      description =
+          "Where to write the enclave signer's TLS public key for Web3Signer"
+              + " (`--Xenclave-signer-public-key-file`).",
+      paramLabel = "<FILE>")
+  private Path enclavePublicKeyFile;
 
   @Option(
       names = "--dev-master-key-file",
@@ -90,6 +115,9 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   int execute() throws Exception {
     final EnclaveAddress enclaveAddress = address(required(address, "--address=<ADDRESS>"));
     required(bundle, "--bundle=<FILE>");
+    required(tlsKeyStoreFile, "--tls-keystore-file=<FILE>");
+    required(tlsKeyStorePasswordFile, "--tls-keystore-password-file=<FILE>");
+    required(enclavePublicKeyFile, "--enclave-public-key-file=<FILE>");
     final Duration wait = seconds(waitSeconds, "--wait-seconds", 0);
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
@@ -101,24 +129,31 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
             responseTimeout,
             verifyKeyPolicy != null ? verifyKeyPolicy : awsKms,
             dumpReleaseBlob);
+    // any enclave key: the provisioner checks it against the attestation document
+    final SSLContext tls = EnclaveTlsContexts.provisioner(tlsKeyStoreFile, tlsKeyStorePasswordFile);
     try (KeyReleaseBroker broker = broker(keyBundle, awsKms);
         EnclaveClient client =
-            EnclaveClient.create(enclaveAddress, new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
+            EnclaveClient.create(
+                enclaveAddress, tls, new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
       final KeyProvisioner.Result result =
           new KeyProvisioner(broker, client, options).provision(keyBundle);
+      // only once every key is in: a failed provisioning leaves the file as it was
+      EnclavePublicKeyFile.write(enclavePublicKeyFile, result.enclavePublicKey());
       final String held =
           result.enclaveKeyCount().isPresent()
               ? "the enclave holds " + result.enclaveKeyCount().getAsLong() + " keys"
               : "the enclave did not report its key count";
       out()
           .printf(
-              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; %s%n",
+              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; %s; the enclave's TLS"
+                  + " public key is in %s%n",
               bundle,
               result.counts().loaded(),
               result.counts().duplicates(),
               result.counts().rejected(),
               keyBundle.keys().size(),
-              held);
+              held,
+              enclavePublicKeyFile);
       return 0;
     }
   }

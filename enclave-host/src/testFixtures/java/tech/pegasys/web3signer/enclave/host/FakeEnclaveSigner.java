@@ -20,26 +20,36 @@ import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
+import javax.net.ssl.SSLContext;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -50,12 +60,16 @@ import org.bouncycastle.cms.jcajce.JceKeyTransEnvelopedRecipient;
 
 /**
  * A dev platform enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS},
- * {@code GET_EVIDENCE}, {@code UNWRAP_DEK} and {@code LOAD_KEYS}. It does the same crypto as the
- * real one: a fresh RSA release key per {@code GET_EVIDENCE}, a CMS unwrap of the data key, and an
- * AES-GCM open of each sealed key, checked against its public key.
+ * {@code GET_EVIDENCE}, {@code UNWRAP_DEK}, {@code LOAD_TRUST} and {@code LOAD_KEYS}. It does the
+ * same crypto as the real one: a fresh RSA release key per {@code GET_EVIDENCE}, a CMS unwrap of
+ * the data key, an AES-GCM check of the trust certificate's tag, and an AES-GCM open of each sealed
+ * key, checked against its public key. It records the trust certificate but does not authorize
+ * requests. Like the real one it speaks TLS, with {@link TestChannelPki#enclave()}'s key, which
+ * {@link TestChannelPki#clientContext()} pins.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
+  private static final SSLContext TLS = TestChannelPki.shared().enclaveContext();
 
   private final Listener listener;
   private final Thread acceptThread;
@@ -74,6 +88,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private volatile boolean answering = true;
   private volatile boolean silent;
   private volatile int protocolVersion = Protocol.VERSION;
+  private volatile X509Certificate trustCertificate;
 
   public FakeEnclaveSigner() {
     RANDOM.nextBytes(bootId);
@@ -111,6 +126,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   /** The number of {@code UNWRAP_DEK} requests so far, whatever their outcome. */
   public int unwrapRequests() {
     return unwrapRequests.get();
+  }
+
+  /** The trust certificate of the last {@code LOAD_TRUST} that verified. */
+  public Optional<X509Certificate> trustCertificate() {
+    return Optional.ofNullable(trustCertificate);
   }
 
   /** Holds {@code key} as if it had been provisioned. */
@@ -185,16 +205,21 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /** Provisioning state of one connection, as in the real enclave signer. */
   private final class Session {
-    private final Connection connection;
+    private final Connection raw;
     private KeyPair releaseKey;
     private byte[] dek;
+    private boolean trustLoaded;
 
-    Session(final Connection connection) {
-      this.connection = connection;
+    /**
+     * @param raw the accepted connection, which {@code connections} holds
+     */
+    Session(final Connection raw) {
+      this.raw = raw;
     }
 
     void serve() {
-      try (connection) {
+      try (raw) {
+        final Connection connection = TlsConnection.handshake(raw, Tls.serverEngine(TLS));
         // whether this connection stopped answering after a LOAD_KEYS
         boolean stalled = false;
         while (answering) {
@@ -220,7 +245,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       } catch (final IOException e) {
         // peer gone, or closed by close()
       } finally {
-        connections.remove(connection);
+        connections.remove(raw);
       }
     }
 
@@ -229,6 +254,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         case Protocol.STATUS -> ok(request, status());
         case Protocol.GET_EVIDENCE -> evidence(request);
         case Protocol.UNWRAP_DEK -> unwrapDek(request);
+        case Protocol.LOAD_TRUST -> loadTrust(request);
         case Protocol.LOAD_KEYS -> loadKeys(request);
         default -> error(request, Protocol.UNSUPPORTED, "not supported by the fake");
       };
@@ -245,6 +271,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     private Frame evidence(final Frame request) throws IOException {
       evidenceNonces.add(Messages.decodeNonce(request.body()));
       dek = null;
+      trustLoaded = false;
       try {
         final KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048, RANDOM);
@@ -265,6 +292,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       // one attempt per release key, whatever its outcome
       final KeyPair key = releaseKey;
       releaseKey = null;
+      dek = null;
+      trustLoaded = false;
       final UnwrapDekRequest unwrap = Messages.decodeUnwrapDekRequest(request.body());
       try {
         final RecipientInformation recipient =
@@ -285,9 +314,37 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       return ok(request, Messages.encodeUnwrapDekResponse());
     }
 
+    private Frame loadTrust(final Frame request) throws IOException {
+      if (dek == null) {
+        return error(request, Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
+      }
+      final SealedTrust trust = Messages.decodeLoadTrustRequest(request.body());
+      try (AesGcm gcm = new AesGcm(dek)) {
+        gcm.open(trust.certificate(), new AesGcm.Sealed(trust.nonce(), trust.tag()));
+      } catch (final GeneralSecurityException | RuntimeException e) {
+        return error(
+            request,
+            Protocol.TRUST_REJECTED,
+            "the trust certificate is not sealed under this data key");
+      }
+      try {
+        trustCertificate =
+            (X509Certificate)
+                CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(trust.certificate()));
+      } catch (final CertificateException e) {
+        return error(request, Protocol.TRUST_REJECTED, "the trust certificate does not parse");
+      }
+      trustLoaded = true;
+      return ok(request, Messages.encodeLoadTrustResponse());
+    }
+
     private Frame loadKeys(final Frame request) throws IOException {
       if (dek == null) {
         return error(request, Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
+      }
+      if (!trustLoaded) {
+        return error(request, Protocol.INVALID_STATE, "no trust certificate: LOAD_TRUST first");
       }
       if (loadRequests.incrementAndGet() > loadRequestLimit) {
         return error(request, Protocol.KEY_LIMIT_REACHED, "refused by the fake");

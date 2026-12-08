@@ -14,9 +14,9 @@ package tech.pegasys.web3signer.enclave.protocol;
 
 import java.time.Duration;
 
-/** Constants of the enclave signer wire protocol, version 1. */
+/** Constants of the enclave signer wire protocol, version 2. */
 public final class Protocol {
-  public static final int VERSION = 1;
+  public static final int VERSION = 2;
 
   /**
    * How long the signer may take to answer a request other than {@code LOAD_KEYS}. The signer ends

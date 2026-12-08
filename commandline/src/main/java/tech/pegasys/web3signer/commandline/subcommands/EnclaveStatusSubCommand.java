@@ -15,6 +15,7 @@ package tech.pegasys.web3signer.commandline.subcommands;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
+import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
 
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
@@ -75,7 +76,10 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
     // the connect keeps its short timeout, so that --wait-seconds holds when packets are dropped
     try (EnclaveClient client =
         EnclaveClient.create(
-            address(address), new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
+            address(address),
+            // STATUS needs no client certificate, and tells nothing secret
+            EnclaveTlsContexts.anonymous(),
+            new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
       // With a wait, the response timeout must not carry a request past the deadline: closing the
       // client there fails the request in flight. Without one, the single request gets the whole
       // response timeout.
