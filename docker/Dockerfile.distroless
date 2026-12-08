@@ -88,6 +88,9 @@ ENV WEB3SIGNER_HTTP_LISTEN_HOST="0.0.0.0" \
 
 COPY --from=prep --chown=nonroot:nonroot /opt/web3signer /opt/web3signer
 
+# The nonroot base already runs as nonroot; stating it keeps that explicit (and satisfies Trivy DS-0002).
+USER nonroot
+
 WORKDIR /opt/web3signer
 
 EXPOSE 9000 9001
