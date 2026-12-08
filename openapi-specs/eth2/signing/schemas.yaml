@@ -1322,6 +1322,7 @@ components:
                   - `default-check`: Always `UP` while Web3Signer is running.
                   - `keys-check`: Key loading. Contains one check for each configured key source.
                   - `slashing-protection-db-health-check`: Connection to the slashing protection database. Present only when slashing protection is enabled.
+                  - `enclave-signer`: Status of the enclave signer. Present only when the enclave signer is enabled.
               status:
                 type: string
                 enum: ['UP', 'DOWN']
@@ -1341,6 +1342,7 @@ components:
                         - `aws-bulk-loading`: AWS Secrets Manager.
                         - `azure-bulk-loading`: Azure Key Vault.
                         - `gcp-bulk-loading`: GCP Secret Manager.
+                        - `enclave-bulk-loading`: Keys loaded from the enclave signer.
                     status:
                       type: string
                       enum: ['UP', 'DOWN']
