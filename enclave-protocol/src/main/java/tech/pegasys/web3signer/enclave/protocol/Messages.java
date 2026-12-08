@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.protocol;
 
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.BOOT_ID_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_BLOB_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_CERTIFICATE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_ERROR_MESSAGE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_EVIDENCE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_LOAD_KEYS;
@@ -26,6 +27,7 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEX
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNATURE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.TRUST_TAG_SIZE;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -144,6 +146,74 @@ public final class Messages {
     @Override
     public String toString() {
       return "SealedKey[pubKey=0x" + HexFormat.of().formatHex(pubKey) + "]";
+    }
+  }
+
+  /**
+   * The {@code LOAD_TRUST} request: a trust certificate, authenticated under the data key by an
+   * AES-256-GCM tag over an empty plaintext with the certificate as additional data. The arrays are
+   * copied in and out.
+   *
+   * @param nonce GCM nonce, 12 bytes
+   * @param tag GCM tag, 16 bytes
+   * @param certificate DER X.509 certificate, 1 to {@link Protocol#MAX_CERTIFICATE_SIZE} bytes
+   */
+  @SuppressWarnings("ArrayRecordComponent")
+  public record SealedTrust(byte[] nonce, byte[] tag, byte[] certificate) {
+
+    public SealedTrust {
+      Objects.requireNonNull(nonce, "nonce");
+      Objects.requireNonNull(tag, "tag");
+      Objects.requireNonNull(certificate, "certificate");
+      if (nonce.length != SEALED_NONCE_SIZE) {
+        throw new IllegalArgumentException(
+            "Sealed trust nonce must be " + SEALED_NONCE_SIZE + " bytes");
+      }
+      if (tag.length != TRUST_TAG_SIZE) {
+        throw new IllegalArgumentException("Sealed trust tag must be " + TRUST_TAG_SIZE + " bytes");
+      }
+      if (certificate.length < 1 || certificate.length > MAX_CERTIFICATE_SIZE) {
+        throw new IllegalArgumentException(
+            "Sealed trust certificate must be 1 to " + MAX_CERTIFICATE_SIZE + " bytes");
+      }
+      nonce = nonce.clone();
+      tag = tag.clone();
+      certificate = certificate.clone();
+    }
+
+    @Override
+    public byte[] nonce() {
+      return nonce.clone();
+    }
+
+    @Override
+    public byte[] tag() {
+      return tag.clone();
+    }
+
+    @Override
+    public byte[] certificate() {
+      return certificate.clone();
+    }
+
+    // by content: the record default compares the arrays by identity
+    @Override
+    public boolean equals(final Object other) {
+      return other instanceof SealedTrust that
+          && Arrays.equals(nonce, that.nonce)
+          && Arrays.equals(tag, that.tag)
+          && Arrays.equals(certificate, that.certificate);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(
+          Arrays.hashCode(nonce), Arrays.hashCode(tag), Arrays.hashCode(certificate));
+    }
+
+    @Override
+    public String toString() {
+      return "SealedTrust[certificate=" + certificate.length + " bytes]";
     }
   }
 
@@ -383,6 +453,42 @@ public final class Messages {
     Ssz.checkBody(
         sum == entries, "LOAD_KEYS response", "counts add up to " + sum + ", expected " + entries);
     return counts;
+  }
+
+  // ------------------------------------------------------------------ LOAD_TRUST
+
+  /**
+   * The container {@code (nonce: Bytes12, tag: Bytes16, certificate: List[Byte,
+   * MAX_CERTIFICATE_SIZE])}.
+   */
+  public static byte[] encodeLoadTrustRequest(final SealedTrust trust) {
+    return Ssz.writeContainer()
+        .vector(trust.nonce(), SEALED_NONCE_SIZE)
+        .vector(trust.tag(), TRUST_TAG_SIZE)
+        .byteList(trust.certificate(), MAX_CERTIFICATE_SIZE)
+        .toBytes();
+  }
+
+  public static SealedTrust decodeLoadTrustRequest(final byte[] body) throws IOException {
+    return Ssz.readContainer(
+        body,
+        "LOAD_TRUST request",
+        in -> {
+          final byte[] nonce = in.vector(SEALED_NONCE_SIZE);
+          final byte[] tag = in.vector(TRUST_TAG_SIZE);
+          final byte[] certificate = in.byteList(MAX_CERTIFICATE_SIZE);
+          in.checkBody(certificate.length > 0, "empty certificate");
+          return new SealedTrust(nonce, tag, certificate);
+        });
+  }
+
+  /** The empty body of a {@code LOAD_TRUST} answer. */
+  public static byte[] encodeLoadTrustResponse() {
+    return EMPTY;
+  }
+
+  public static void decodeLoadTrustResponse(final byte[] body) throws IOException {
+    requireEmpty(body, "LOAD_TRUST response");
   }
 
   // ------------------------------------------------------------------ errors

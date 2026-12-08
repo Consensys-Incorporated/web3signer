@@ -56,6 +56,7 @@ class TekuSszCompatibilityTest {
   private static final int MAX_BLOB_SIZE = 65_536;
   private static final int MAX_PUBLIC_KEYS_PAGE = 4096;
   private static final int MAX_LOAD_KEYS = 4096;
+  private static final int MAX_CERTIFICATE_SIZE = 4096;
 
   private static final SszByteVectorSchema<?> PUBLIC_KEY = SszByteVectorSchema.create(48);
   private static final SszContainerSchema<SszContainer> SEALED_KEY =
@@ -139,6 +140,13 @@ class TekuSszCompatibilityTest {
 
   private static SszContainerSchema<SszContainer> unwrapDekSchema(final int maxBlobSize) {
     return container(SszPrimitiveSchemas.UINT8_SCHEMA, SszByteListSchema.create(maxBlobSize));
+  }
+
+  private static SszContainerSchema<SszContainer> loadTrustSchema(final int maxCertificateSize) {
+    return container(
+        SszByteVectorSchema.create(12),
+        SszByteVectorSchema.create(16),
+        SszByteListSchema.create(maxCertificateSize));
   }
 
   @SuppressWarnings({"unchecked", "rawtypes"})
@@ -290,6 +298,35 @@ class TekuSszCompatibilityTest {
       assertThat(decoded.format()).isEqualTo(Protocol.BLOB_FORMAT_CMS);
       assertThat(decoded.blob()).isEqualTo(blob);
     }
+  }
+
+  @Test
+  void loadTrustRequest() throws Exception {
+    for (final int size : new int[] {1, 600, MAX_CERTIFICATE_SIZE}) {
+      final byte[] nonce = randomBytes(12);
+      final byte[] tag = randomBytes(16);
+      final byte[] certificate = randomBytes(size);
+      final byte[] ours =
+          Messages.encodeLoadTrustRequest(new Messages.SealedTrust(nonce, tag, certificate));
+      assertSameEncoding(
+          ours,
+          loadTrustSchema(MAX_CERTIFICATE_SIZE),
+          vector(nonce),
+          vector(tag),
+          list(MAX_CERTIFICATE_SIZE, certificate));
+      assertThat(Messages.decodeLoadTrustRequest(ours))
+          .isEqualTo(new Messages.SealedTrust(nonce, tag, certificate));
+    }
+    assertBothRefuse(
+        loadTrustSchema(MAX_CERTIFICATE_SIZE + 1)
+            .createFromFieldValues(
+                List.of(
+                    vector(randomBytes(12)),
+                    vector(randomBytes(16)),
+                    list(MAX_CERTIFICATE_SIZE + 1, randomBytes(MAX_CERTIFICATE_SIZE + 1))))
+            .sszSerialize(),
+        loadTrustSchema(MAX_CERTIFICATE_SIZE),
+        Messages::decodeLoadTrustRequest);
   }
 
   @Test
