@@ -45,18 +45,9 @@ class ByteVectorTest {
 
   @Test
   void requiredSizeNamesTheField() {
-    assertThat(ByteVector.of(new byte[32], 32, "parentRoot").size()).isEqualTo(32);
-    assertThatThrownBy(() -> ByteVector.of(new byte[31], 32, "parentRoot"))
-        .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("parentRoot is 31 bytes, expected 32");
+    assertThat(ByteVector.check(ByteVector.zeros(32), 32, "root").size()).isEqualTo(32);
     assertThatThrownBy(() -> ByteVector.check(ByteVector.zeros(4), 32, "root"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("root is 4 bytes, expected 32");
-  }
-
-  @Test
-  void detectsZero() {
-    assertThat(ByteVector.zeros(20).isZero()).isTrue();
-    assertThat(ByteVector.of(new byte[] {0, 1}).isZero()).isFalse();
   }
 }

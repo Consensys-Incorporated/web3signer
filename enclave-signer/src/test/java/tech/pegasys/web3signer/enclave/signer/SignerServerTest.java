@@ -380,7 +380,7 @@ class SignerServerTest {
   }
 
   @Test
-  void blockThroughSignIsImpossible() {
+  void blockThroughObjectRootIsImpossible() {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
     preload(List.of(key));

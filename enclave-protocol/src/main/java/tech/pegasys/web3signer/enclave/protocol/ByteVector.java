@@ -29,16 +29,6 @@ public final class ByteVector {
     return new ByteVector(Objects.requireNonNull(bytes, "bytes").clone());
   }
 
-  /**
-   * A copy of {@code bytes}, which must be {@code size} long.
-   *
-   * @param name the field, for the exception message
-   */
-  public static ByteVector of(final byte[] bytes, final int size, final String name) {
-    Objects.requireNonNull(bytes, name);
-    return check(new ByteVector(bytes.clone()), size, name);
-  }
-
   public static ByteVector zeros(final int size) {
     return new ByteVector(new byte[size]);
   }
@@ -54,15 +44,6 @@ public final class ByteVector {
 
   public int size() {
     return bytes.length;
-  }
-
-  public boolean isZero() {
-    for (final byte b : bytes) {
-      if (b != 0) {
-        return false;
-      }
-    }
-    return true;
   }
 
   /** A copy. */
