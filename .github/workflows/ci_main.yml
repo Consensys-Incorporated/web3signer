@@ -42,13 +42,13 @@ jobs:
 
       - name: Setup Java and Gradle
         id: setup-java-gradle
-        uses: Consensys-Incorporated/github-actions/java-setup-gradle@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
+        uses: Consensys-Incorporated/github-actions/java-setup-gradle@85c8f624930f8f75e2333a4e4664d0a07116fa09 # 2.4.0
         with:
           VERSION: '25'
 
       - name: Determine Web3Signer version
         id: project-version
-        uses: Consensys-Incorporated/github-actions/java-get-project-version@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
+        uses: Consensys-Incorporated/github-actions/java-get-project-version@85c8f624930f8f75e2333a4e4664d0a07116fa09 # 2.4.0
 
       - name: Validate release tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -90,7 +90,7 @@ jobs:
 
       - name: Report slowest tests
         if: ${{ !cancelled() }}
-        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
+        uses: Consensys-Incorporated/github-actions/java-report-slowest-tests@85c8f624930f8f75e2333a4e4664d0a07116fa09 # 2.4.0
         with:
           artifact_pattern: test-results
 
@@ -161,7 +161,7 @@ jobs:
       # created in docker-merge, which still allows only the push event.
       - name: Docker Metadata
         id: docker-metadata
-        uses: Consensys-Incorporated/github-actions/java-docker-metadata@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@85c8f624930f8f75e2333a4e4664d0a07116fa09 # 2.4.0
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
@@ -387,7 +387,7 @@ jobs:
       # release candidates, matching the pre-release rule of the release job.
       - name: Docker Metadata
         id: docker-metadata
-        uses: Consensys-Incorporated/github-actions/java-docker-metadata@12cf433a98cb1af1612fc99e9f4021ed70b8f0fd # feat/java-actions-for-teku, repin to 2.4.0
+        uses: Consensys-Incorporated/github-actions/java-docker-metadata@85c8f624930f8f75e2333a4e4664d0a07116fa09 # 2.4.0
         with:
           publish-version: ${{ needs.build.outputs.publish-version }}
           docker-repo: consensys/web3signer
