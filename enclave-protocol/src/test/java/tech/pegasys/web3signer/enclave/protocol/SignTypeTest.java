@@ -46,13 +46,13 @@ class SignTypeTest {
   }
 
   @Test
-  void codesAreOneToTwelveAndRoundTrip() throws IOException {
-    assertThat(SignType.values()).hasSize(12);
+  void codesAreOneToThirteenAndRoundTrip() throws IOException {
+    assertThat(SignType.values()).hasSize(13);
     for (final SignType type : SignType.values()) {
       assertThat(SignType.fromCode(type.code())).isSameAs(type);
     }
     assertThatThrownBy(() -> SignType.fromCode(0)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> SignType.fromCode(13)).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> SignType.fromCode(14)).isInstanceOf(IOException.class);
   }
 
   @Test

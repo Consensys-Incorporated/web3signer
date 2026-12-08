@@ -30,7 +30,9 @@ public enum SignType {
   DEPOSIT(9, type(0x03), true),
   BUILDER_REQUEST_AUTH(10, ByteVector.of(new byte[] {0x0B, 0, 0, 1}), true),
   VALIDATOR_REGISTRATION(11, ByteVector.of(new byte[] {0, 0, 0, 1}), true),
-  PROPOSER_PREFERENCES(12, ByteVector.of(new byte[] {0x0D, 0, 0, 0}), false);
+  PROPOSER_PREFERENCES(12, ByteVector.of(new byte[] {0x0D, 0, 0, 0}), false),
+  // an execution payload bid or envelope, which share the domain
+  BEACON_BUILDER(13, type(0x0B), false);
 
   private final int code;
   private final ByteVector domainType;
@@ -54,7 +56,10 @@ public enum SignType {
     return domainType;
   }
 
-  /** Whether the domain uses the key's genesis fork version and a zero root, not the request's. */
+  /**
+   * Whether the domain uses a zero genesis validators root, not the request's. The request's fork
+   * version must then be the genesis one.
+   */
   public boolean genesisDomain() {
     return genesisDomain;
   }

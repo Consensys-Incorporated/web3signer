@@ -387,6 +387,9 @@ containers the enclave does not parse. `type` picks the domain:
 | 10 | `BUILDER_REQUEST_AUTH` | `0x0B000001` | request's fork version, zero root |
 | 11 | `VALIDATOR_REGISTRATION` | `0x00000001` APPLICATION_BUILDER | request's fork version, zero root |
 | 12 | `PROPOSER_PREFERENCES` | `0x0D000000` | request |
+| 13 | `BEACON_BUILDER` | `0x0B000000` | request |
+
+`BEACON_BUILDER` signs an execution payload bid or envelope, which share the domain.
 
 A `type` that is not in the table does not decode and is a `BAD_REQUEST`. For `DEPOSIT`,
 `BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION` the domain uses a zero genesis validators root,

@@ -435,6 +435,7 @@ class TekuSszCompatibilityTest {
       case BUILDER_REQUEST_AUTH -> Domain.BUILDER_REQUEST_AUTH;
       case VALIDATOR_REGISTRATION -> Domain.APPLICATION_BUILDER;
       case PROPOSER_PREFERENCES -> Domain.PROPOSER_PREFERENCES;
+      case BEACON_BUILDER -> Domain.BEACON_BUILDER;
     };
   }
 

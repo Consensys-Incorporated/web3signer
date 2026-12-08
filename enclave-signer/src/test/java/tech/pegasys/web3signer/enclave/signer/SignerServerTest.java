@@ -133,6 +133,39 @@ class SignerServerTest {
   }
 
   @Test
+  void typedRequestForAnUnknownKeyIsRefusedBeforeTheRootIsChecked() {
+    startServer();
+    preload(TestKeys.random(1));
+    final byte[] other = publicKey(TestKeys.random(1).get(0));
+    for (final SignRequests.SignRequest right : oneRequestPerOpcode(other)) {
+      final SignRequests.SignRequest wrongRoot =
+          new SignRequests.SignRequest(
+              right.pubKey(),
+              right.forkVersion(),
+              right.genesisValidatorsRoot(),
+              right.payload(),
+              ByteVector.zeros(32));
+      for (final SignRequests.SignRequest request : List.of(right, wrongRoot)) {
+        assertThatThrownBy(() -> client().sign(request))
+            .as(Protocol.opcodeName(request.opcode()))
+            .isInstanceOfSatisfying(
+                EnclaveException.class,
+                e -> {
+                  assertThat(e.result()).isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
+                  assertThat(e.detail()).isEqualTo("the enclave does not hold this key");
+                });
+      }
+    }
+  }
+
+  private static List<SignRequests.SignRequest> oneRequestPerOpcode(final byte[] pubKey) {
+    return List.of(
+        TestSignRequests.block(pubKey),
+        TestSignRequests.attestation(pubKey),
+        TestSignRequests.any(pubKey));
+  }
+
+  @Test
   void signAndListKeysAreRefusedBeforeAnyLoadAnswerOk() throws IOException {
     startServer();
     final Connection connection = connect();
@@ -148,6 +181,16 @@ class SignerServerTest {
         .isEqualTo(Protocol.NOT_INITIALIZED);
     assertThat(exchange(connection, 4, Protocol.GET_PUBLIC_KEYS, new byte[8]).kind())
         .isEqualTo(Protocol.NOT_INITIALIZED);
+    for (final SignRequests.SignRequest request : oneRequestPerOpcode(new byte[48])) {
+      final int opcode = request.opcode();
+      assertThat(exchange(connection, 10 + opcode, opcode, SignRequests.encode(request)).kind())
+          .as(Protocol.opcodeName(opcode))
+          .isEqualTo(Protocol.NOT_INITIALIZED);
+      final byte[] malformed = new byte[Protocol.maxRequestBodySize(opcode) - 1];
+      assertThat(exchange(connection, 20 + opcode, opcode, malformed).kind())
+          .as(Protocol.opcodeName(opcode))
+          .isEqualTo(Protocol.NOT_INITIALIZED);
+    }
     assertThat(exchange(connection, 5, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
         .isEqualTo(Protocol.OK);
   }
@@ -374,7 +417,7 @@ class SignerServerTest {
     final Connection connection = connect();
     final byte[] body = SignRequests.encode(TestSignRequests.any(publicKey(key)));
     int requestId = 1;
-    for (final int code : new int[] {0, 13, 255}) {
+    for (final int code : new int[] {0, 14, 255}) {
       body[84] = (byte) code; // the type follows the public key and the fork fields
       final Frame response = exchange(connection, requestId++, Protocol.SIGN_OBJECT_ROOT, body);
       assertThat(response.kind()).isEqualTo(Protocol.BAD_REQUEST);

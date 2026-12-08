@@ -83,7 +83,7 @@ class SignRequestsTest {
   @Test
   void unknownTypeIsMalformed() {
     final byte[] body = SignRequests.encode(objectRoot(SignType.DEPOSIT));
-    for (final int code : new int[] {0, 13}) {
+    for (final int code : new int[] {0, 14}) {
       final byte[] bad = body.clone();
       bad[84] = (byte) code; // the type follows the public key and the fork fields
       assertThatThrownBy(() -> SignRequests.decode(Protocol.SIGN_OBJECT_ROOT, bad))
