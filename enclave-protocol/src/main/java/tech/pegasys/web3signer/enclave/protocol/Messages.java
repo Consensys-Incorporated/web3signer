@@ -352,7 +352,7 @@ public final class Messages {
         in -> new SignRequest(in.vector(PUBLIC_KEY_SIZE), in.vector(SIGNING_ROOT_SIZE)));
   }
 
-  /** The {@code SIGN} answer: the 96-byte compressed signature. */
+  /** The answer to every signing opcode: the 96-byte compressed signature. */
   public static byte[] encodeSignature(final byte[] signature) {
     return Ssz.writeContainer().vector(signature, SIGNATURE_SIZE).toBytes();
   }

@@ -17,6 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
+import tech.pegasys.web3signer.enclave.protocol.Eth2Containers;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
@@ -26,6 +28,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
@@ -102,6 +105,16 @@ class EnclaveClientTest {
     Arrays.fill(root, (byte) i);
     root[0] = (byte) (i >> 8);
     return root;
+  }
+
+  private static SignRequest blockRequest(final byte[] pubKey, final byte[] signingRoot) {
+    return new SignRequest(
+        ByteVector.of(pubKey),
+        ByteVector.zeros(4),
+        ByteVector.zeros(32),
+        new Eth2Containers.BeaconBlockHeader(
+            1, 2, ByteVector.zeros(32), ByteVector.zeros(32), ByteVector.zeros(32)),
+        ByteVector.of(signingRoot));
   }
 
   private static byte[] signature(final int i) {
@@ -195,6 +208,24 @@ class EnclaveClientTest {
       assertThat(client.sign(PUBLIC_KEY, root(i))).isEqualTo(signature(i));
     }
     assertThat(server.connectionCount()).isEqualTo(1);
+  }
+
+  @Test
+  void typedSignSendsTheRequestOpcode() throws IOException {
+    final ScriptedTcpServer server = answeringServer(0);
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    assertThat(client.sign(blockRequest(PUBLIC_KEY, root(1)))).isEqualTo(signature(1));
+    assertThat(server.received).hasSize(1);
+    assertThat(server.received.get(0).kind()).isEqualTo(Protocol.SIGN_BLOCK).isEqualTo(0x04);
+  }
+
+  @Test
+  void typedSignRejectsAnythingButA48ByteKeyAndA32ByteRoot() throws IOException {
+    final EnclaveClient client = client(answeringServer(0), EnclaveClient.Options.DEFAULT);
+    assertThatThrownBy(() -> client.sign(blockRequest(PUBLIC_KEY, new byte[33])))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> client.sign(blockRequest(new byte[47], new byte[32])))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

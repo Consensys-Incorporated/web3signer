@@ -160,6 +160,9 @@ class MessagesTest {
     Protocol.STATUS,
     Protocol.GET_PUBLIC_KEYS,
     Protocol.SIGN,
+    Protocol.SIGN_BLOCK,
+    Protocol.SIGN_ATTESTATION,
+    Protocol.SIGN_OBJECT_ROOT,
     Protocol.GET_EVIDENCE,
     Protocol.UNWRAP_DEK,
     Protocol.LOAD_KEYS,
@@ -357,6 +360,15 @@ class MessagesTest {
         .hasMessageContaining("uint32 out of range");
     assertThatThrownBy(() -> Messages.encodeSignature(new byte[95]))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void uint64AboveSignedRangeRoundTrips() throws IOException {
+    final byte[] body = Ssz.writeContainer().uint64(-1L).uint64(Long.MIN_VALUE).toBytes();
+    assertThat(HexFormat.of().formatHex(body)).isEqualTo("ffffffffffffffff" + "0000000000000080");
+    final long[] read =
+        Ssz.readContainer(body, "test", in -> new long[] {in.uint64(), in.uint64()});
+    assertThat(read).containsExactly(-1L, Long.MIN_VALUE);
   }
 
   @Test

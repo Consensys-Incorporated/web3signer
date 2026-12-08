@@ -19,7 +19,13 @@ public final class Protocol {
   // Opcodes: the kind of a request frame
   public static final int STATUS = 0x01;
   public static final int GET_PUBLIC_KEYS = 0x02;
+
+  /** Signs a 32-byte signing root as given. The typed requests below compute the root instead. */
   public static final int SIGN = 0x03;
+
+  public static final int SIGN_BLOCK = 0x04;
+  public static final int SIGN_ATTESTATION = 0x05;
+  public static final int SIGN_OBJECT_ROOT = 0x06;
   public static final int GET_EVIDENCE = 0x10;
   public static final int UNWRAP_DEK = 0x11;
   public static final int LOAD_KEYS = 0x12;
@@ -32,7 +38,7 @@ public final class Protocol {
   public static final int BAD_REQUEST = 1;
   public static final int INTERNAL_ERROR = 2;
 
-  /** Initialized, but missing the key a {@code SIGN} asked for; see {@link #NOT_INITIALIZED}. */
+  /** Initialized, but missing the key a signing request asked for; see {@link #NOT_INITIALIZED}. */
   public static final int RESOURCE_UNAVAILABLE = 3;
 
   public static final int UNSUPPORTED = 128;
@@ -43,7 +49,9 @@ public final class Protocol {
   /** A {@code LOAD_KEYS} would take the signer past {@link #MAX_KEYS}. */
   public static final int KEY_LIMIT_REACHED = 132;
 
-  /** A {@code SIGN} or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}. */
+  /**
+   * A signing request or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}.
+   */
   public static final int NOT_INITIALIZED = 133;
 
   /** A {@code LOAD_TRUST} whose trust certificate the signer does not install. */
@@ -54,6 +62,9 @@ public final class Protocol {
    * accepts.
    */
   public static final int UNAUTHORIZED = 135;
+
+  /** The signing root of a request differs from the one the enclave computed. */
+  public static final int SIGNING_ROOT_MISMATCH = 137;
 
   // Platforms reported by STATUS
   public static final int PLATFORM_DEV = 0;
@@ -117,6 +128,9 @@ public final class Protocol {
       case STATUS -> "STATUS";
       case GET_PUBLIC_KEYS -> "GET_PUBLIC_KEYS";
       case SIGN -> "SIGN";
+      case SIGN_BLOCK -> "SIGN_BLOCK";
+      case SIGN_ATTESTATION -> "SIGN_ATTESTATION";
+      case SIGN_OBJECT_ROOT -> "SIGN_OBJECT_ROOT";
       case GET_EVIDENCE -> "GET_EVIDENCE";
       case UNWRAP_DEK -> "UNWRAP_DEK";
       case LOAD_KEYS -> "LOAD_KEYS";
@@ -134,6 +148,10 @@ public final class Protocol {
       case STATUS -> 0;
       case GET_PUBLIC_KEYS -> 8; // offset and limit, two Uint32
       case SIGN -> PUBLIC_KEY_SIZE + SIGNING_ROOT_SIZE;
+      // pubkey, then the fields of the wire table, then the signing root
+      case SIGN_BLOCK -> 228;
+      case SIGN_ATTESTATION -> 244;
+      case SIGN_OBJECT_ROOT -> 149;
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob
       case LOAD_KEYS -> MAX_LOAD_KEYS * SEALED_KEY_SIZE;
@@ -157,6 +175,7 @@ public final class Protocol {
       case NOT_INITIALIZED -> "NOT_INITIALIZED";
       case TRUST_REJECTED -> "TRUST_REJECTED";
       case UNAUTHORIZED -> "UNAUTHORIZED";
+      case SIGNING_ROOT_MISMATCH -> "SIGNING_ROOT_MISMATCH";
       default -> "RESULT_" + result;
     };
   }

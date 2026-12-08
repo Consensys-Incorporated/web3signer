@@ -21,8 +21,9 @@ import java.util.List;
 
 /**
  * The part of <a href="https://github.com/ethereum/ssz-specs">SSZ</a> that the protocol uses:
- * containers of {@code Uint8}, {@code Uint16}, {@code Uint32}, byte vectors and byte lists, with
- * the byte lists after the fixed fields, and lists of fixed-size containers as a whole body.
+ * containers of {@code Uint8}, {@code Uint16}, {@code Uint32}, {@code Uint64}, byte vectors and
+ * byte lists, with the byte lists after the fixed fields, and lists of fixed-size containers as a
+ * whole body.
  */
 final class Ssz {
   static final int BYTES_PER_LENGTH_OFFSET = 4;
@@ -132,6 +133,18 @@ final class Ssz {
       return uint(value, 4);
     }
 
+    /** Any {@code long} is a valid value: it is read as unsigned. */
+    Writer uint64(final long value) {
+      final byte[] bytes = new byte[8];
+      for (int i = 0; i < 8; i++) {
+        bytes[i] = (byte) (value >>> (8 * i));
+      }
+      requireFixed();
+      fixed.add(bytes);
+      fixedLength += 8;
+      return this;
+    }
+
     /** A byte vector of exactly {@code size} bytes. */
     Writer vector(final byte[] value, final int size) {
       if (value.length != size) {
@@ -142,6 +155,10 @@ final class Ssz {
       fixed.add(value); // copied once, by toBytes
       fixedLength += size;
       return this;
+    }
+
+    Writer vector(final ByteVector value) {
+      return vector(value.toArray(), value.size());
     }
 
     Writer byteList(final byte[] value, final int maxSize) {
@@ -223,10 +240,19 @@ final class Ssz {
       return Integer.toUnsignedLong(fixed(4).getInt());
     }
 
+    /** Returned as a {@code long}: values from 2^63 are negative. */
+    long uint64() throws IOException {
+      return fixed(8).getLong();
+    }
+
     byte[] vector(final int size) throws IOException {
       final byte[] value = new byte[size];
       fixed(size).get(value);
       return value;
+    }
+
+    ByteVector byteVector(final int size) throws IOException {
+      return ByteVector.of(vector(size));
     }
 
     byte[] byteList(final int maxSize) throws IOException {

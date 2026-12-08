@@ -20,6 +20,7 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
+import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
@@ -28,6 +29,8 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.ByteArrayOutputStream;
@@ -129,6 +132,11 @@ class ProvisioningTest {
       final byte[] signature = client.sign(publicKey(key), root.toArrayUnsafe());
       assertThat(Bytes.wrap(signature))
           .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
+      final SignRequest request = TestSignRequests.any(publicKey(key));
+      assertThat(Bytes.wrap(client.sign(request)))
+          .isEqualTo(
+              BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot().toArray()))
+                  .toBytesCompressed());
     }
     assertThat(client.publicKeys()).hasSize(5);
   }
@@ -554,6 +562,19 @@ class ProvisioningTest {
       }
       assertThat(result(() -> client.sign(new byte[48], new byte[32])))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
+      // a typed request with a wrong signing root is refused and logged
+      final SignRequest request = TestSignRequests.any(publicKey(keys.get(0)));
+      assertThat(
+              result(
+                  () ->
+                      client.sign(
+                          new SignRequest(
+                              request.pubKey(),
+                              request.forkVersion(),
+                              request.genesisValidatorsRoot(),
+                              request.payload(),
+                              ByteVector.zeros(32)))))
+          .isEqualTo(Protocol.SIGNING_ROOT_MISMATCH);
     } finally {
       System.setErr(originalErr);
     }
@@ -562,6 +583,9 @@ class ProvisioningTest {
     final String logText = log.toString(StandardCharsets.UTF_8);
     assertThat(captured.length).isGreaterThan(1000);
     assertThat(logText).contains("load keys");
+    assertThat(logText)
+        .contains(
+            "SIGN_OBJECT_ROOT refused: the signing root differs from the one the enclave computed");
     final List<byte[]> secrets = new ArrayList<>();
     secrets.add(dek);
     keys.forEach(
