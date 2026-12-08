@@ -144,10 +144,15 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
     return dataKey;
   }
 
-  /** Accepts any nonce: dev evidence is the release key alone, and proves nothing. */
+  /**
+   * Accepts any nonce and any TLS key: dev evidence is the release key alone, and proves nothing.
+   */
   @Override
   public synchronized byte[] release(
-      final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
+      final KeyBundle.Dek dek,
+      final Evidence evidence,
+      final byte[] nonce,
+      final byte[] enclavePublicKey) {
     checkProvider(dek);
     checkEvidenceType(evidence);
     final byte[] releaseKey = evidence.releaseKey();

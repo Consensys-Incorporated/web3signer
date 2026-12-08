@@ -168,6 +168,27 @@ public class CmdLineParamsConfigFileImpl implements CmdLineParamsBuilder {
                         + PrefixUtil.stripPrefix(
                             PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ADDRESS_OPTION),
                     address);
+                signerConfig
+                    .getEnclaveSignerTls()
+                    .ifPresent(
+                        tls -> {
+                          yamlConfigMap.put(
+                              "eth2."
+                                  + PrefixUtil.stripPrefix(
+                                      PicoCliEnclaveSignerParameters.TLS_KEYSTORE_FILE_OPTION),
+                              tls.keyStore().toString());
+                          yamlConfigMap.put(
+                              "eth2."
+                                  + PrefixUtil.stripPrefix(
+                                      PicoCliEnclaveSignerParameters
+                                          .TLS_KEYSTORE_PASSWORD_FILE_OPTION),
+                              tls.keyStorePasswordFile().toString());
+                          yamlConfigMap.put(
+                              "eth2."
+                                  + PrefixUtil.stripPrefix(
+                                      PicoCliEnclaveSignerParameters.PUBLIC_KEY_FILE_OPTION),
+                              tls.enclavePublicKeyFile().toString());
+                        });
               });
 
       signerConfig

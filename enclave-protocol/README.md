@@ -7,7 +7,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 | Package | Contents |
 |---|---|
 | `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The typed signing requests: `SignRequests`, `SignType`, `Containers` |
-| `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them |
+| `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them; `Tls` and `TlsConnection`, TLS over any `Connection` |
 | `enclave.client` | `EnclaveClient`, `ProvisioningSession`, `EnclaveException`, `EnclaveUnavailableException`, `PartialLoadException` |
 
 ## Design
@@ -26,11 +26,10 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
-- **No secret travels in plaintext.** Requests carry public keys, signing roots and, for typed
-  requests, the message. Provisioning carries public evidence, a blob that KMS encrypted to a key
-  generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
-  the link has no TLS. A process on the parent that can reach the socket can ask for signatures:
-  slashing protection stays in Web3Signer.
+- **Every connection is TLS 1.3**, from its first byte ([TLS](#tls)). Access to the keys is granted
+  by whoever sealed them: the key bundle carries a trust certificate, sealed under its data key, and
+  once the enclave has installed it, only clients whose certificate it accepts may sign. Slashing
+  protection stays in Web3Signer.
 - **The enclave can compute the signing root.** A typed signing request carries the message, or for
   other message types its object root and type. The enclave builds the domain itself, computes the
   signing root, and signs only when it equals the signing root in the request ([Signing
@@ -47,9 +46,30 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 vsock is used through the FFM API (`AF_VSOCK` on Linux), without native code of our own. `ECONNRESET`,
 `ENOTCONN` and a read of 0 bytes all mean that the peer is gone.
 
-TCP has no channel security. Platforms whose enclave is reached over a network (for example
-confidential VMs) need an authenticated channel, such as attested TLS, before TCP can carry
-production traffic.
+Both run TLS on top (see below); there is no plaintext mode.
+
+## TLS
+
+- **Parameters, both ends:** `TLSv1.3` only, `TLS_AES_256_GCM_SHA384`, named group `x25519`.
+  Engines are created without host and port, so sessions are never resumed, and session caches
+  hold one session. `TlsConnection` runs an `SSLEngine` over any `Connection`, since vsock is not a
+  `java.net.Socket`; a frame goes out as one TLS record where it fits.
+- **The enclave's key:** EC P-256, generated at every start, in a self-signed certificate
+  `CN=web3signer enclave signer`. `GET_EVIDENCE` binds its DER SubjectPublicKeyInfo into the
+  evidence (on AWS Nitro, the attestation document's `user_data`). `web3signer enclave provision`
+  checks it against the attestation document before it asks KMS for the data key, KMS then
+  validates the document, and provision writes the key to a file that Web3Signer pins and reads
+  again at every handshake. The dev platform has no attestation.
+- **Client certificates:** the enclave asks every client for a certificate but does not require
+  one, and accepts any chain at the handshake. Authorization is per request: until a trust
+  certificate is installed (`LOAD_TRUST`), every request is served; afterwards every known request
+  but `STATUS` needs a client certificate that the trust certificate accepts, and is answered
+  `UNAUTHORIZED` otherwise. A CA trust certificate accepts the client certificates it issued
+  directly with extended key usage `clientAuth`; any other trust certificate accepts itself only.
+  Both must be valid on the enclave's clock. One trust certificate is installed per enclave start.
+- **Handshake failures:** a peer that closes or resets the connection during the handshake gives a
+  `ConnectException`, which is worth trying again later (the signer drops connections past its
+  limit and while it restarts); a TLS alert or an untrusted key is permanent.
 
 ## Constants
 
@@ -65,6 +85,7 @@ production traffic.
 | `MAX_RELEASE_KEY_SIZE` | `2**11` (= 2,048) | Bytes in a `ReleaseKey` |
 | `MAX_EVIDENCE_SIZE` | `2**16` (= 65,536) | Bytes in a `PlatformEvidence` |
 | `MAX_BLOB_SIZE` | `2**16` (= 65,536) | Bytes in a `ReleaseBlob` |
+| `MAX_CERTIFICATE_SIZE` | `2**12` (= 4,096) | Bytes in a `TrustCertificate` |
 
 ## Frames
 
@@ -111,6 +132,7 @@ class FrameHeader(Container):
   | `GET_EVIDENCE` | 64 |
   | `UNWRAP_DEK` | 65,541 |
   | `LOAD_KEYS` | 442,368 |
+  | `LOAD_TRUST` | 4,128 |
 
 For example, a `STATUS` request with request id 7 has an empty body, and a `RESOURCE_UNAVAILABLE`
 answer to request 7 carries the error message `no key`:
@@ -122,7 +144,7 @@ answer to request 7 carries the error message `no key`:
 
 ## Messages
 
-Protocol version 1. A request is a frame whose `kind` is the opcode, and its body is the request
+Protocol version 2. A request is a frame whose `kind` is the opcode, and its body is the request
 content below. The response is a frame whose `kind` is the result code. With `OK` its body is the
 response content below; with any other result it is an `ErrorMessage`.
 
@@ -208,6 +230,17 @@ class SealedKeys(List[SealedKey]):
     """
 
     LIMIT = MAX_LOAD_KEYS
+```
+
+#### `TrustCertificate`
+
+```python
+class TrustCertificate(List[Byte]):
+    """
+    The DER X.509 trust certificate of a key bundle, in a ``LOAD_TRUST`` request.
+    """
+
+    LIMIT = MAX_CERTIFICATE_SIZE
 ```
 
 #### `SignerVersion`
@@ -438,10 +471,11 @@ DER SubjectPublicKeyInfo as `release_key`, with the platform's evidence that bin
 which is the whole request. Evidence is the platform's proof of what runs in the enclave (the IETF
 RATS term). Evidence types: `0` dev, `1` an AWS Nitro attestation document whose public key is the
 release key. A platform that produces no evidence answers `EVIDENCE_FAILED`. The host asks for a
-release only for evidence that carries the nonce it sent: it does not ask for the data key with
-evidence from an earlier request. The key release service never sees the nonce, so this binds the
-host, not someone who can call that service directly. Dev evidence proves nothing and is not
-checked.
+release only for evidence that carries the nonce it sent and binds the TLS key of this connection:
+it does not ask for the data key with evidence from an earlier request, or from an enclave other
+than the one at the end of the connection. The key release service never sees the nonce or the
+connection, so this binds the host, not someone who can call that service directly. Dev evidence
+proves nothing and is not checked.
 
 The release key travels beside the evidence because some platforms only have room for a hash of it
 inside: SEV-SNP and TDX reports carry 64 bytes of our data. The key release service must encrypt to
@@ -503,6 +537,31 @@ past `MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicate
 `loaded + duplicates + rejected` always equals the number of entries, and the client treats any
 other answer as malformed.
 
+### LOAD_TRUST
+
+**Opcode:** `0x13`
+
+Request Content:
+
+```
+(
+  nonce: Bytes12
+  tag: Bytes16
+  certificate: TrustCertificate
+)
+```
+
+No Response Content.
+
+Hands the signer the bundle's trust certificate, which says who may use the keys sealed under the
+same data key. `tag` is the AES-256-GCM tag, under the data key from `UNWRAP_DEK` and with `nonce`,
+of an empty plaintext with the certificate as additional data. An empty certificate is a
+`BAD_REQUEST`; without a data key the answer is `INVALID_STATE`. The signer answers `TRUST_REJECTED`
+when the tag does not verify, the certificate does not parse or is not valid now, or another trust
+certificate is installed. The first certificate that passes is installed until the signer restarts;
+the same certificate again is answered `OK`. `LOAD_KEYS` needs a `LOAD_TRUST` answered `OK` under
+the connection's current data key.
+
 ### Result codes
 
 Result codes 0 to 3 mean what they mean in the consensus req/resp protocol; the protocol's own codes
@@ -520,6 +579,8 @@ start at 128.
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |
 | 132 | `KEY_LIMIT_REACHED` | A `LOAD_KEYS` would take the signer past `MAX_KEYS` |
 | 133 | `NOT_INITIALIZED` | A signing request or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
+| 134 | `TRUST_REJECTED` | The trust certificate of a `LOAD_TRUST` was not installed |
+| 135 | `UNAUTHORIZED` | The installed trust certificate does not accept the connection's client certificate |
 | 136 | | Reserved |
 | 137 | `SIGNING_ROOT_MISMATCH` | The signing root in the request differs from the one the enclave computed |
 
@@ -550,12 +611,14 @@ sequenceDiagram
   participant K as AWS KMS
   H->>E: GET_EVIDENCE(nonce)
   Note over E: new RSA-2048 release key
-  E-->>H: evidence type, release key, evidence (PCRs, release key, nonce)
-  Note over H: the evidence carries this nonce, or stop
+  E-->>H: evidence type, release key, evidence (PCRs, release key, nonce, TLS key)
+  Note over H: the evidence carries this nonce and this connection's TLS key, or stop
   H->>K: Decrypt(wrapped data key, Recipient = evidence)
   K-->>H: CiphertextForRecipient (CMS, encrypted to the release key)
   H->>E: UNWRAP_DEK(format 1, blob)
   Note over E: release key used once, then discarded
+  E-->>H: OK
+  H->>E: LOAD_TRUST(nonce, tag, trust certificate)
   E-->>H: OK
   H->>E: LOAD_KEYS(sealed keys), repeated
   E-->>H: loaded, duplicates, rejected
@@ -565,7 +628,7 @@ sequenceDiagram
 |---|---|---|---|
 | Idle | → KeyPending | `INVALID_STATE` | `INVALID_STATE` |
 | KeyPending: a release key waits for its unwrap | → KeyPending, with a new key | → DekHeld | `INVALID_STATE` |
-| DekHeld: the data key opens sealed keys | → KeyPending; the data key is zeroed | `INVALID_STATE` | → DekHeld |
+| DekHeld: the data key opens sealed keys once `LOAD_TRUST` answered `OK` under it | → KeyPending; the data key is zeroed | `INVALID_STATE` | → DekHeld |
 
 Failures:
 
@@ -592,8 +655,9 @@ Invariants:
 - **Loading is not limited to the operator's keys.** GCM proves only that an entry was sealed under
   the unwrapped data key, not where that data key came from. The release key is public in the
   `GET_EVIDENCE` answer, so any process that can reach the signer can wrap a data key of its own and
-  load keys it sealed itself. It cannot read, replace or remove keys already loaded, and `MAX_KEYS`
-  stops it from running the enclave out of memory.
+  load keys it sealed itself, before any trust certificate is installed. It cannot read, replace or
+  remove keys already loaded, and `MAX_KEYS` stops it from running the enclave out of memory. Once
+  a trust certificate is installed, only clients it accepts can load or use keys.
 
 ## Client behaviour
 

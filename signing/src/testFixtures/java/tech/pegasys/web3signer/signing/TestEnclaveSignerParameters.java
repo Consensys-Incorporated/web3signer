@@ -12,9 +12,15 @@
  */
 package tech.pegasys.web3signer.signing;
 
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
-/** Enabled enclave signer settings for tests. */
+import java.nio.file.Path;
+
+/**
+ * Enabled enclave signer settings for tests, with the TLS files of {@link
+ * TestChannelPki#clientFiles()}, which the fake enclave signers accept.
+ */
 public record TestEnclaveSignerParameters(
     String address, int maxConnections, int requestTimeoutMillis)
     implements EnclaveSignerParameters {
@@ -44,5 +50,20 @@ public record TestEnclaveSignerParameters(
   @Override
   public int getRequestTimeoutMillis() {
     return requestTimeoutMillis;
+  }
+
+  @Override
+  public Path getTlsKeyStoreFile() {
+    return TestChannelPki.shared().clientFiles().keyStore();
+  }
+
+  @Override
+  public Path getTlsKeyStorePasswordFile() {
+    return TestChannelPki.shared().clientFiles().keyStorePasswordFile();
+  }
+
+  @Override
+  public Path getEnclavePublicKeyFile() {
+    return TestChannelPki.shared().clientFiles().enclavePublicKeyFile();
   }
 }

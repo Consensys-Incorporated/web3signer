@@ -25,12 +25,14 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
+import tech.pegasys.web3signer.enclave.signer.channel.TrustCertificate.TrustRejectedException;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -42,15 +44,25 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Serves one connection on its own thread: reads a request, answers it, and reads the next.
  *
  * <p>Provisioning state belongs to the connection: {@code Idle}, {@code KeyPending} (a release key
  * from {@code GET_EVIDENCE} waits for its single unwrap) and {@code DekHeld} (the data key opens
- * {@code LOAD_KEYS} entries). It is discarded when the connection ends.
+ * {@code LOAD_KEYS} entries). In DekHeld, {@code LOAD_TRUST} checks the bundle's trust certificate
+ * under the data key and installs it; {@code LOAD_KEYS} needs a {@code LOAD_TRUST} answered OK
+ * under the connection's current data key. The state is discarded when the connection ends.
+ *
+ * <p>Authorization: until a trust certificate is installed every request is served; no keys can
+ * exist yet, since {@code LOAD_KEYS} needs {@code LOAD_TRUST} first. Once one is installed, every
+ * known request but {@code STATUS} needs a client certificate on the connection that the trust
+ * certificate accepts, and is answered {@code UNAUTHORIZED} otherwise. The connection's certificate
+ * is judged once, at its first such request after the installation.
  *
  * <p>Error messages go to the host: they never depend on secret data, and every unwrap failure gets
  * the same one.
@@ -66,6 +78,10 @@ final class ConnectionHandler {
       "the signing root differs from the one the enclave computed";
   private static final Reply ROOT_MISMATCH =
       Reply.refused(Protocol.SIGNING_ROOT_MISMATCH, ROOT_MISMATCH_MESSAGE);
+  private static final Reply UNAUTHORIZED =
+      Reply.refused(
+          Protocol.UNAUTHORIZED,
+          "this request needs a client certificate that the trust certificate accepts");
 
   @SuppressWarnings("ArrayRecordComponent")
   private record Reply(int result, byte[] body) {
@@ -80,6 +96,7 @@ final class ConnectionHandler {
 
   private final Connection connection;
   private final SignerContext context;
+  private final Optional<X509Certificate> clientCertificate;
   private final Watchdog watchdog;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
@@ -88,13 +105,24 @@ final class ConnectionHandler {
   /** The data key. Non-null in DekHeld. */
   private byte[] dek;
 
+  /** A LOAD_TRUST answered OK under the current data key. */
+  private boolean trustLoaded;
+
+  /** Whether the installed trust certificate accepts the client certificate; null until judged. */
+  private Boolean authorized;
+
   /**
+   * @param clientCertificate the certificate the client presented in the TLS handshake, if any
    * @param watchdog records when each request starts and ends
    */
   ConnectionHandler(
-      final Connection connection, final SignerContext context, final Watchdog watchdog) {
+      final Connection connection,
+      final SignerContext context,
+      final Optional<X509Certificate> clientCertificate,
+      final Watchdog watchdog) {
     this.connection = connection;
     this.context = context;
+    this.clientCertificate = clientCertificate;
     this.watchdog = watchdog;
   }
 
@@ -140,6 +168,9 @@ final class ConnectionHandler {
   }
 
   private Reply handle(final int opcode, final byte[] body) {
+    if (needsAuthorization(opcode) && !isAuthorized()) {
+      return UNAUTHORIZED;
+    }
     try {
       return switch (opcode) {
         case Protocol.SIGN -> sign(body);
@@ -149,6 +180,7 @@ final class ConnectionHandler {
         case Protocol.GET_PUBLIC_KEYS -> publicKeys(body);
         case Protocol.GET_EVIDENCE -> evidence(body);
         case Protocol.UNWRAP_DEK -> unwrapDek(body);
+        case Protocol.LOAD_TRUST -> loadTrust(body);
         case Protocol.LOAD_KEYS -> loadKeys(body);
         default -> Reply.refused(UNSUPPORTED, "unknown opcode 0x" + Integer.toHexString(opcode));
       };
@@ -160,6 +192,42 @@ final class ConnectionHandler {
       Log.error(Protocol.opcodeName(opcode) + " failed", e);
       return Reply.refused(INTERNAL_ERROR, "internal error");
     }
+  }
+
+  /** Every known opcode but STATUS; an unknown one is answered UNSUPPORTED anyway. */
+  private static boolean needsAuthorization(final int opcode) {
+    return switch (opcode) {
+      case Protocol.GET_PUBLIC_KEYS,
+          Protocol.SIGN,
+          Protocol.SIGN_BLOCK,
+          Protocol.SIGN_ATTESTATION,
+          Protocol.SIGN_OBJECT_ROOT,
+          Protocol.GET_EVIDENCE,
+          Protocol.UNWRAP_DEK,
+          Protocol.LOAD_TRUST,
+          Protocol.LOAD_KEYS ->
+          true;
+      default -> false;
+    };
+  }
+
+  /**
+   * Whether this connection may send a request that needs authorization: always before a trust
+   * certificate is installed, afterwards when it accepts the client certificate. The first refusal
+   * of the connection is logged, with its fixed reason.
+   */
+  private boolean isAuthorized() {
+    if (!context.trust().isInstalled()) {
+      return true;
+    }
+    if (authorized == null) {
+      final String reason = context.trust().rejection(clientCertificate);
+      authorized = reason == null;
+      if (reason != null) {
+        Log.warn("request refused: " + reason);
+      }
+    }
+    return authorized;
   }
 
   private Reply sign(final byte[] body) throws IOException {
@@ -225,6 +293,7 @@ final class ConnectionHandler {
    */
   private void discardProvisioningState() {
     pendingKey = null;
+    trustLoaded = false;
     if (dek != null) {
       Arrays.fill(dek, (byte) 0);
       dek = null;
@@ -239,7 +308,7 @@ final class ConnectionHandler {
     final byte[] releaseKey = keyPair.getPublic().getEncoded();
     final byte[] evidence;
     try {
-      evidence = provider.evidence(releaseKey, nonce);
+      evidence = provider.evidence(releaseKey, context.channel().publicKeySpki(), nonce);
     } catch (final EvidenceProvider.EvidenceException e) {
       Log.warn("evidence failed: " + e.getMessage());
       return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
@@ -273,9 +342,27 @@ final class ConnectionHandler {
     return Reply.ok(Messages.encodeUnwrapDekResponse());
   }
 
+  private Reply loadTrust(final byte[] body) throws IOException {
+    if (dek == null) {
+      return Reply.refused(Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
+    }
+    final SealedTrust sealed = Messages.decodeLoadTrustRequest(body);
+    try {
+      context.trust().load(sealed, dek);
+    } catch (final TrustRejectedException e) {
+      Log.warn("trust certificate rejected: " + e.getMessage());
+      return Reply.refused(Protocol.TRUST_REJECTED, e.getMessage());
+    }
+    trustLoaded = true;
+    return Reply.ok(Messages.encodeLoadTrustResponse());
+  }
+
   private Reply loadKeys(final byte[] body) throws IOException {
     if (dek == null) {
       return Reply.refused(Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
+    }
+    if (!trustLoaded) {
+      return Reply.refused(Protocol.INVALID_STATE, "no trust certificate: LOAD_TRUST first");
     }
     final List<SealedKey> entries = Messages.decodeSealedKeys(body);
     final KeyLoadCounts counts;

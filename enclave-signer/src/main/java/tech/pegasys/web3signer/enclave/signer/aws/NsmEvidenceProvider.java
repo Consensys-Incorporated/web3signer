@@ -33,7 +33,8 @@ import java.lang.invoke.VarHandle;
 
 /**
  * Evidence from the AWS Nitro Security Module: an attestation document whose public key is the
- * release key, from {@code ioctl} on {@code /dev/nsm} with a CBOR request, through FFM.
+ * release key and whose user data is the enclave's TLS key, from {@code ioctl} on {@code /dev/nsm}
+ * with a CBOR request, through FFM.
  */
 public final class NsmEvidenceProvider implements EvidenceProvider {
   private static final String DEVICE = "/dev/nsm";
@@ -107,9 +108,12 @@ public final class NsmEvidenceProvider implements EvidenceProvider {
   }
 
   @Override
-  public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) throws EvidenceException {
+  public byte[] evidence(
+      final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce)
+      throws EvidenceException {
     final byte[] request =
-        NsmCbor.encodeAttestationRequest(null, nonce.length == 0 ? null : nonce, releaseKeySpki);
+        NsmCbor.encodeAttestationRequest(
+            channelKeySpki, nonce.length == 0 ? null : nonce, releaseKeySpki);
     if (request.length > MAX_REQUEST_SIZE) {
       throw new EvidenceException("NSM request too large");
     }

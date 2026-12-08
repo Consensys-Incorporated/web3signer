@@ -13,6 +13,8 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.channel.EnclaveChannel;
+import tech.pegasys.web3signer.enclave.signer.channel.TrustCertificate;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 
@@ -36,6 +38,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param initialized false from the start until a LOAD_KEYS is answered OK, whatever its counts.
  *     Until then signing and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a
  *     restarted signer that has lost its keys from one that does not hold a key.
+ * @param channel the TLS key of this signer instance, which every connection's handshake presents
+ *     and GET_EVIDENCE binds into the evidence
+ * @param trust the trust certificate, installed by the first LOAD_TRUST that verifies and kept
+ *     until the signer restarts; once installed, every request but STATUS needs a client
+ *     certificate that it accepts
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(
@@ -47,9 +54,14 @@ public record SignerContext(
     String version,
     byte[] bootId,
     SecureRandom random,
-    AtomicBoolean initialized) {
+    AtomicBoolean initialized,
+    EnclaveChannel channel,
+    TrustCertificate trust) {
 
-  /** A context with no keys, a new boot id and a new source of randomness. */
+  /**
+   * A context with no keys and no trust certificate, a new boot id, a new TLS key and a new source
+   * of randomness.
+   */
   public static SignerContext create(
       final Blst blst,
       final EvidenceProvider evidenceProvider,
@@ -68,6 +80,8 @@ public record SignerContext(
         version,
         bootId,
         random,
-        new AtomicBoolean());
+        new AtomicBoolean(),
+        new EnclaveChannel(random),
+        new TrustCertificate());
   }
 }

@@ -143,6 +143,23 @@ public class CmdLineParamsDefaultImpl implements CmdLineParamsBuilder {
                 params.add(PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ENABLED_OPTION + "=true");
                 params.add(
                     PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ADDRESS_OPTION + "=" + address);
+                signerConfig
+                    .getEnclaveSignerTls()
+                    .ifPresent(
+                        tls -> {
+                          params.add(
+                              PicoCliEnclaveSignerParameters.TLS_KEYSTORE_FILE_OPTION
+                                  + "="
+                                  + tls.keyStore());
+                          params.add(
+                              PicoCliEnclaveSignerParameters.TLS_KEYSTORE_PASSWORD_FILE_OPTION
+                                  + "="
+                                  + tls.keyStorePasswordFile());
+                          params.add(
+                              PicoCliEnclaveSignerParameters.PUBLIC_KEY_FILE_OPTION
+                                  + "="
+                                  + tls.enclavePublicKeyFile());
+                        });
               });
 
       signerConfig

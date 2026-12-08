@@ -31,17 +31,24 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.Identity;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +56,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
@@ -57,25 +66,47 @@ import org.junit.jupiter.api.Test;
 
 class ProvisioningTest {
   private static final Duration TIMEOUT = Duration.ofSeconds(30);
+  private static final TestChannelPki PKI = TestChannelPki.shared();
 
   private final ByteArrayOutputStream responses = new ByteArrayOutputStream();
+  private final List<EnclaveClient> otherClients = new ArrayList<>();
   private InProcessEnclaveSigner signer;
   private EnclaveClient client;
 
   @BeforeEach
   void start() {
     signer = new InProcessEnclaveSigner();
+    final SSLContext tls = PKI.clientContext(PKI.client());
     client =
         new EnclaveClient(
             (connectTimeout, ioTimeout) ->
-                new RecordingConnection(signer.address().connect(connectTimeout, ioTimeout)),
+                new RecordingConnection(
+                    TlsConnection.handshake(
+                        signer.address().connect(connectTimeout, ioTimeout),
+                        Tls.clientEngine(tls))),
             new EnclaveClient.Options(1, Duration.ofSeconds(30)));
   }
 
   @AfterEach
   void stop() {
+    otherClients.forEach(EnclaveClient::close);
     client.close();
     signer.close();
+  }
+
+  /** Another client of the signer, with the certificate and trust of {@code tls}. */
+  private EnclaveClient clientOf(final SSLContext tls) {
+    final EnclaveClient other =
+        EnclaveClient.create(signer.address(), tls, new EnclaveClient.Options(1, TIMEOUT));
+    otherClients.add(other);
+    return other;
+  }
+
+  /** A TLS connection to the signer that presents {@link TestChannelPki#client()}. */
+  private Connection connect() throws IOException {
+    return TlsConnection.handshake(
+        signer.address().connect(30_000, 30_000),
+        Tls.clientEngine(PKI.clientContext(PKI.client())));
   }
 
   private static byte[] secret(final BLSKeyPair key) {
@@ -99,8 +130,17 @@ class ProvisioningTest {
     return session.evidence(new byte[0]).releaseKey();
   }
 
-  /** GET_EVIDENCE, then an envelope of {@code dek} for its release key, then UNWRAP_DEK. */
+  /**
+   * GET_EVIDENCE, then an envelope of {@code dek} for its release key, then UNWRAP_DEK, then
+   * LOAD_TRUST with {@link TestChannelPki#ca()} as the trust certificate.
+   */
   private static void release(final ProvisioningSession session, final byte[] dek) {
+    releaseWithoutTrust(session, dek);
+    session.loadTrust(TestEnvelopes.sealTrust(dek, PKI.ca()));
+  }
+
+  /** GET_EVIDENCE, then an envelope of {@code dek} for its release key, then UNWRAP_DEK. */
+  private static void releaseWithoutTrust(final ProvisioningSession session, final byte[] dek) {
     final byte[] spki = session.evidence(TestEnvelopes.randomBytes(32)).releaseKey();
     session.unwrapDek(
         Protocol.BLOB_FORMAT_CMS,
@@ -191,7 +231,7 @@ class ProvisioningTest {
   @Test
   void aMalformedUnwrapUsesTheKey() throws IOException {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    try (Connection connection = signer.address().connect(30_000, 30_000)) {
+    try (Connection connection = connect()) {
       final Frame evidence =
           exchange(connection, 1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
       final byte[] spki = Messages.decodeEvidence(evidence.body()).releaseKey();
@@ -244,7 +284,8 @@ class ProvisioningTest {
     }
 
     @Override
-    public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce)
+    public byte[] evidence(
+        final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce)
         throws EvidenceException {
       final Failure failure = next.getAndSet(null);
       if (failure == Failure.PLATFORM_DOWN) {
@@ -261,7 +302,10 @@ class ProvisioningTest {
       final EvidenceProvider evidence, final Consumer<ProvisioningSession> test) {
     try (InProcessEnclaveSigner evidenceSigner = new InProcessEnclaveSigner(evidence);
         EnclaveClient evidenceClient =
-            EnclaveClient.create(evidenceSigner.address(), new EnclaveClient.Options(1, TIMEOUT));
+            EnclaveClient.create(
+                evidenceSigner.address(),
+                PKI.clientContext(PKI.client()),
+                new EnclaveClient.Options(1, TIMEOUT));
         ProvisioningSession session = evidenceClient.openProvisioningSession(TIMEOUT)) {
       test.accept(session);
     }
@@ -531,7 +575,7 @@ class ProvisioningTest {
   @Test
   void loadKeysValidatesItsBody() throws IOException {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    try (Connection connection = signer.address().connect(30_000, 30_000)) {
+    try (Connection connection = connect()) {
       final Frame evidence =
           exchange(connection, 1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
       final byte[] spki = Messages.decodeEvidence(evidence.body()).releaseKey();
@@ -543,6 +587,14 @@ class ProvisioningTest {
                       Protocol.UNWRAP_DEK,
                       Messages.encodeUnwrapDekRequest(
                           new UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, blob)))
+                  .kind())
+          .isEqualTo(Protocol.OK);
+      assertThat(
+              exchange(
+                      connection,
+                      10,
+                      Protocol.LOAD_TRUST,
+                      Messages.encodeLoadTrustRequest(TestEnvelopes.sealTrust(dek, PKI.ca())))
                   .kind())
           .isEqualTo(Protocol.OK);
 
@@ -673,8 +725,174 @@ class ProvisioningTest {
     }
 
     @Override
+    public void write(final byte[] head, final byte[] tail) throws IOException {
+      delegate.write(head, tail);
+    }
+
+    @Override
+    public Optional<SSLSession> tlsSession() {
+      return delegate.tlsSession();
+    }
+
+    @Override
     public void close() {
       delegate.close();
     }
+  }
+
+  // ------------------------------------------------------------------ trust certificate
+
+  private static void assertRefused(final Runnable call, final int result, final String detail) {
+    assertThatThrownBy(call::run)
+        .isInstanceOfSatisfying(
+            EnclaveException.class,
+            e -> {
+              assertThat(e.result()).isEqualTo(result);
+              assertThat(e.detail()).isEqualTo(detail);
+            });
+  }
+
+  @Test
+  void beforeAnyTrustCertificateAnAnonymousConnectionGetsEvidence() {
+    final EnclaveClient anonymous = clientOf(PKI.anonymousContext());
+    try (ProvisioningSession session = anonymous.openProvisioningSession(TIMEOUT)) {
+      assertThat(session.evidence(new byte[0]).releaseKey()).hasSize(294);
+      assertThat(session.enclavePublicKey()).isPresent();
+    }
+  }
+
+  @Test
+  void loadKeysNeedsLoadTrustFirst() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      assertRefused(
+          () -> session.loadTrust(TestEnvelopes.sealTrust(dek, PKI.ca())),
+          Protocol.INVALID_STATE,
+          "no data key: UNWRAP_DEK first");
+      releaseWithoutTrust(session, dek);
+      assertRefused(
+          () -> session.loadKeys(seal(dek, TestKeys.random(1))),
+          Protocol.INVALID_STATE,
+          "no trust certificate: LOAD_TRUST first");
+      session.loadTrust(TestEnvelopes.sealTrust(dek, PKI.ca()));
+      assertThat(session.loadKeys(seal(dek, TestKeys.random(1))))
+          .isEqualTo(new KeyLoadCounts(1, 0, 0));
+      // a new data key needs its own LOAD_TRUST
+      releaseWithoutTrust(session, dek);
+      assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
+          .isEqualTo(Protocol.INVALID_STATE);
+    }
+  }
+
+  @Test
+  void aTrustCertificateSealedUnderAnotherDataKeyIsRejected() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      releaseWithoutTrust(session, dek);
+      final byte[] otherDek = TestEnvelopes.randomBytes(32);
+      assertRefused(
+          () -> session.loadTrust(TestEnvelopes.sealTrust(otherDek, PKI.ca())),
+          Protocol.TRUST_REJECTED,
+          "the trust certificate is not sealed under this data key");
+      assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
+          .isEqualTo(Protocol.INVALID_STATE);
+    }
+    // nothing was installed: an anonymous connection is still served
+    assertThat(result(() -> clientOf(PKI.anonymousContext()).sign(new byte[48], new byte[32])))
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+  }
+
+  @Test
+  void aLeafTrustCertificateAdmitsItsClientOnly() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    final X509Certificate leaf = PKI.client().certificate();
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      releaseWithoutTrust(session, dek);
+      session.loadTrust(TestEnvelopes.sealTrust(dek, leaf));
+      assertThat(session.loadKeys(seal(dek, List.of(key)))).isEqualTo(new KeyLoadCounts(1, 0, 0));
+      // the same certificate again is accepted, another one is not
+      session.loadTrust(TestEnvelopes.sealTrust(dek, leaf));
+      assertRefused(
+          () -> session.loadTrust(TestEnvelopes.sealTrust(dek, PKI.ca())),
+          Protocol.TRUST_REJECTED,
+          "another trust certificate is installed");
+    }
+
+    final Bytes root = Bytes.random(32);
+    final EnclaveClient anonymous = clientOf(PKI.anonymousContext());
+    assertThat(anonymous.status().keyCount()).isEqualTo(1);
+    assertRefused(
+        () -> anonymous.sign(publicKey(key), root.toArrayUnsafe()),
+        Protocol.UNAUTHORIZED,
+        "this request needs a client certificate that the trust certificate accepts");
+    assertThat(result(anonymous::publicKeys)).isEqualTo(Protocol.UNAUTHORIZED);
+    try (ProvisioningSession session = anonymous.openProvisioningSession(TIMEOUT)) {
+      assertThat(result(() -> session.evidence(new byte[0]))).isEqualTo(Protocol.UNAUTHORIZED);
+    }
+
+    assertThat(Bytes.wrap(client.sign(publicKey(key), root.toArrayUnsafe())))
+        .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
+
+    final Instant now = Instant.now();
+    final Identity other =
+        PKI.issue(
+            "other", Tls.CLIENT_AUTH, now.minus(Duration.ofHours(1)), now.plus(Duration.ofDays(1)));
+    final EnclaveClient otherClient = clientOf(PKI.clientContext(other));
+    assertThat(result(() -> otherClient.sign(publicKey(key), root.toArrayUnsafe())))
+        .isEqualTo(Protocol.UNAUTHORIZED);
+  }
+
+  @Test
+  void aCaTrustCertificateAdmitsTheClientCertificatesItIssued() {
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, TestEnvelopes.randomBytes(32));
+    }
+    // authorized: the signer only says that it holds no keys yet
+    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+        .isEqualTo(Protocol.NOT_INITIALIZED);
+
+    final Instant now = Instant.now();
+    final Identity noExtendedKeyUsage =
+        PKI.issue("no eku", null, now.minus(Duration.ofHours(1)), now.plus(Duration.ofDays(1)));
+    final Identity expired =
+        PKI.issue(
+            "expired",
+            Tls.CLIENT_AUTH,
+            now.minus(Duration.ofDays(2)),
+            now.minus(Duration.ofDays(1)));
+    final Identity otherCa = TestChannelPki.create().client();
+    for (final Identity identity : List.of(noExtendedKeyUsage, expired, otherCa)) {
+      assertThat(
+              result(() -> clientOf(PKI.clientContext(identity)).sign(new byte[48], new byte[32])))
+          .isEqualTo(Protocol.UNAUTHORIZED);
+    }
+    assertThat(clientOf(PKI.anonymousContext()).status().protocolVersion())
+        .isEqualTo(Protocol.VERSION);
+  }
+
+  @Test
+  void theEvidenceBindsTheTlsKeyOfTheConnection() {
+    final AtomicReference<byte[]> channelKey = new AtomicReference<>();
+    final EvidenceProvider recording =
+        new EvidenceProvider() {
+          @Override
+          public int type() {
+            return Protocol.EVIDENCE_DEV;
+          }
+
+          @Override
+          public byte[] evidence(
+              final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
+            channelKey.set(channelKeySpki.clone());
+            return releaseKeySpki.clone();
+          }
+        };
+    provisionWith(
+        recording,
+        session -> {
+          session.evidence(new byte[0]);
+          assertThat(channelKey.get()).isEqualTo(session.enclavePublicKey().orElseThrow());
+        });
   }
 }

@@ -16,12 +16,19 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.net.ssl.SSLException;
 
-/** Accept loop of the enclave signer. One platform thread per connection, up to a maximum. */
+/**
+ * Accept loop of the enclave signer. One platform thread per connection, up to a maximum. Every
+ * connection is TLS from its first byte; the handshake runs on the connection's thread.
+ */
 public final class SignerServer implements AutoCloseable {
   private static final long MIN_ACCEPT_BACKOFF_MILLIS = 100;
   private static final long MAX_ACCEPT_BACKOFF_MILLIS = 1000;
@@ -126,7 +133,23 @@ public final class SignerServer implements AutoCloseable {
 
   private void serve(final Connection connection) {
     try {
-      new ConnectionHandler(connection, context, watchdog).run();
+      final Connection secure;
+      try {
+        secure = TlsConnection.handshake(connection, context.channel().newServerEngine());
+      } catch (final IOException e) {
+        if (!closed) {
+          Log.warn("TLS handshake failed: " + handshakeFailure(e));
+        }
+        return;
+      }
+      new ConnectionHandler(
+              secure, context, Tls.peerCertificate(secure.tlsSession().orElseThrow()), watchdog)
+          .run();
+    } catch (final SSLException e) {
+      if (!closed) {
+        // JSSE messages may carry text the peer chose: the class only
+        Log.warn("connection ended: " + e.getClass().getSimpleName());
+      }
     } catch (final IOException e) {
       if (!closed) {
         // peer-triggerable; these messages are fixed text and numbers
@@ -138,6 +161,15 @@ public final class SignerServer implements AutoCloseable {
       active.remove(connection);
       connection.close();
     }
+  }
+
+  /**
+   * The reason of a failed handshake, as fixed text: the message of our own {@link
+   * ConnectException} for a peer that went away, else the class, since JSSE messages may carry text
+   * the peer chose.
+   */
+  private static String handshakeFailure(final IOException e) {
+    return e instanceof ConnectException ? e.getMessage() : e.getClass().getSimpleName();
   }
 
   @Override

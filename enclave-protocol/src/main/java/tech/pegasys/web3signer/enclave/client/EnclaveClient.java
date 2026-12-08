@@ -23,6 +23,8 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -37,6 +39,7 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
 
 /**
  * Client of an enclave signer.
@@ -112,6 +115,17 @@ public final class EnclaveClient implements Closeable {
     Connection connect(int connectTimeoutMillis, int ioTimeoutMillis) throws IOException;
   }
 
+  /**
+   * The connect succeeded but the TLS handshake timed out: the signer did not answer within the I/O
+   * timeout, which can differ from the connect timeout.
+   */
+  private static final class HandshakeTimeoutException extends SocketTimeoutException {
+    HandshakeTimeoutException(final SocketTimeoutException cause) {
+      super(cause.getMessage());
+      initCause(cause);
+    }
+  }
+
   /** Decodes the body of an {@code OK} response. */
   @FunctionalInterface
   interface BodyDecoder<T> {
@@ -132,8 +146,24 @@ public final class EnclaveClient implements Closeable {
     this.permits = new Semaphore(options.connections(), true);
   }
 
-  public static EnclaveClient create(final EnclaveAddress address, final Options options) {
-    return new EnclaveClient(address::connect, options);
+  /**
+   * A client whose connections are TLS over {@code address}, with the certificate and the trust
+   * that {@code tls} carries. A failed handshake fails the connect: transient when the signer
+   * closed the connection first or did not answer in time, permanent on a TLS alert or a key that
+   * {@code tls} does not trust.
+   */
+  public static EnclaveClient create(
+      final EnclaveAddress address, final SSLContext tls, final Options options) {
+    return new EnclaveClient(
+        (connectTimeoutMillis, ioTimeoutMillis) -> {
+          final Connection raw = address.connect(connectTimeoutMillis, ioTimeoutMillis);
+          try {
+            return TlsConnection.handshake(raw, Tls.clientEngine(tls));
+          } catch (final SocketTimeoutException e) {
+            throw new HandshakeTimeoutException(e);
+          }
+        },
+        options);
   }
 
   /**
@@ -348,6 +378,11 @@ public final class EnclaveClient implements Closeable {
     final Connection connection;
     try {
       connection = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
+    } catch (final HandshakeTimeoutException e) {
+      throw closed
+          ? closedFailure()
+          : new EnclaveUnavailableException(
+              "Enclave signer did not answer within " + ioTimeoutMillis + " ms", e);
     } catch (final SocketTimeoutException e) {
       // named here: the request timeout that unavailable() reports can be another one
       throw closed
