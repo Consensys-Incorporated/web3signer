@@ -51,7 +51,15 @@ The commands use these variables. Set them in every shell, on the instance and o
 fill in the values in `<angle brackets>`. The commands work in bash and zsh; in zsh, run
 `setopt interactivecomments` first, since some commands carry comments.
 
+On your machine the commands need your role's credentials, from step 1 on. For an IAM Identity
+Center profile, log in there first:
+
 ```bash
+aws sso login --profile <profile>
+```
+
+```bash
+export AWS_PROFILE=<profile>                     # on your machine only, for an IAM Identity Center profile
 export AWS_REGION=<region>                       # region of the instance and of the KMS key
 RELEASE=<release tag>                            # the Web3Signer release you install, e.g. 26.12.0
 ENCLAVE_DIGEST=<sha256:…>                        # the enclave image digest in that release's notes
@@ -67,7 +75,8 @@ export OPERATOR_ARN=$ADMIN_ARN                   # seals keys: the same role
 export PARENT_ROLE_ARN=arn:aws:iam::${ACCOUNT}:role/<role of the instance profile>   # braces: zsh reads $ACCOUNT:r as a modifier
 ```
 
-From step 2 on, also set `PCR0`, the image measurement that step gives, in every shell.
+From step 2 on, also set `PCR0`, the image measurement that step gives, in every shell. Leave
+`AWS_PROFILE` unset on the instance: there the AWS CLI and `provision` use the instance role.
 
 `PARENT_ROLE_ARN` is the IAM role of the instance profile, not the session ARN that
 `aws sts get-caller-identity` prints on the instance (`…:assumed-role/<role>/<instance id>`).
@@ -209,13 +218,7 @@ machine you trust and copy it over ([why](DESIGN.md#splitting-the-roles-for-prod
 ## 3. Create the KMS key
 
 On your machine, with your role's credentials and this repository checked out at the release tag in
-`~/web3signer`. For an IAM Identity Center profile:
-
-```bash
-aws sso login --profile <profile>
-export AWS_PROFILE=<profile>
-```
-
+`~/web3signer`.
 The key policy accepts only an enclave with your image's PCR0 on your instance, and refuses an
 enclave in debug mode.
 
@@ -259,7 +262,7 @@ enclave in debug mode.
 On your machine, **never on the instance**: while sealing, the BLS secrets and the plaintext data
 key are in memory together. The machine needs the Web3Signer distribution (Java 25), access to the
 KMS endpoint of `$AWS_REGION`, and your role's credentials from the AWS SDK default chain, as in
-step 3.
+[Variables](#variables).
 
 1. Seal your keys. Use one password file per keystore (`<keystore name>.txt`) with
    `--keystores-passwords-path`, or one for all with `--keystores-password-file`:
