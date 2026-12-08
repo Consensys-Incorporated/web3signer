@@ -62,6 +62,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gl
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.PayloadAttestationData;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.phase0.BeaconBlockPhase0;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.signing.EnclaveSignRequestMapper;
@@ -163,12 +164,19 @@ class Eth2SigningInputsMapperTest {
       final SpecMilestone milestone) {
     final Eth2SigningRequestBody body = new Requests(spec, milestone, forkEpoch).create(type);
     final Bytes expectedRoot = new Eth2SigningRoots(spec).compute(body);
+    final KeySettings settings =
+        KeySettings.of(
+            GVR.toArray(),
+            spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
+            true,
+            true);
 
     final SignRequest request = enclaveRequest(spec, body, expectedRoot);
 
     assertThat(Bytes.wrap(request.pubKey())).isEqualTo(PUB_KEY);
     assertThat(Bytes.wrap(request.signingRoot())).isEqualTo(expectedRoot);
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+        .isEqualTo(expectedRoot);
   }
 
   @Test
@@ -182,11 +190,12 @@ class Eth2SigningInputsMapperTest {
 
     // the enclave checks this root against its own, so the mapper must not fill in its own
     assertThat(Bytes.wrap(request.signingRoot())).isEqualTo(otherRoot);
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isNotEqualTo(otherRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, genesisSettings(spec))))
+        .isNotEqualTo(otherRoot);
   }
 
   @Test
-  void depositCarriesItsOwnGenesisForkVersion() {
+  void depositForAnotherGenesisForkVersionFailsTheEnclaveRootCheck() {
     final Spec spec = TestSpecFactory.createMinimalPhase0();
     final Bytes4 otherNetwork = Bytes4.fromHexString("0x10000910");
     final tech.pegasys.teku.spec.datastructures.operations.DepositMessage random =
@@ -204,8 +213,10 @@ class Eth2SigningInputsMapperTest {
 
     final SignRequest request = enclaveRequest(spec, body, expectedRoot);
 
+    // the enclave signs a deposit under the key's genesis fork version, not the deposit's
     assertThat(Bytes.wrap(request.forkVersion())).isEqualTo(otherNetwork.getWrappedBytes());
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, genesisSettings(spec))))
+        .isNotEqualTo(expectedRoot);
   }
 
   @ParameterizedTest(name = "{0}")
@@ -226,11 +237,18 @@ class Eth2SigningInputsMapperTest {
         new SigningRootUtil(spec)
             .signingRootForSignAttestationData(
                 attestation.asInternalAttestationData(), forkInfo.asInternalForkInfo());
+    final KeySettings settings =
+        KeySettings.of(
+            GVR.toArray(),
+            spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
+            false,
+            false);
 
     final SignRequest request =
         enclaveRequest(spec, body(ATTESTATION, forkInfo, attestation), expectedRoot);
 
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+        .isEqualTo(expectedRoot);
   }
 
   static Stream<Arguments> networksWithForks() {
@@ -285,6 +303,14 @@ class Eth2SigningInputsMapperTest {
     final Eth2SigningInputsMapper mapper = new Eth2SigningInputsMapper(spec);
     return new EnclaveSignRequestMapper()
         .map(PUB_KEY.toArray(), new Eth2SigningMessage(signingRoot, () -> mapper.map(body)));
+  }
+
+  private KeySettings genesisSettings(final Spec spec) {
+    return KeySettings.of(
+        GVR.toArray(),
+        spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
+        true,
+        true);
   }
 
   private Bytes32 domain(final Spec spec, final Bytes4 domainType, final Bytes4 forkVersion) {

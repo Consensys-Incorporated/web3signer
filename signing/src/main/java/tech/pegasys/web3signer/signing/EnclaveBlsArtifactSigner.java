@@ -70,9 +70,10 @@ public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
   }
 
   /**
-   * Sends the message's inputs, so the enclave computes the signing root itself and refuses a
-   * message whose root differs.
+   * Sends the message's inputs, so the enclave computes the signing root itself, refuses a message
+   * whose root differs and checks the message against the key's settings.
    *
+   * @throws EnclaveSigningRefusedException when the key's settings forbid the message
    * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
    *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
    * @throws EnclaveException when the enclave signer refuses for any other reason, for example
@@ -86,6 +87,9 @@ public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {
+      if (e.result() == Protocol.NOT_ALLOWED) {
+        throw new EnclaveSigningRefusedException(e.detail());
+      }
       if (e.result() == Protocol.RESOURCE_UNAVAILABLE || e.result() == Protocol.NOT_INITIALIZED) {
         throw new SignerUnavailableException(e);
       }

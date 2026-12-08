@@ -10,11 +10,12 @@
 - Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`) is treated as transient and retried, rather than as a permanent configuration error. [#1372][PR_1372]
 
 ### Breaking Changes
-- Enclave signer: the enclave protocol moves to version 2, so upgrade the enclave image together with Web3Signer. Until both are upgraded, Web3Signer and `provision` refuse the enclave with `Signer speaks protocol version <n>, expected <m>`, and enclave keys do not sign. Key bundles don't change, so keys don't need sealing again. See `deployments/aws-nitro/README.md`. [#1327][issue_1327]
+- Enclave signer: the enclave protocol moves to version 2 and key bundles to version 2, so upgrade the enclave image together with Web3Signer and seal the keys again. Until both are upgraded, Web3Signer and `provision` refuse the enclave with `Signer speaks protocol version <n>, expected <m>`, and enclave keys do not sign. `provision` refuses a version 1 bundle. See `deployments/aws-nitro/README.md`. [#1327][issue_1327]
 - Enclave signer: commit-boost no longer offers enclave keys. They are left out of its key listing, and a signature or proxy key request for one answers 404. Proxy keys already generated for an enclave key are no longer loaded, so they neither list nor sign. [#1327][issue_1327]
 
 ### Features Added
 - Enclave signer: the enclave signs only under eth2 domains and computes the signing root itself, refusing a request whose root differs. It hashes blocks and attestations itself, and for other message types computes the root from the object root and type it is sent. A process on the instance can no longer get a root signed under another domain. [#1327][issue_1327]
+- Enclave signer: each sealed key carries its network and whether it may sign voluntary exits and deposits. The enclave refuses exits, deposits and other networks unless the key was sealed to allow them, and Web3Signer answers 403 `Enclave signer refused: <reason>`. [#1327][issue_1327]
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 [PR_1372]: https://github.com/Consensys-Incorporated/web3signer/pull/1372

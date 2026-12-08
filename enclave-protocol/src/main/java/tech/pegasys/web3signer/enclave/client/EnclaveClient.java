@@ -138,7 +138,8 @@ public final class EnclaveClient implements Closeable {
    * @return the 96-byte compressed signature
    * @throws EnclaveException when the enclave refuses, for example {@link
    *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, {@link Protocol#NOT_INITIALIZED}
-   *     when no {@code LOAD_KEYS} has been answered {@code OK} since it started, or {@link
+   *     when no {@code LOAD_KEYS} has been answered {@code OK} since it started, {@link
+   *     Protocol#NOT_ALLOWED} when the key's settings forbid the request, or {@link
    *     Protocol#SIGNING_ROOT_MISMATCH}
    * @throws EnclaveUnavailableException on a timeout or a connection failure
    */
