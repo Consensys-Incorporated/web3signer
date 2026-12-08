@@ -107,6 +107,14 @@ class ProvisioningTest {
         TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true));
   }
 
+  /** A request signed by {@code key} gets the signature of its signing root. */
+  private void assertSigns(final BLSKeyPair key) {
+    final SignRequest request = TestSignRequests.any(publicKey(key));
+    assertThat(Bytes.wrap(client.sign(request)))
+        .isEqualTo(
+            BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot())).toBytesCompressed());
+  }
+
   private static int result(final Runnable call) {
     try {
       call.run();
@@ -126,15 +134,8 @@ class ProvisioningTest {
       assertThat(session.loadKeys(seal(dek, keys))).isEqualTo(new KeyLoadCounts(0, 5, 0));
       assertThat(session.status().keyCount()).isEqualTo(5);
     }
-    final Bytes root = Bytes.random(32);
     for (final BLSKeyPair key : keys) {
-      final byte[] signature = client.sign(publicKey(key), root.toArrayUnsafe());
-      assertThat(Bytes.wrap(signature))
-          .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
-      final SignRequest request = TestSignRequests.any(publicKey(key));
-      assertThat(Bytes.wrap(client.sign(request)))
-          .isEqualTo(
-              BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot())).toBytesCompressed());
+      assertSigns(key);
     }
     assertThat(client.publicKeys()).hasSize(5);
   }
@@ -221,7 +222,7 @@ class ProvisioningTest {
           .isEqualTo(Protocol.INVALID_STATE);
     }
     // a refused load does not initialize the signer
-    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+    assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
         .isEqualTo(Protocol.NOT_INITIALIZED);
   }
 
@@ -363,13 +364,13 @@ class ProvisioningTest {
           .isEqualTo(Protocol.KEY_LIMIT_REACHED);
       assertThat(session.status().keyCount()).isEqualTo(held);
       // a refused load does not initialize the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.NOT_INITIALIZED);
       // the refusal leaves the data key in place: one key fits, then the limit is reached
       assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
       // an OK load initializes the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
       assertThat(result(() -> session.loadKeys(seal(dek, keys.subList(1, 2)))))
           .isEqualTo(Protocol.KEY_LIMIT_REACHED);
@@ -382,7 +383,7 @@ class ProvisioningTest {
   @Test
   void anOkLoadInitializesTheSignerWhateverItsCounts() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+    assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
         .isEqualTo(Protocol.NOT_INITIALIZED);
     assertThat(result(client::publicKeys)).isEqualTo(Protocol.NOT_INITIALIZED);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
@@ -391,7 +392,7 @@ class ProvisioningTest {
       assertThat(session.loadKeys(seal(TestEnvelopes.randomBytes(32), TestKeys.random(2))))
           .isEqualTo(new KeyLoadCounts(0, 0, 2));
     }
-    assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+    assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
         .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
     assertThat(client.publicKeys()).isEmpty();
   }
@@ -458,9 +459,7 @@ class ProvisioningTest {
       release(session, dek);
       assertThat(session.loadKeys(List.of(bad, good))).isEqualTo(new KeyLoadCounts(1, 0, 1));
     }
-    final Bytes root = Bytes.random(32);
-    assertThat(Bytes.wrap(client.sign(publicKey(key), root.toArrayUnsafe())))
-        .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed());
+    assertSigns(key);
   }
 
   @Test
@@ -522,14 +521,14 @@ class ProvisioningTest {
       assertThat(exchange(connection, 4, Protocol.LOAD_KEYS, new byte[0]).kind())
           .isEqualTo(Protocol.BAD_REQUEST);
       // malformed loads do not initialize the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.NOT_INITIALIZED);
       // the data key survives a malformed request
       final Frame loaded = exchange(connection, 5, Protocol.LOAD_KEYS, request);
       assertThat(Messages.decodeKeyLoadCounts(loaded.body(), 1))
           .isEqualTo(new KeyLoadCounts(1, 0, 0));
       // an OK load initializes the signer
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
     }
   }
@@ -556,11 +555,11 @@ class ProvisioningTest {
       }
       client.publicKeys();
       for (final BLSKeyPair key : keys) {
-        client.sign(publicKey(key), TestEnvelopes.randomBytes(32));
+        client.sign(TestSignRequests.any(publicKey(key)));
       }
-      assertThat(result(() -> client.sign(new byte[48], new byte[32])))
+      assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
-      // a typed request with a wrong signing root is refused and logged
+      // refusals are logged too
       final SignRequest request = TestSignRequests.any(publicKey(keys.get(0)));
       assertThat(
               result(

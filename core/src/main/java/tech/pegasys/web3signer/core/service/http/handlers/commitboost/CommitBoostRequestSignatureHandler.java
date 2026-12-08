@@ -74,8 +74,14 @@ public class CommitBoostRequestSignatureHandler implements Handler<RoutingContex
       // Calculate Signing root and sign the request
       final Bytes32 signingRoot =
           signingRootGenerator.computeSigningRoot(requestSignatureBody.objectRoot());
-      final Optional<String> optionalSig =
-          commitBoostSigner.sign(identifier, requestSignatureBody.type(), signingRoot);
+      final Optional<String> optionalSig;
+      try {
+        optionalSig = commitBoostSigner.sign(identifier, requestSignatureBody.type(), signingRoot);
+      } catch (final UnsupportedOperationException e) {
+        // enclave keys sign typed eth2 requests only
+        context.fail(HTTP_BAD_REQUEST, new ErrorResponseException(e.getMessage()));
+        return;
+      }
       if (optionalSig.isEmpty()) {
         context.fail(HTTP_NOT_FOUND, new ErrorResponseException("Unknown pubkey"));
         return;

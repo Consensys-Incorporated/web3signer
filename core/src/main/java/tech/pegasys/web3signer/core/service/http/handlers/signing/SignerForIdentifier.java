@@ -12,10 +12,13 @@
  */
 package tech.pegasys.web3signer.core.service.http.handlers.signing;
 
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
+import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
 import tech.pegasys.web3signer.signing.EthSecpArtifactSigner;
 
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -67,6 +70,29 @@ public class SignerForIdentifier {
               }
               return signer.sign(data).asHex();
             });
+  }
+
+  /**
+   * Sign an eth2 signing root for a given identifier. An enclave key signs the typed request
+   * instead, because the enclave recomputes the root itself.
+   *
+   * @param identifier The identifier for which to sign data.
+   * @param signingRoot The signing root that every other signer signs.
+   * @param enclaveRequest Builds the typed request; called only for an enclave key.
+   * @return Optional String of signature (in hex format). Empty if no signer available for given
+   *     identifier
+   */
+  public Optional<String> signEth2(
+      final String identifier,
+      final Bytes signingRoot,
+      final Supplier<SignRequests.SignRequest> enclaveRequest) {
+    return signerProvider
+        .getSigner(identifier)
+        .map(
+            signer ->
+                signer instanceof EnclaveBlsArtifactSigner enclaveSigner
+                    ? enclaveSigner.sign(enclaveRequest.get()).asHex()
+                    : signer.sign(signingRoot).asHex());
   }
 
   /**

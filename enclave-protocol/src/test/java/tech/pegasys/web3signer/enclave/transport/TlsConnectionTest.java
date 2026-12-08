@@ -118,11 +118,11 @@ class TlsConnectionTest {
                   throw new CompletionException(e);
                 }
               });
-      Frames.write(pair.client(), new Frame(7, Protocol.SIGN, body));
+      Frames.write(pair.client(), new Frame(7, Protocol.SIGN_OBJECT_ROOT, body));
       final Frame back = Frames.readResponse(pair.client());
       assertThat(echoed.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS).body()).isEqualTo(body);
       assertThat(back.requestId()).isEqualTo(7);
-      assertThat(back.kind()).isEqualTo(Protocol.SIGN);
+      assertThat(back.kind()).isEqualTo(Protocol.SIGN_OBJECT_ROOT);
       assertThat(back.body()).isEqualTo(body);
     }
   }
@@ -132,8 +132,8 @@ class TlsConnectionTest {
     final ObservedConnection raw = new ObservedConnection(connectRaw());
     try (Pair pair = connect(PKI.clientContext(), raw)) {
       raw.writes.set(0);
-      final byte[] body = new byte[Protocol.PUBLIC_KEY_SIZE + Protocol.SIGNING_ROOT_SIZE];
-      Frames.write(pair.client(), new Frame(1, Protocol.SIGN, body));
+      final byte[] body = new byte[Protocol.maxRequestBodySize(Protocol.SIGN_OBJECT_ROOT)];
+      Frames.write(pair.client(), new Frame(1, Protocol.SIGN_OBJECT_ROOT, body));
       assertThat(raw.writes.get()).isEqualTo(1);
       assertThat(Frames.readResponse(pair.server()).body()).isEqualTo(body);
     }
@@ -197,7 +197,7 @@ class TlsConnectionTest {
     final ObservedConnection raw = new ObservedConnection(connectRaw());
     try (Pair pair = connect(PKI.clientContext(), raw)) {
       raw.corruptNextWrite = true;
-      Frames.write(pair.client(), new Frame(1, Protocol.SIGN, new byte[80]));
+      Frames.write(pair.client(), new Frame(1, Protocol.SIGN_OBJECT_ROOT, new byte[80]));
       assertThatThrownBy(() -> Frames.readResponse(pair.server())).isInstanceOf(SSLException.class);
       // not the clean end of the stream that the closed engine would give
       assertThatThrownBy(() -> pair.server().read(new byte[1], 0, 1))

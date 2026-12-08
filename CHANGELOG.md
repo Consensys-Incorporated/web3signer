@@ -1,5 +1,15 @@
 # Changelog
 
+## Next release
+### Breaking Changes
+- Enclave signer: protocol version 2. Rebuild or pull the enclave image to match the Web3Signer release. The version 1 `SIGN` opcode (`0x03`) is retired, and signing an object root uses `SIGN_OBJECT_ROOT` (`0x06`). [#1327][issue_1327]
+
+### Features Added
+- Enclave signer: the enclave signs only eth2 message types and computes the signing root itself, refusing a request whose root differs. [#1327][issue_1327]
+
+[issue_1327]: https://github.com/Consensys-Incorporated/web3signer/issues/1327
+
+---
 ## 26.12.1
 ### Features Added
 - Experimental enclave signer for eth2 on AWS Nitro Enclaves, which keeps BLS keys in plaintext only inside the enclave. Enabled with the hidden `--Xenclave-signer-*` options, and keys are managed with the `web3signer enclave` subcommands. Enclave keys can't be used with the signing extension endpoint. See `deployments/aws-nitro/README.md`. [#1301][issue_1301]

@@ -19,6 +19,9 @@ import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+
+import java.util.Arrays;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -53,26 +56,32 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   }
 
   /**
-   * Signs a 32-byte signing root, as every eth2 signing request does.
+   * Enclave keys sign typed eth2 requests only. The signing extension and other raw callers get
+   * {@link UnsupportedOperationException}.
    *
-   * @throws UnsupportedOperationException for a message of any other length: the enclave signs
-   *     signing roots only, so the signing extension endpoint is not available for enclave keys
-   * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
-   *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
-   * @throws EnclaveException when the enclave signer refuses for any other reason, for example
-   *     {@code BAD_REQUEST} or {@code INTERNAL_ERROR}
+   * @throws UnsupportedOperationException always
    */
   @Override
   public BlsArtifactSignature sign(final Bytes message) {
-    if (message.size() != Protocol.SIGNING_ROOT_SIZE) {
-      throw new UnsupportedOperationException(
-          "Enclave keys sign 32-byte signing roots only, not a message of "
-              + message.size()
-              + " bytes");
-    }
+    throw new UnsupportedOperationException("Enclave keys sign typed eth2 signing requests only");
+  }
+
+  /**
+   * Signs a typed request. The enclave computes the signing root itself and refuses a request whose
+   * root differs.
+   *
+   * @throws IllegalArgumentException when the request names another key than this signer's
+   * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
+   *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
+   * @throws EnclaveException when the enclave signer refuses for any other reason, for example
+   *     {@code SIGNING_ROOT_MISMATCH} or {@code BAD_REQUEST}
+   */
+  public BlsArtifactSignature sign(final SignRequest request) {
+    checkArgument(
+        Arrays.equals(publicKey, request.pubKey()), "The request is for another key than this one");
     final byte[] signature;
     try {
-      signature = client.sign(publicKey, message.toArrayUnsafe());
+      signature = client.sign(request);
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {
