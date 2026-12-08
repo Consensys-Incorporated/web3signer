@@ -12,6 +12,8 @@ ExecStartPre=/opt/web3signer/bin/web3signer enclave status --address=vsock:16:50
 # covers ExecStartPre: the default of 90 s would end the 120 s wait for the enclave keys early
 TimeoutStartSec=180
 ExecStart=/opt/web3signer/bin/web3signer --config-file=/etc/web3signer/config.yaml eth2
+# Java exits with 143 on SIGTERM: a stop is not a failure
+SuccessExitStatus=143
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65536
