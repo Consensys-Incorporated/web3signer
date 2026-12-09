@@ -1,7 +1,7 @@
 openapi: 3.0.0
 info:
-  title: 'Web3Signer ETH1 API'
-  description: 'Sign ETH1 Artifacts'
+  title: 'Web3Signer execution layer API'
+  description: 'Signs execution layer artifacts.'
   version: '1.2.1'
   license:
     name: 'Apache 2.0'
@@ -16,14 +16,19 @@ paths:
     post:
       tags:
         - 'Signing'
-      summary: 'Signs data for ETH1 SECP256K1 public key'
-      description: 'Signs data for the ETH1 SECP256K1 public key specified as part of the URL and returns the signature. By default, Web3Signer applies Keccak-256 to the data before signing. Set applyHash to false to sign a caller-supplied 32-byte digest as-is.'
+      summary: 'Sign data for an execution layer public key'
+      description: |
+        Signs data with the key that matches the secp256k1 public key in the `identifier` path parameter, and returns the signature.
+
+        By default, Web3Signer applies Keccak-256 to `data` before signing. Set `applyHash` to `false` to sign a 32-byte digest as supplied.
+
+        The public key is the value returned by `GET /api/v1/eth1/publicKeys`. A `0x` prefix is optional.
       operationId: 'ETH1_SIGN'
       parameters:
         - name: 'identifier'
           in: 'path'
           required: true
-          description: 'Key for which data to sign'
+          description: 'secp256k1 public key to sign with, as a hex string. A `0x` prefix is optional.'
           schema:
             type: 'string'
       requestBody:
@@ -32,56 +37,131 @@ paths:
           application/json:
             schema:
               type: object
+              required:
+                - data
               properties:
                 data:
                   type: string
+                  description: 'Data to sign, as a hex string.'
                 applyHash:
                   type: boolean
                   default: true
-                  description: 'Whether to apply Keccak-256 to data before signing. If false, data must be exactly 32 bytes.'
-              required:
-                - data
-              additionalProperties:
-                type: string
+                  description: 'Whether to apply Keccak-256 to `data` before signing. When `false`, `data` must be exactly 32 bytes.'
             example:
-              data: 0x48656c6c6f2c20776f726c6421
+              data: '0x48656c6c6f2c20776f726c6421'
               applyHash: true
-
       responses:
         '200':
-          description: 'hex encoded string of signature'
+          description: 'The signature, as a hex string.'
           content:
             text/plain; charset=utf-8:
               schema:
                 type: string
-              example: '0xb3baa751d0a9132cfe93e4e3d5ff9075111100e3789dca219ade5a24d27e19d16b3353149da1833e9b691bb38634e8dc04469be7032132906c927d7e1a49b414730612877bc6b2810c8f202daf793d1ab0d6b5cb21d52f9e52e883859887a5d9'
-        '404':
-          description: 'Public Key not found'
+              example: '0x0b4bba2e009f2057752cb9973d1c46e10424709f2a1b68bb214b21e41026f6932a1c4d6bd44b2751794135f5938761db3750ecfa0c0fcd2d318c88cb9b8502d21c'
         '400':
-          description: 'Bad request format'
+          description: 'The request is not valid. For example, `data` is missing, empty, or not hex, `applyHash` is not a boolean, or `applyHash` is `false` and `data` is not exactly 32 bytes.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: integer
+                    description: 'HTTP status code.'
+                  message:
+                    type: string
+                    description: 'The HTTP reason phrase.'
+              example:
+                code: 400
+                message: 'Bad Request'
+        '404':
+          description: 'No loaded key matches the public key.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: integer
+                    description: 'HTTP status code.'
+                  message:
+                    type: string
+                    description: 'The HTTP reason phrase.'
+              example:
+                code: 404
+                message: 'Not Found'
         '500':
-          description: 'Internal Web3Signer server error'
+          description: 'Internal Web3Signer server error.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: integer
+                    description: 'HTTP status code.'
+                  message:
+                    type: string
+                    description: 'The HTTP reason phrase.'
+              example:
+                code: 500
+                message: 'Internal Server Error'
 
   /api/v1/eth1/publicKeys:
     get:
       tags:
         - 'Public Key'
-      summary: 'List of available ETH1 SECP256K1 Public Keys'
-      description: 'Returns the ETH1 SECP256K1 public keys for the private keys that have been loaded into Web3Signer'
+      summary: 'List execution layer public keys'
+      description: |
+        Returns the secp256k1 public keys loaded into Web3Signer.
+
+        Each item is an uncompressed 64-byte public key, as a hex string with a `0x` prefix. When no keys are loaded, the response is an empty JSON array.
       operationId: 'ETH1_LIST'
       responses:
         '200':
-          description: 'list of public keys'
+          description: 'The loaded secp256k1 public keys.'
           content:
             application/json:
               schema:
                 type: array
                 items:
                   type: string
-        '400':
-          description: 'Bad request format'
+              examples:
+                loaded:
+                  summary: 'A key is loaded'
+                  value:
+                    - '0x09b02f8a5fddd222ade4ea4528faefc399623af3f736be3c44f03e2df22fb792f3931a4d9573d333ca74343305762a753388c3422a86d98b713fc91c1ea04842'
+                none:
+                  summary: 'No keys are loaded'
+                  value: []
         '500':
-          description: 'Internal Web3Signer server error'
+          description: 'Internal Web3Signer server error.'
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - code
+                  - message
+                properties:
+                  code:
+                    type: integer
+                    description: 'HTTP status code.'
+                  message:
+                    type: string
+                    description: 'The HTTP reason phrase.'
+              example:
+                code: 500
+                message: 'Internal Server Error'
 
   /reload:
     $ref: '../eth2/signing/paths/reload.yaml'
