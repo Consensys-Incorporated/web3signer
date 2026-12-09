@@ -93,7 +93,8 @@ class AttestationDocumentTest {
     final AttestationDocument parsed = AttestationDocument.parse(document);
 
     assertThat(parsed.nonce()).hasValueSatisfying(n -> assertThat(n).isEqualTo(nonce));
-    // the enclave's TLS key: an EC P-256 SubjectPublicKeyInfo
+    // user_data: an EC P-256 SubjectPublicKeyInfo, the TLS key of the enclave build that made this
+    // document; the enclave signer here sends no user_data
     final ECPublicKey key =
         (ECPublicKey)
             KeyFactory.getInstance("EC")

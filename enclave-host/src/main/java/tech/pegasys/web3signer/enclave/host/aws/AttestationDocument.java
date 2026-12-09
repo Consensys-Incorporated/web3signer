@@ -30,7 +30,7 @@ import java.util.Set;
  * levels of nesting, and definite lengths except for the payload map, which the Nitro hypervisor
  * writes with an indefinite length.
  */
-public final class AttestationDocument {
+final class AttestationDocument {
   private static final int MAX_DEPTH = 8;
   private static final int COSE_SIGN1_TAG = 18;
 
@@ -60,7 +60,7 @@ public final class AttestationDocument {
    *
    * @throws IllegalArgumentException when it is not such a document in the supported CBOR
    */
-  public static AttestationDocument parse(final byte[] coseSign1) {
+  static AttestationDocument parse(final byte[] coseSign1) {
     final Reader document = new Reader(coseSign1);
     Head head = document.head();
     if (head.major() == TAG) {
@@ -115,12 +115,12 @@ public final class AttestationDocument {
   }
 
   /** The nonce the document carries; empty when it carries none or null. */
-  public Optional<byte[]> nonce() {
+  Optional<byte[]> nonce() {
     return Optional.ofNullable(nonce).map(byte[]::clone);
   }
 
   /** The user data the document carries; empty when it carries none or null. */
-  public Optional<byte[]> userData() {
+  Optional<byte[]> userData() {
     return Optional.ofNullable(userData).map(byte[]::clone);
   }
 

@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -63,6 +64,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final Map<Bytes, BLSSecretKey> keys = new ConcurrentHashMap<>();
   private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
   private final AtomicInteger loadRequests = new AtomicInteger();
+  private final List<byte[]> evidenceNonces = new CopyOnWriteArrayList<>();
   private volatile int loadRequestLimit = Integer.MAX_VALUE;
   private volatile boolean dropAfterLoadKeys;
   private volatile boolean answering = true;
@@ -95,6 +97,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   public int keyCount() {
     return keys.size();
+  }
+
+  /** The nonce of each {@code GET_EVIDENCE} so far, in order. */
+  public List<byte[]> evidenceNonces() {
+    return evidenceNonces.stream().map(byte[]::clone).toList();
   }
 
   /** Holds {@code key} as if it had been provisioned. */
@@ -197,7 +204,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
 
     private Frame evidence(final Frame request) throws IOException {
-      Messages.decodeNonce(request.body());
+      evidenceNonces.add(Messages.decodeNonce(request.body()));
       dek = null;
       try {
         final KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");

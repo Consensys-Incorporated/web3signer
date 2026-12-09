@@ -103,14 +103,17 @@ class KeyProvisionerTest {
   }
 
   @Test
-  void checksTheNonceAfterTheReleaseWithAFreshNonceEachTime() {
+  void checksTheNonceItSentAfterTheReleaseWithAFreshNonceEachTime() {
     try (TestBroker broker = new TestBroker(dev)) {
       provision(seal(FakeEnclaveSigner.randomKeys(1)), broker);
       provision(seal(FakeEnclaveSigner.randomKeys(1)), broker);
       assertThat(broker.nonceChecks).hasSize(2);
       final NonceCheck first = broker.nonceChecks.get(0);
+      final NonceCheck second = broker.nonceChecks.get(1);
       assertThat(first.releasesBefore()).isEqualTo(1);
-      assertThat(first.nonce()).hasSize(32).isNotEqualTo(broker.nonceChecks.get(1).nonce());
+      assertThat(first.nonce()).hasSize(32).isNotEqualTo(second.nonce());
+      // the nonce checked is the one the enclave was asked to bind into its evidence
+      assertThat(enclave.evidenceNonces()).containsExactly(first.nonce(), second.nonce());
     }
   }
 
