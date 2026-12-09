@@ -410,13 +410,12 @@ picks the fork version that the spec's domain uses for the message:
 The signer answers a signing request in this order, and stops at the first check that fails:
 
 1. The signer is initialized, or `NOT_INITIALIZED`.
-2. The body decodes, or `BAD_REQUEST`.
+2. The body decodes, or `BAD_REQUEST`, or `UNSUPPORTED` for a `type` that is not in the table.
 3. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
 4. For a typed request, the signing root the enclave computed equals `signing_root`, or
    `SIGNING_ROOT_MISMATCH`.
 
-A `SIGNING_ROOT_MISMATCH` carries the text `the signing root differs from the one the enclave
-computed`. The enclave logs it at warn.
+The enclave logs a `SIGNING_ROOT_MISMATCH` at warn.
 
 ### GET_EVIDENCE
 

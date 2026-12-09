@@ -138,7 +138,8 @@ public final class EnclaveClient implements Closeable {
    * @throws IllegalArgumentException when the key is not 48 bytes or the root not 32
    * @throws EnclaveException when the enclave refuses, for example {@link
    *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, or {@link
-   *     Protocol#NOT_INITIALIZED} when it has loaded no keys since it started
+   *     Protocol#NOT_INITIALIZED} when no {@code LOAD_KEYS} has been answered {@code OK} since it
+   *     started
    * @throws EnclaveUnavailableException on a timeout or a connection failure
    */
   public byte[] sign(final byte[] pubKey, final byte[] signingRoot) {
@@ -154,7 +155,8 @@ public final class EnclaveClient implements Closeable {
    * @return the 96-byte compressed signature
    * @throws EnclaveException when the enclave refuses, for example {@link
    *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, {@link Protocol#NOT_INITIALIZED}
-   *     when it has loaded no keys since it started, or {@link Protocol#SIGNING_ROOT_MISMATCH}
+   *     when no {@code LOAD_KEYS} has been answered {@code OK} since it started, or {@link
+   *     Protocol#SIGNING_ROOT_MISMATCH}
    * @throws EnclaveUnavailableException on a timeout or a connection failure
    */
   public byte[] sign(final SignRequest request) {
@@ -178,8 +180,9 @@ public final class EnclaveClient implements Closeable {
    * @throws EnclaveUnavailableException also when the enclave restarted while the keys were listed,
    *     since the pages then come from two different key sets, listed more than {@link
    *     Protocol#MAX_KEYS} keys, or listed a number of keys its key counts rule out
-   * @throws EnclaveException with {@link Protocol#NOT_INITIALIZED} when the signer has loaded no
-   *     keys since it started, so that a restarted signer is not taken to hold none
+   * @throws EnclaveException with {@link Protocol#NOT_INITIALIZED} when no {@code LOAD_KEYS} has
+   *     been answered {@code OK} since the signer started, so that a restarted signer is not taken
+   *     to hold none
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version
    */
   public List<byte[]> publicKeys() {
