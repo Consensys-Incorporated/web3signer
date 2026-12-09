@@ -1,24 +1,76 @@
 get:
   tags:
     - 'High Watermark'
-  summary: 'The High Watermark epoch and slot applicable to all validators'
-  description: 'Returns the uint64 epoch and slot of the high watermark. Signing of attestations or blocks are only allowed when they are lower than this high watermark. If no high watermark is set, an empty JSON object will be returned.'
+  summary: 'Get the high watermark'
+  description: |
+    Returns the high watermark that applies to every validator.
+
+    Web3Signer refuses to sign a block at or beyond the watermark slot, or an attestation at or beyond the watermark epoch.
+
+    When no high watermark is stored, the response is an empty JSON object. When one is stored, the response contains both `epoch` and `slot`.
+
+    Set or remove the watermark with the `eth2 watermark-repair` subcommand.
   operationId: 'HIGH_WATERMARK'
   responses:
     '200':
-      description: 'high watermark'
+      description: 'The stored high watermark, or an empty object when none is stored.'
       content:
         application/json:
           schema:
-            type: "object"
+            type: object
             properties:
               epoch:
-                type: "string"
-                format: "uint64"
+                type: string
+                format: uint64
+                description: 'High watermark epoch, as a decimal string. Web3Signer refuses an attestation whose source or target epoch is at or beyond this value. Present only when a high watermark is stored.'
               slot:
-                type: "string"
-                format: "uint64"
-    '400':
-      description: 'Bad request format'
+                type: string
+                format: uint64
+                description: 'High watermark slot, as a decimal string. Web3Signer refuses a block whose slot is at or beyond this value. Present only when a high watermark is stored.'
+          examples:
+            set:
+              summary: 'A high watermark is stored'
+              value:
+                slot: '19998'
+                epoch: '7'
+            not_set:
+              summary: 'No high watermark is stored'
+              value: {}
+    '404':
+      description: 'Slashing protection is disabled, so this endpoint is not registered.'
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - code
+              - message
+            properties:
+              code:
+                type: integer
+                description: 'HTTP status code.'
+              message:
+                type: string
+                description: 'The HTTP reason phrase.'
+          example:
+            code: 404
+            message: 'Not Found'
     '500':
-      description: 'Internal Web3Signer server error'
+      description: 'Internal Web3Signer server error.'
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+              - code
+              - message
+            properties:
+              code:
+                type: integer
+                description: 'HTTP status code.'
+              message:
+                type: string
+                description: 'The HTTP reason phrase.'
+          example:
+            code: 500
+            message: 'Internal Server Error'
