@@ -3,15 +3,20 @@ get:
     - 'Server Status'
   summary: 'Server Status'
   description: |
-    Checks the Web3Signer server status. Confirms if Web3Signer is connected and running. Not used by validator clients.
+    Checks that Web3Signer is running and accepting HTTP requests.
+
+    A successful response does not mean that Web3Signer is healthy. To check key loading and the slashing protection database, use `GET /healthcheck`.
+
+    Validator clients do not use this endpoint.
   operationId: 'UPCHECK'
   responses:
     '200':
-      description: 'OK'
+      description: 'Web3Signer is running.'
       content:
         text/plain; charset=utf-8:
           schema:
             type: string
+            enum: ['OK']
           example: 'OK'
     '500':
-      description: 'Internal Web3Signer server error'
+      description: 'Internal Web3Signer server error.'
