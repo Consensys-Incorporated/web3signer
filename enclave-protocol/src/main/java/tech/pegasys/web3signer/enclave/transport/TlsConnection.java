@@ -210,7 +210,10 @@ public final class TlsConnection implements Connection {
         if (result.bytesConsumed() == 0
             && result.bytesProduced() == 0
             && result.getHandshakeStatus() == HandshakeStatus.NEED_UNWRAP) {
-          // another wrap would make no progress either: the engine waits for the peer first
+          // Another wrap would make no progress either: the engine waits for the peer first. With
+          // TLS 1.3 this does not happen after the handshake. Like any TLS failure it fails the
+          // connection for good: part of the frame may have gone out, and a later write would
+          // follow it with the start of another frame.
           throw new SSLException("TLS engine cannot write before it reads");
         }
         runPostHandshake(result.getHandshakeStatus());
