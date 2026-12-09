@@ -20,38 +20,46 @@ import java.util.Arrays;
 
 /** Hash tree roots, the part of SSZ merkleization that the typed signing containers need. */
 final class SszHash {
-  static final int CHUNK_SIZE = 32;
+  private static final int CHUNK_SIZE = 32;
 
   private SszHash() {}
 
-  static byte[] sha256(final byte[] left, final byte[] right) {
+  /** The root of the chunks, each 32 bytes, padded to a power of two with zero chunks. */
+  static byte[] merkleize(final byte[]... chunks) {
+    final MessageDigest sha256 = sha256();
+    byte[][] layer = padToPowerOfTwo(chunks);
+    while (layer.length > 1) {
+      layer = parents(sha256, layer);
+    }
+    return layer[0];
+  }
+
+  private static byte[][] padToPowerOfTwo(final byte[][] chunks) {
+    int width = 1;
+    while (width < chunks.length) {
+      width *= 2;
+    }
+    final byte[][] padded = Arrays.copyOf(chunks, width);
+    Arrays.fill(padded, chunks.length, width, new byte[CHUNK_SIZE]);
+    return padded;
+  }
+
+  /** The layer above: the hash of each pair. */
+  private static byte[][] parents(final MessageDigest sha256, final byte[][] layer) {
+    final byte[][] parents = new byte[layer.length / 2][];
+    for (int i = 0; i < parents.length; i++) {
+      sha256.update(layer[2 * i]);
+      parents[i] = sha256.digest(layer[2 * i + 1]); // digest() also resets it for the next pair
+    }
+    return parents;
+  }
+
+  private static MessageDigest sha256() {
     try {
-      final MessageDigest digest = MessageDigest.getInstance("SHA-256");
-      digest.update(left);
-      return digest.digest(right);
+      return MessageDigest.getInstance("SHA-256");
     } catch (final NoSuchAlgorithmException e) {
       throw new IllegalStateException("SHA-256 is always available", e);
     }
-  }
-
-  /** The root of the chunks, padded to a power of two with zero chunks. */
-  static byte[] merkleize(final byte[]... chunks) {
-    int width = 1;
-    while (width < chunks.length) {
-      width <<= 1;
-    }
-    byte[][] layer = new byte[width][];
-    for (int i = 0; i < width; i++) {
-      layer[i] = i < chunks.length ? chunks[i] : new byte[CHUNK_SIZE];
-    }
-    while (layer.length > 1) {
-      final byte[][] next = new byte[layer.length / 2][];
-      for (int i = 0; i < next.length; i++) {
-        next[i] = sha256(layer[2 * i], layer[2 * i + 1]);
-      }
-      layer = next;
-    }
-    return layer[0];
   }
 
   /** A uint64 is one chunk: little-endian, then zeros. */

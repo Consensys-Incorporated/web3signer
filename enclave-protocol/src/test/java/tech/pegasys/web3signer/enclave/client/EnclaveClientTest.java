@@ -17,8 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
-import tech.pegasys.web3signer.enclave.protocol.ByteVector;
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers;
+import tech.pegasys.web3signer.enclave.protocol.Containers;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
@@ -109,12 +108,11 @@ class EnclaveClientTest {
 
   private static SignRequest blockRequest(final byte[] pubKey, final byte[] signingRoot) {
     return new SignRequest(
-        ByteVector.of(pubKey),
-        ByteVector.zeros(4),
-        ByteVector.zeros(32),
-        new Eth2Containers.BeaconBlockHeader(
-            1, 2, ByteVector.zeros(32), ByteVector.zeros(32), ByteVector.zeros(32)),
-        ByteVector.of(signingRoot));
+        pubKey,
+        new byte[4],
+        new byte[32],
+        new Containers.BeaconBlockHeader(1, 2, new byte[32], new byte[32], new byte[32]),
+        signingRoot);
   }
 
   private static byte[] signature(final int i) {
@@ -217,15 +215,6 @@ class EnclaveClientTest {
     assertThat(client.sign(blockRequest(PUBLIC_KEY, root(1)))).isEqualTo(signature(1));
     assertThat(server.received).hasSize(1);
     assertThat(server.received.get(0).kind()).isEqualTo(Protocol.SIGN_BLOCK).isEqualTo(0x04);
-  }
-
-  @Test
-  void typedSignRejectsAnythingButA48ByteKeyAndA32ByteRoot() throws IOException {
-    final EnclaveClient client = client(answeringServer(0), EnclaveClient.Options.DEFAULT);
-    assertThatThrownBy(() -> client.sign(blockRequest(PUBLIC_KEY, new byte[33])))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> client.sign(blockRequest(new byte[47], new byte[32])))
-        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

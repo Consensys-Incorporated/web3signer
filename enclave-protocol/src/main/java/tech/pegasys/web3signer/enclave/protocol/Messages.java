@@ -28,6 +28,7 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZ
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNATURE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.TRUST_TAG_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Ssz.checkSize;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -40,7 +41,7 @@ import java.util.Objects;
  * SSZ bodies of the protocol messages, and the records they decode to. Every message has an {@code
  * encode} and a {@code decode} method over a whole body. Encoders throw {@link
  * IllegalArgumentException} on values outside the message's limits; decoders throw {@link
- * IOException} on a malformed body.
+ * IOException} on a malformed body. The typed signing requests are in {@link SignRequests}.
  */
 public final class Messages {
   private static final byte[] EMPTY = new byte[0];
@@ -100,17 +101,9 @@ public final class Messages {
   public record SealedKey(byte[] pubKey, byte[] nonce, byte[] ciphertext) {
 
     public SealedKey {
-      Objects.requireNonNull(pubKey, "pubKey");
-      Objects.requireNonNull(nonce, "nonce");
-      Objects.requireNonNull(ciphertext, "ciphertext");
-      if (pubKey.length != PUBLIC_KEY_SIZE
-          || nonce.length != SEALED_NONCE_SIZE
-          || ciphertext.length != SEALED_CIPHERTEXT_SIZE) {
-        throw new IllegalArgumentException("Sealed key has wrong field sizes");
-      }
-      pubKey = pubKey.clone();
-      nonce = nonce.clone();
-      ciphertext = ciphertext.clone();
+      pubKey = checkSize(pubKey, PUBLIC_KEY_SIZE, "pubKey").clone();
+      nonce = checkSize(nonce, SEALED_NONCE_SIZE, "nonce").clone();
+      ciphertext = checkSize(ciphertext, SEALED_CIPHERTEXT_SIZE, "ciphertext").clone();
     }
 
     @Override
@@ -358,7 +351,7 @@ public final class Messages {
   }
 
   public static byte[] decodeSignature(final byte[] body) throws IOException {
-    return Ssz.readContainer(body, "SIGN response", in -> in.vector(SIGNATURE_SIZE));
+    return Ssz.readContainer(body, "signature response", in -> in.vector(SIGNATURE_SIZE));
   }
 
   // ------------------------------------------------------------------ GET_EVIDENCE

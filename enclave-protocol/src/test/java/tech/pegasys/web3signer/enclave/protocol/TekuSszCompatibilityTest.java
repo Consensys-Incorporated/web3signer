@@ -20,7 +20,6 @@ import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomAt
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomBytes;
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomHeader;
 import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomRequest;
-import static tech.pegasys.web3signer.enclave.protocol.TestSignRequests.randomVector;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.bls.BLSPublicKey;
@@ -54,6 +53,7 @@ import tech.pegasys.teku.spec.signatures.SigningRootUtil;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -121,10 +121,6 @@ class TekuSszCompatibilityTest {
   private static SszData uint32(final long value) {
     return vector(
         ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt((int) value).array());
-  }
-
-  private static SszData vector(final ByteVector value) {
-    return vector(value.toArray());
   }
 
   private static SszData vector(final byte[] value) {
@@ -291,8 +287,8 @@ class TekuSszCompatibilityTest {
   private static final Spec SPEC = SpecFactory.create("minimal");
   private static final MiscHelpers MISC_HELPERS = SPEC.getGenesisSpec().miscHelpers();
 
-  private static Bytes32 root(final ByteVector value) {
-    return Bytes32.wrap(value.toArray());
+  private static Bytes32 root(final byte[] value) {
+    return Bytes32.wrap(value);
   }
 
   /**
@@ -300,7 +296,7 @@ class TekuSszCompatibilityTest {
    * container is preceded by the sign type for {@code SIGN_OBJECT_ROOT}.
    */
   private void assertSameBody(
-      final SignRequests.SignRequest request,
+      final SignRequest request,
       final List<SszSchema<?>> payloadSchemas,
       final List<SszData> payloadValues)
       throws IOException {
@@ -318,33 +314,35 @@ class TekuSszCompatibilityTest {
         ours,
         SszContainerSchema.create(allSchemas, SszContainerImpl::new),
         allValues.toArray(SszData[]::new));
-    assertThat(SignRequests.decode(request.opcode(), ours)).isEqualTo(request);
+    assertThat(SignRequests.decode(request.opcode(), ours))
+        .usingRecursiveComparison()
+        .isEqualTo(request);
   }
 
   @Test
   void typedSignRequestBodies() throws Exception {
-    final ByteVector pubKey = randomVector(random, 48);
-    final ByteVector signingRoot = randomVector(random, 32);
-    final ByteVector fork = randomVector(random, 4);
-    final ByteVector gvr = randomVector(random, 32);
+    final byte[] pubKey = randomBytes(random, 48);
+    final byte[] signingRoot = randomBytes(random, 32);
+    final byte[] fork = randomBytes(random, 4);
+    final byte[] gvr = randomBytes(random, 32);
 
-    final Eth2Containers.BeaconBlockHeader header = randomHeader(random);
+    final Containers.BeaconBlockHeader header = randomHeader(random);
     final var tekuHeader = tekuHeader(header);
     assertSameBody(
-        new SignRequests.SignRequest(pubKey, fork, gvr, header, signingRoot),
+        new SignRequest(pubKey, fork, gvr, header, signingRoot),
         List.of(tekuHeader.getSchema()),
         List.of(tekuHeader));
 
-    final Eth2Containers.AttestationData data = randomAttestationData(random);
+    final Containers.AttestationData data = randomAttestationData(random);
     final var tekuData = tekuAttestationData(data);
     assertSameBody(
-        new SignRequests.SignRequest(pubKey, fork, gvr, data, signingRoot),
+        new SignRequest(pubKey, fork, gvr, data, signingRoot),
         List.of(tekuData.getSchema()),
         List.of(tekuData));
 
-    final ByteVector objectRoot = randomVector(random, 32);
+    final byte[] objectRoot = randomBytes(random, 32);
     assertSameBody(
-        new SignRequests.SignRequest(
+        new SignRequest(
             pubKey,
             fork,
             gvr,
@@ -354,12 +352,11 @@ class TekuSszCompatibilityTest {
         List.of(uint8(SignType.RANDAO_REVEAL.code()), vector(objectRoot)));
   }
 
-  private static ByteVector registrationKey() {
-    return ByteVector.of(
-        BLSKeyPair.random(new SecureRandom()).getPublicKey().toSSZBytes().toArrayUnsafe());
+  private static byte[] registrationKey() {
+    return BLSKeyPair.random(new SecureRandom()).getPublicKey().toSSZBytes().toArrayUnsafe();
   }
 
-  private static BeaconBlockHeader tekuHeader(final Eth2Containers.BeaconBlockHeader header) {
+  private static BeaconBlockHeader tekuHeader(final Containers.BeaconBlockHeader header) {
     return new BeaconBlockHeader(
         UInt64.fromLongBits(header.slot()),
         UInt64.fromLongBits(header.proposerIndex()),
@@ -368,7 +365,7 @@ class TekuSszCompatibilityTest {
         root(header.bodyRoot()));
   }
 
-  private static AttestationData tekuAttestationData(final Eth2Containers.AttestationData data) {
+  private static AttestationData tekuAttestationData(final Containers.AttestationData data) {
     return new AttestationData(
         UInt64.fromLongBits(data.slot()),
         UInt64.fromLongBits(data.index()),
@@ -384,14 +381,14 @@ class TekuSszCompatibilityTest {
             new Bytes20(Bytes.wrap(randomBytes(random, 20))),
             UInt64.fromLongBits(gasLimit),
             UInt64.fromLongBits(timestamp),
-            BLSPublicKey.fromBytesCompressed(Bytes48.wrap(registrationKey().toArray())));
+            BLSPublicKey.fromBytesCompressed(Bytes48.wrap(registrationKey())));
   }
 
   private static ProposerPreferences tekuPreferences(
       final Random random, final long slot, final long validatorIndex, final long gasLimit) {
     return new ProposerPreferencesSchema()
         .create(
-            root(randomVector(random, 32)),
+            root(randomBytes(random, 32)),
             UInt64.fromLongBits(slot),
             UInt64.fromLongBits(validatorIndex),
             Eth1Address.fromBytes(Bytes.wrap(randomBytes(random, 20))),
@@ -402,23 +399,22 @@ class TekuSszCompatibilityTest {
       EnumSet.of(SignType.DEPOSIT, SignType.BUILDER_REQUEST_AUTH, SignType.VALIDATOR_REGISTRATION);
 
   /** A request whose fork version is the genesis one for a genesis-domain payload. */
-  private static SignRequests.SignRequest requestFor(
+  private static SignRequest requestFor(
       final Random random, final SignRequests.ObjectRoot payload) {
-    final SignRequests.SignRequest request = randomRequest(random, payload);
+    final SignRequest request = randomRequest(random, payload);
     if (!GENESIS_DOMAIN_TYPES.contains(payload.type())) {
       return request;
     }
-    return new SignRequests.SignRequest(
+    return new SignRequest(
         request.pubKey(),
-        ByteVector.of(
-            SPEC.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArrayUnsafe()),
+        SPEC.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArrayUnsafe(),
         request.genesisValidatorsRoot(),
         payload,
         request.signingRoot());
   }
 
-  private static Bytes4 bytes4(final ByteVector value) {
-    return new Bytes4(Bytes.wrap(value.toArray()));
+  private static Bytes4 bytes4(final byte[] value) {
+    return new Bytes4(Bytes.wrap(value));
   }
 
   private static Bytes4 tekuDomainType(final SignType type) {
@@ -446,15 +442,16 @@ class TekuSszCompatibilityTest {
     final List<Arguments> rows = new ArrayList<>();
 
     for (final SignType type : SignType.values()) {
-      final ByteVector objectRoot = randomVector(random, 32);
-      final SignRequests.SignRequest request =
-          requestFor(random, new SignRequests.ObjectRoot(type, objectRoot));
+      final byte[] objectRoot = randomBytes(random, 32);
+      final SignRequest request = requestFor(random, new SignRequests.ObjectRoot(type, objectRoot));
       // genesis-domain types ignore the request's genesis validators root
       final Bytes32 domain =
           GENESIS_DOMAIN_TYPES.contains(type)
               ? MISC_HELPERS.computeDomain(tekuDomainType(type))
               : MISC_HELPERS.computeDomain(
-                  tekuDomainType(type), bytes4(request.forkVersion()), root(gvr(request)));
+                  tekuDomainType(type),
+                  bytes4(request.forkVersion()),
+                  root(request.genesisValidatorsRoot()));
       rows.add(
           arguments(
               type.name(),
@@ -462,15 +459,15 @@ class TekuSszCompatibilityTest {
               MISC_HELPERS.computeSigningRoot(root(objectRoot), domain).toArrayUnsafe()));
     }
 
-    final Eth2Containers.BeaconBlockHeader maxHeader =
-        new Eth2Containers.BeaconBlockHeader(
-            -1L, -1L, randomVector(random, 32), randomVector(random, 32), randomVector(random, 32));
-    for (final Labelled<Eth2Containers.BeaconBlockHeader> labelled :
+    final Containers.BeaconBlockHeader maxHeader =
+        new Containers.BeaconBlockHeader(
+            -1L, -1L, randomBytes(random, 32), randomBytes(random, 32), randomBytes(random, 32));
+    for (final Labelled<Containers.BeaconBlockHeader> labelled :
         List.of(
             new Labelled<>("random", randomHeader(random)),
             new Labelled<>("max values", maxHeader))) {
-      final Eth2Containers.BeaconBlockHeader header = labelled.value();
-      final SignRequests.SignRequest request = randomRequest(random, header);
+      final Containers.BeaconBlockHeader header = labelled.value();
+      final SignRequest request = randomRequest(random, header);
       rows.add(
           arguments(
               "BLOCK " + labelled.label(),
@@ -478,17 +475,17 @@ class TekuSszCompatibilityTest {
               forkDomainRoot(tekuHeader(header), Domain.BEACON_PROPOSER, request)));
     }
 
-    final Eth2Containers.Checkpoint maxCheckpoint =
-        new Eth2Containers.Checkpoint(-1L, randomVector(random, 32));
-    final Eth2Containers.AttestationData maxData =
-        new Eth2Containers.AttestationData(
-            -1L, -1L, randomVector(random, 32), maxCheckpoint, maxCheckpoint);
-    for (final Labelled<Eth2Containers.AttestationData> labelled :
+    final Containers.Checkpoint maxCheckpoint =
+        new Containers.Checkpoint(-1L, randomBytes(random, 32));
+    final Containers.AttestationData maxData =
+        new Containers.AttestationData(
+            -1L, -1L, randomBytes(random, 32), maxCheckpoint, maxCheckpoint);
+    for (final Labelled<Containers.AttestationData> labelled :
         List.of(
             new Labelled<>("random", randomAttestationData(random)),
             new Labelled<>("max values", maxData))) {
-      final Eth2Containers.AttestationData data = labelled.value();
-      final SignRequests.SignRequest request = randomRequest(random, data);
+      final Containers.AttestationData data = labelled.value();
+      final SignRequest request = randomRequest(random, data);
       rows.add(
           arguments(
               "ATTESTATION " + labelled.label(),
@@ -509,7 +506,7 @@ class TekuSszCompatibilityTest {
                   random,
                   new SignRequests.ObjectRoot(
                       SignType.VALIDATOR_REGISTRATION,
-                      ByteVector.of(registration.hashTreeRoot().toArrayUnsafe()))),
+                      registration.hashTreeRoot().toArrayUnsafe())),
               new SigningRootUtil(SPEC)
                   .signingRootForValidatorRegistration(registration)
                   .toArrayUnsafe()));
@@ -522,12 +519,11 @@ class TekuSszCompatibilityTest {
                 tekuPreferences(random, random.nextLong(), random.nextLong(), random.nextLong())),
             new Labelled<>("max values", tekuPreferences(random, -1L, -1L, -1L)))) {
       final ProposerPreferences preferences = labelled.value();
-      final SignRequests.SignRequest request =
+      final SignRequest request =
           randomRequest(
               random,
               new SignRequests.ObjectRoot(
-                  SignType.PROPOSER_PREFERENCES,
-                  ByteVector.of(preferences.hashTreeRoot().toArrayUnsafe())));
+                  SignType.PROPOSER_PREFERENCES, preferences.hashTreeRoot().toArrayUnsafe()));
       rows.add(
           arguments(
               "PROPOSER_PREFERENCES " + labelled.label(),
@@ -539,25 +535,20 @@ class TekuSszCompatibilityTest {
 
   private record Labelled<T>(String label, T value) {}
 
-  private static ByteVector gvr(final SignRequests.SignRequest request) {
-    return request.genesisValidatorsRoot();
-  }
-
   private static byte[] forkDomainRoot(
-      final SszData object, final Bytes4 domainType, final SignRequests.SignRequest request) {
+      final SszData object, final Bytes4 domainType, final SignRequest request) {
     return MISC_HELPERS
         .computeSigningRoot(
             object,
             MISC_HELPERS.computeDomain(
-                domainType, bytes4(request.forkVersion()), root(gvr(request))))
+                domainType, bytes4(request.forkVersion()), root(request.genesisValidatorsRoot())))
         .toArrayUnsafe();
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("signingRoots")
-  void signingRootMatchesTeku(
-      final String name, final SignRequests.SignRequest request, final byte[] tekuRoot) {
-    assertThat(SignRequests.computeSigningRoot(request).toArray()).isEqualTo(tekuRoot);
+  void signingRootMatchesTeku(final String name, final SignRequest request, final byte[] tekuRoot) {
+    assertThat(SignRequests.computeSigningRoot(request)).isEqualTo(tekuRoot);
   }
 
   @Test

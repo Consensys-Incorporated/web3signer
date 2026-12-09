@@ -20,7 +20,6 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
-import tech.pegasys.web3signer.enclave.protocol.ByteVector;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
@@ -135,8 +134,7 @@ class ProvisioningTest {
       final SignRequest request = TestSignRequests.any(publicKey(key));
       assertThat(Bytes.wrap(client.sign(request)))
           .isEqualTo(
-              BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot().toArray()))
-                  .toBytesCompressed());
+              BLS.sign(key.getSecretKey(), Bytes.wrap(request.signingRoot())).toBytesCompressed());
     }
     assertThat(client.publicKeys()).hasSize(5);
   }
@@ -573,7 +571,7 @@ class ProvisioningTest {
                               request.forkVersion(),
                               request.genesisValidatorsRoot(),
                               request.payload(),
-                              ByteVector.zeros(32)))))
+                              new byte[32]))))
           .isEqualTo(Protocol.SIGNING_ROOT_MISMATCH);
     } finally {
       System.setErr(originalErr);
@@ -585,7 +583,8 @@ class ProvisioningTest {
     assertThat(logText).contains("load keys");
     assertThat(logText)
         .contains(
-            "SIGN_OBJECT_ROOT refused: the signing root differs from the one the enclave computed");
+            "SIGN_OBJECT_ROOT RANDAO_REVEAL refused: the signing root differs from the one the"
+                + " enclave computed");
     final List<byte[]> secrets = new ArrayList<>();
     secrets.add(dek);
     keys.forEach(

@@ -12,14 +12,14 @@
  */
 package tech.pegasys.web3signer.enclave.protocol;
 
-import static tech.pegasys.web3signer.enclave.protocol.ByteVector.check;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.FORK_VERSION_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.ROOT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Ssz.checkSize;
 
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.AttestationData;
-import tech.pegasys.web3signer.enclave.protocol.Eth2Containers.BeaconBlockHeader;
+import tech.pegasys.web3signer.enclave.protocol.Containers.AttestationData;
+import tech.pegasys.web3signer.enclave.protocol.Containers.BeaconBlockHeader;
 
 import java.io.IOException;
 import java.util.Objects;
@@ -30,42 +30,43 @@ import java.util.Objects;
  * caller expects, which the enclave checks against its own.
  */
 public final class SignRequests {
-  private static final ByteVector ZERO_ROOT = ByteVector.zeros(ROOT_SIZE);
+  private static final int DOMAIN_TYPE_SIZE = 4;
+  private static final byte[] ZERO_ROOT = new byte[ROOT_SIZE];
+  private static final byte[] BEACON_PROPOSER = {0, 0, 0, 0};
+  private static final byte[] BEACON_ATTESTER = {1, 0, 0, 0};
 
   private SignRequests() {}
 
   /**
    * A request to sign: the key, the fork fields of the network and what is signed. A {@linkplain
-   * SignPayload#genesisDomain() genesis domain} payload ignores the genesis validators root, which
-   * is zero in its domain, and its fork version must be the network's genesis fork version.
+   * SignType#genesisDomain() genesis domain} payload ignores the genesis validators root, which is
+   * zero in its domain, and its fork version must be the network's genesis fork version.
    *
    * @param signingRoot the root the caller computed, which the enclave compares with its own
    */
+  @SuppressWarnings("ArrayRecordComponent")
   public record SignRequest(
-      ByteVector pubKey,
-      ByteVector forkVersion,
-      ByteVector genesisValidatorsRoot,
+      byte[] pubKey,
+      byte[] forkVersion,
+      byte[] genesisValidatorsRoot,
       SignPayload payload,
-      ByteVector signingRoot) {
+      byte[] signingRoot) {
 
     public SignRequest {
-      check(pubKey, PUBLIC_KEY_SIZE, "pubKey");
-      check(forkVersion, FORK_VERSION_SIZE, "forkVersion");
-      check(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
+      checkSize(pubKey, PUBLIC_KEY_SIZE, "pubKey");
+      checkSize(forkVersion, FORK_VERSION_SIZE, "forkVersion");
+      checkSize(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
       Objects.requireNonNull(payload, "payload");
-      check(signingRoot, SIGNING_ROOT_SIZE, "signingRoot");
+      checkSize(signingRoot, SIGNING_ROOT_SIZE, "signingRoot");
     }
 
     /** The opcode of the request frame. */
     public int opcode() {
-      return payload.opcode();
-    }
-
-    /** The domain of the signature. */
-    public ByteVector domain() {
-      return payload.genesisDomain()
-          ? Eth2Containers.domain(payload.domainType(), forkVersion, ZERO_ROOT)
-          : Eth2Containers.domain(payload.domainType(), forkVersion, genesisValidatorsRoot);
+      return switch (payload) {
+        case ObjectRoot objectRoot -> Protocol.SIGN_OBJECT_ROOT;
+        case BeaconBlockHeader header -> Protocol.SIGN_BLOCK;
+        case AttestationData data -> Protocol.SIGN_ATTESTATION;
+      };
     }
   }
 
@@ -73,80 +74,78 @@ public final class SignRequests {
   public sealed interface SignPayload permits BeaconBlockHeader, AttestationData, ObjectRoot {
 
     /** The root of the object that is signed. */
-    ByteVector hashTreeRoot();
-
-    /** The opcode of the request frame. */
-    int opcode();
-
-    ByteVector domainType();
-
-    /** Whether the domain uses a zero genesis validators root, not the request's. */
-    default boolean genesisDomain() {
-      return false;
-    }
+    byte[] hashTreeRoot();
   }
 
   /**
    * The {@code SIGN_OBJECT_ROOT} payload: the caller computed the object root, the enclave the
    * domain.
    */
-  public record ObjectRoot(SignType type, ByteVector root) implements SignPayload {
+  @SuppressWarnings("ArrayRecordComponent")
+  public record ObjectRoot(SignType type, byte[] root) implements SignPayload {
 
     public ObjectRoot {
       Objects.requireNonNull(type, "type");
-      check(root, ROOT_SIZE, "root");
+      checkSize(root, ROOT_SIZE, "root");
     }
 
     @Override
-    public ByteVector hashTreeRoot() {
+    public byte[] hashTreeRoot() {
       return root;
     }
 
-    @Override
-    public int opcode() {
-      return Protocol.SIGN_OBJECT_ROOT;
-    }
-
-    @Override
-    public ByteVector domainType() {
-      return type.domainType();
-    }
-
-    @Override
-    public boolean genesisDomain() {
-      return type.genesisDomain();
-    }
-
     void encode(final Ssz.Writer out) {
-      out.uint8(type.code()).vector(root);
+      out.uint8(type.code()).vector(root, ROOT_SIZE);
     }
 
     static ObjectRoot decode(final Ssz.Reader in) throws IOException {
       final SignType type = SignType.fromCode(in.uint8());
-      return new ObjectRoot(type, in.byteVector(ROOT_SIZE));
+      return new ObjectRoot(type, in.vector(ROOT_SIZE));
     }
   }
 
   /**
    * The signing root the enclave computes, which the request's own {@code signingRoot} must equal.
    */
-  public static ByteVector computeSigningRoot(final SignRequest request) {
-    return Eth2Containers.signingRoot(request.payload().hashTreeRoot(), request.domain());
+  public static byte[] computeSigningRoot(final SignRequest request) {
+    final byte[] forkVersion = request.forkVersion();
+    final byte[] gvr = request.genesisValidatorsRoot();
+    final byte[] domain =
+        switch (request.payload()) {
+          case ObjectRoot o ->
+              computeDomain(
+                  o.type().domainType(), forkVersion, o.type().genesisDomain() ? ZERO_ROOT : gvr);
+          case BeaconBlockHeader h -> computeDomain(BEACON_PROPOSER, forkVersion, gvr);
+          case AttestationData d -> computeDomain(BEACON_ATTESTER, forkVersion, gvr);
+        };
+    // compute_signing_root: the root of SigningData(object_root, domain)
+    return SszHash.merkleize(request.payload().hashTreeRoot(), domain);
+  }
+
+  /** {@code compute_domain}: the domain type, then the first 28 bytes of the fork data root. */
+  private static byte[] computeDomain(
+      final byte[] domainType, final byte[] forkVersion, final byte[] genesisValidatorsRoot) {
+    final byte[] forkDataRoot =
+        SszHash.merkleize(SszHash.bytesChunk(forkVersion), genesisValidatorsRoot);
+    final byte[] domain = new byte[ROOT_SIZE];
+    System.arraycopy(domainType, 0, domain, 0, DOMAIN_TYPE_SIZE);
+    System.arraycopy(forkDataRoot, 0, domain, DOMAIN_TYPE_SIZE, ROOT_SIZE - DOMAIN_TYPE_SIZE);
+    return domain;
   }
 
   /** The request body; its size is {@link Protocol#maxRequestBodySize} of the opcode. */
   public static byte[] encode(final SignRequest request) {
     final Ssz.Writer out =
         Ssz.writeContainer()
-            .vector(request.pubKey())
-            .vector(request.forkVersion())
-            .vector(request.genesisValidatorsRoot());
+            .vector(request.pubKey(), PUBLIC_KEY_SIZE)
+            .vector(request.forkVersion(), FORK_VERSION_SIZE)
+            .vector(request.genesisValidatorsRoot(), ROOT_SIZE);
     switch (request.payload()) {
       case ObjectRoot p -> p.encode(out);
       case BeaconBlockHeader p -> p.encode(out);
       case AttestationData p -> p.encode(out);
     }
-    return out.vector(request.signingRoot()).toBytes();
+    return out.vector(request.signingRoot(), SIGNING_ROOT_SIZE).toBytes();
   }
 
   /** Throws {@link IOException} for an unknown opcode or type, or a body of the wrong size. */
@@ -163,10 +162,10 @@ public final class SignRequests {
         Protocol.opcodeName(opcode) + " request",
         in ->
             new SignRequest(
-                in.byteVector(PUBLIC_KEY_SIZE),
-                in.byteVector(FORK_VERSION_SIZE),
-                in.byteVector(ROOT_SIZE),
+                in.vector(PUBLIC_KEY_SIZE),
+                in.vector(FORK_VERSION_SIZE),
+                in.vector(ROOT_SIZE),
                 payload.decode(in),
-                in.byteVector(SIGNING_ROOT_SIZE)));
+                in.vector(SIGNING_ROOT_SIZE)));
   }
 }

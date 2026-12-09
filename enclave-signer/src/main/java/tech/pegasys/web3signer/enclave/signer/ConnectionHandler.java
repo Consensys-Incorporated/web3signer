@@ -25,10 +25,11 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -38,7 +39,6 @@ import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.util.Arrays;
@@ -150,7 +150,7 @@ final class ConnectionHandler {
     if (!context.initialized().get()) {
       return NOT_INITIALIZED;
     }
-    final SignRequest request = Messages.decodeSignRequest(body);
+    final Messages.SignRequest request = Messages.decodeSignRequest(body);
     final MemorySegment secret = context.keys().lookup(request.pubKey());
     if (secret == null) {
       return UNKNOWN_KEY;
@@ -162,17 +162,25 @@ final class ConnectionHandler {
     if (!context.initialized().get()) {
       return NOT_INITIALIZED;
     }
-    final SignRequests.SignRequest request = SignRequests.decode(opcode, body);
-    final MemorySegment secret = context.keys().lookup(request.pubKey().toArray());
+    final SignRequest request = SignRequests.decode(opcode, body);
+    final MemorySegment secret = context.keys().lookup(request.pubKey());
     if (secret == null) {
       return UNKNOWN_KEY;
     }
-    final byte[] signingRoot = SignRequests.computeSigningRoot(request).toArray();
-    if (!MessageDigest.isEqual(signingRoot, request.signingRoot().toArray())) {
-      Log.warn(Protocol.opcodeName(opcode) + " refused: " + ROOT_MISMATCH_MESSAGE);
+    final byte[] signingRoot = SignRequests.computeSigningRoot(request);
+    if (!Arrays.equals(signingRoot, request.signingRoot())) {
+      Log.warn(describe(request) + " refused: " + ROOT_MISMATCH_MESSAGE);
       return ROOT_MISMATCH;
     }
     return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, signingRoot)));
+  }
+
+  /** The opcode, and for an object root its sign type, which names the domain. */
+  private String describe(final SignRequest request) {
+    final String opcode = Protocol.opcodeName(request.opcode());
+    return request.payload() instanceof ObjectRoot objectRoot
+        ? opcode + " " + objectRoot.type()
+        : opcode;
   }
 
   private Reply status(final byte[] body) throws IOException {

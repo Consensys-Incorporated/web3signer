@@ -23,9 +23,15 @@ public final class Protocol {
   /** Signs a 32-byte signing root as given. The typed requests below compute the root instead. */
   public static final int SIGN = 0x03;
 
+  /** Signs a block header; the enclave computes its root. */
   public static final int SIGN_BLOCK = 0x04;
+
+  /** Signs attestation data; the enclave computes its root. */
   public static final int SIGN_ATTESTATION = 0x05;
+
+  /** Signs an object root under the domain of its sign type. */
   public static final int SIGN_OBJECT_ROOT = 0x06;
+
   public static final int GET_EVIDENCE = 0x10;
   public static final int UNWRAP_DEK = 0x11;
   public static final int LOAD_KEYS = 0x12;
@@ -122,6 +128,11 @@ public final class Protocol {
 
   /** The AES-256-GCM tag that seals a trust certificate under the data key. */
   public static final int TRUST_TAG_SIZE = 16;
+  // Every typed signing request: the key, fork version, genesis validators root and signing root
+  private static final int SIGN_REQUEST_COMMON_SIZE =
+      PUBLIC_KEY_SIZE + FORK_VERSION_SIZE + ROOT_SIZE + SIGNING_ROOT_SIZE;
+  private static final int UINT64_SIZE = 8;
+  private static final int CHECKPOINT_SIZE = UINT64_SIZE + ROOT_SIZE;
 
   private Protocol() {}
 
@@ -150,10 +161,13 @@ public final class Protocol {
       case STATUS -> 0;
       case GET_PUBLIC_KEYS -> 8; // offset and limit, two Uint32
       case SIGN -> PUBLIC_KEY_SIZE + SIGNING_ROOT_SIZE;
-      // pubkey, then the fields of the wire table, then the signing root
-      case SIGN_BLOCK -> 228;
-      case SIGN_ATTESTATION -> 244;
-      case SIGN_OBJECT_ROOT -> 149;
+      // slot, proposer index, parent, state and body roots
+      case SIGN_BLOCK -> SIGN_REQUEST_COMMON_SIZE + 2 * UINT64_SIZE + 3 * ROOT_SIZE;
+      // slot, index, beacon block root, source and target checkpoints
+      case SIGN_ATTESTATION ->
+          SIGN_REQUEST_COMMON_SIZE + 2 * UINT64_SIZE + ROOT_SIZE + 2 * CHECKPOINT_SIZE;
+      // sign type, object root
+      case SIGN_OBJECT_ROOT -> SIGN_REQUEST_COMMON_SIZE + 1 + ROOT_SIZE;
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob
       case LOAD_KEYS -> MAX_LOAD_KEYS * SEALED_KEY_SIZE;

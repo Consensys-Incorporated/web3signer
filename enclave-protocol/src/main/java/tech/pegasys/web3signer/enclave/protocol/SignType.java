@@ -13,46 +13,48 @@
 package tech.pegasys.web3signer.enclave.protocol;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 /**
  * What a {@code SIGN_OBJECT_ROOT} request signs: an object root under a domain the enclave computes
  * from the type. The wire code is a uint8.
  */
 public enum SignType {
-  AGGREGATION_SLOT(1, type(0x05), false),
-  AGGREGATE_AND_PROOF(2, type(0x06), false),
-  RANDAO_REVEAL(3, type(0x02), false),
-  SYNC_COMMITTEE_MESSAGE(4, type(0x07), false),
-  SYNC_COMMITTEE_SELECTION_PROOF(5, type(0x08), false),
-  SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF(6, type(0x09), false),
-  PAYLOAD_ATTESTATION_MESSAGE(7, type(0x0C), false),
-  VOLUNTARY_EXIT(8, type(0x04), false),
-  DEPOSIT(9, type(0x03), true),
-  BUILDER_REQUEST_AUTH(10, ByteVector.of(new byte[] {0x0B, 0, 0, 1}), true),
-  VALIDATOR_REGISTRATION(11, ByteVector.of(new byte[] {0, 0, 0, 1}), true),
-  PROPOSER_PREFERENCES(12, ByteVector.of(new byte[] {0x0D, 0, 0, 0}), false),
+  AGGREGATION_SLOT(1, 0x05000000, false),
+  AGGREGATE_AND_PROOF(2, 0x06000000, false),
+  RANDAO_REVEAL(3, 0x02000000, false),
+  SYNC_COMMITTEE_MESSAGE(4, 0x07000000, false),
+  SYNC_COMMITTEE_SELECTION_PROOF(5, 0x08000000, false),
+  SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF(6, 0x09000000, false),
+  PAYLOAD_ATTESTATION_MESSAGE(7, 0x0C000000, false),
+  VOLUNTARY_EXIT(8, 0x04000000, false),
+  DEPOSIT(9, 0x03000000, true),
+  BUILDER_REQUEST_AUTH(10, 0x0B000001, true),
+  VALIDATOR_REGISTRATION(11, 0x00000001, true),
+  PROPOSER_PREFERENCES(12, 0x0D000000, false),
   // an execution payload bid or envelope, which share the domain
-  BEACON_BUILDER(13, type(0x0B), false);
+  BEACON_BUILDER(13, 0x0B000000, false);
 
   private final int code;
-  private final ByteVector domainType;
+  private final byte[] domainType;
   private final boolean genesisDomain;
 
-  SignType(final int code, final ByteVector domainType, final boolean genesisDomain) {
+  /**
+   * @param domainType as the consensus spec writes it, so {@code 0x0B000001} is the bytes {@code 0B
+   *     00 00 01}
+   */
+  SignType(final int code, final int domainType, final boolean genesisDomain) {
     this.code = code;
-    this.domainType = domainType;
+    this.domainType = ByteBuffer.allocate(4).putInt(domainType).array();
     this.genesisDomain = genesisDomain;
   }
 
-  private static ByteVector type(final int firstByte) {
-    return ByteVector.of(new byte[] {(byte) firstByte, 0, 0, 0});
-  }
-
-  public int code() {
+  int code() {
     return code;
   }
 
-  public ByteVector domainType() {
+  /** The array itself, not a copy: callers must not change it. */
+  byte[] domainType() {
     return domainType;
   }
 
@@ -64,7 +66,7 @@ public enum SignType {
     return genesisDomain;
   }
 
-  public static SignType fromCode(final int code) throws IOException {
+  static SignType fromCode(final int code) throws IOException {
     for (final SignType type : values()) {
       if (type.code == code) {
         return type;

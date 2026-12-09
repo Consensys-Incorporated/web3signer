@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -28,7 +29,7 @@ class SignTypeTest {
   @Test
   void noSignTypeReachesATypedDomain() {
     for (final SignType type : SignType.values()) {
-      assertThat(HexFormat.of().formatHex(type.domainType().toArray()))
+      assertThat(HexFormat.of().formatHex(type.domainType()))
           .as(type.name())
           .isNotIn(TYPED_DOMAINS);
     }
@@ -39,7 +40,7 @@ class SignTypeTest {
     for (final SignType a : SignType.values()) {
       for (final SignType b : SignType.values()) {
         if (a != b) {
-          assertThat(a.domainType().equals(b.domainType())).as(a + " and " + b).isFalse();
+          assertThat(Arrays.equals(a.domainType(), b.domainType())).as(a + " and " + b).isFalse();
         }
       }
     }

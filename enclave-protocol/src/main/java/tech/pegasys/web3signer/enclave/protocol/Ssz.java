@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The part of <a href="https://github.com/ethereum/ssz-specs">SSZ</a> that the protocol uses:
@@ -105,6 +106,19 @@ final class Ssz {
     }
   }
 
+  /**
+   * Returns {@code value} when it is {@code size} bytes, for the checks of record constructors.
+   *
+   * @param name the field, for the exception message
+   */
+  static byte[] checkSize(final byte[] value, final int size, final String name) {
+    Objects.requireNonNull(value, name);
+    if (value.length != size) {
+      throw new IllegalArgumentException(name + " is " + value.length + " bytes, expected " + size);
+    }
+    return value;
+  }
+
   /** Throws the {@link IOException} of a malformed body. */
   static void checkBody(final boolean valid, final String what, final String reason)
       throws IOException {
@@ -148,10 +162,6 @@ final class Ssz {
       fixed.add(value); // copied once, by toBytes
       fixedLength += size;
       return this;
-    }
-
-    Writer vector(final ByteVector value) {
-      return vector(value.toArray(), value.size());
     }
 
     Writer byteList(final byte[] value, final int maxSize) {
@@ -245,10 +255,6 @@ final class Ssz {
       return value;
     }
 
-    ByteVector byteVector(final int size) throws IOException {
-      return ByteVector.of(vector(size));
-    }
-
     byte[] byteList(final int maxSize) throws IOException {
       if (bounds == null) {
         readOffsets();
@@ -289,9 +295,8 @@ final class Ssz {
       bounds = new int[count + 1];
       bounds[0] = (int) fixedSize;
       for (int i = 1; i <= count; i++) {
-        // read signed: an offset of 2^31 or more is negative, so the order check refuses it; the
-        // end
-        // of the body closes the last byte list
+        // read signed, so an offset of 2^31 or more fails the order check; the end of the body
+        // closes the last byte list
         bounds[i] = i < count ? in.getInt() : in.limit();
         checkBody(bounds[i] >= bounds[i - 1], "offsets decrease or point past the end");
       }
