@@ -23,13 +23,15 @@ public final class Protocol {
   /** Signs a 32-byte signing root as given. The typed requests below compute the root instead. */
   public static final int SIGN = 0x03;
 
-  /** Signs a block header; the enclave computes its root. */
+  /** Signs a block header. The enclave computes the signing root. */
   public static final int SIGN_BLOCK = 0x04;
 
-  /** Signs attestation data; the enclave computes its root. */
+  /** Signs attestation data. The enclave computes the signing root. */
   public static final int SIGN_ATTESTATION = 0x05;
 
-  /** Signs an object root under the domain of its sign type. */
+  /**
+   * Signs an object root under the domain of its sign type. The enclave computes the signing root.
+   */
   public static final int SIGN_OBJECT_ROOT = 0x06;
 
   public static final int GET_EVIDENCE = 0x10;
@@ -68,6 +70,8 @@ public final class Protocol {
    * accepts.
    */
   public static final int UNAUTHORIZED = 135;
+
+  // 136 is reserved
 
   /** The signing root of a request differs from the one the enclave computed. */
   public static final int SIGNING_ROOT_MISMATCH = 137;
@@ -128,6 +132,7 @@ public final class Protocol {
 
   /** The AES-256-GCM tag that seals a trust certificate under the data key. */
   public static final int TRUST_TAG_SIZE = 16;
+
   // Every typed signing request: the key, fork version, genesis validators root and signing root
   private static final int SIGN_REQUEST_COMMON_SIZE =
       PUBLIC_KEY_SIZE + FORK_VERSION_SIZE + ROOT_SIZE + SIGNING_ROOT_SIZE;

@@ -29,7 +29,7 @@ final class SszHash {
     final MessageDigest sha256 = sha256();
     byte[][] layer = padToPowerOfTwo(chunks);
     while (layer.length > 1) {
-      layer = parents(sha256, layer);
+      layer = hashPairs(sha256, layer);
     }
     return layer[0];
   }
@@ -45,11 +45,14 @@ final class SszHash {
   }
 
   /** The layer above: the hash of each pair. */
-  private static byte[][] parents(final MessageDigest sha256, final byte[][] layer) {
+  private static byte[][] hashPairs(final MessageDigest sha256, final byte[][] layer) {
     final byte[][] parents = new byte[layer.length / 2][];
     for (int i = 0; i < parents.length; i++) {
-      sha256.update(layer[2 * i]);
-      parents[i] = sha256.digest(layer[2 * i + 1]); // digest() also resets it for the next pair
+      final byte[] left = layer[2 * i];
+      final byte[] right = layer[2 * i + 1];
+      sha256.update(left);
+      sha256.update(right);
+      parents[i] = sha256.digest(); // also resets it for the next pair
     }
     return parents;
   }

@@ -110,9 +110,9 @@ public final class TestSignRequests {
     final SignRequest unsigned =
         new SignRequest(pubKey, FORK_VERSION, GENESIS_VALIDATORS_ROOT, payload, new byte[32]);
     return new SignRequest(
-        unsigned.pubKey(),
-        unsigned.forkVersion(),
-        unsigned.genesisValidatorsRoot(),
+        pubKey,
+        FORK_VERSION,
+        GENESIS_VALIDATORS_ROOT,
         payload,
         SignRequests.computeSigningRoot(unsigned));
   }

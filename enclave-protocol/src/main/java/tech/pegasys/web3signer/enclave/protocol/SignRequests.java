@@ -63,9 +63,9 @@ public final class SignRequests {
     /** The opcode of the request frame. */
     public int opcode() {
       return switch (payload) {
-        case ObjectRoot objectRoot -> Protocol.SIGN_OBJECT_ROOT;
-        case BeaconBlockHeader header -> Protocol.SIGN_BLOCK;
-        case AttestationData data -> Protocol.SIGN_ATTESTATION;
+        case ObjectRoot _ -> Protocol.SIGN_OBJECT_ROOT;
+        case BeaconBlockHeader _ -> Protocol.SIGN_BLOCK;
+        case AttestationData _ -> Protocol.SIGN_ATTESTATION;
       };
     }
   }
@@ -115,8 +115,8 @@ public final class SignRequests {
           case ObjectRoot o ->
               computeDomain(
                   o.type().domainType(), forkVersion, o.type().genesisDomain() ? ZERO_ROOT : gvr);
-          case BeaconBlockHeader h -> computeDomain(BEACON_PROPOSER, forkVersion, gvr);
-          case AttestationData d -> computeDomain(BEACON_ATTESTER, forkVersion, gvr);
+          case BeaconBlockHeader _ -> computeDomain(BEACON_PROPOSER, forkVersion, gvr);
+          case AttestationData _ -> computeDomain(BEACON_ATTESTER, forkVersion, gvr);
         };
     // compute_signing_root: the root of SigningData(object_root, domain)
     return SszHash.merkleize(request.payload().hashTreeRoot(), domain);

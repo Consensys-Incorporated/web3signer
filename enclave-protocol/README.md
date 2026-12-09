@@ -26,14 +26,15 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
-- **No secret travels in plaintext.** Requests carry public keys and either a signing root or the
-  message to sign. Provisioning carries public evidence, a blob that KMS encrypted to a key
+- **No secret travels in plaintext.** Requests carry public keys, signing roots and, for typed
+  requests, the message. Provisioning carries public evidence, a blob that KMS encrypted to a key
   generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
   the link has no TLS. A process on the parent that can reach the socket can ask for signatures:
   slashing protection stays in Web3Signer.
-- **The enclave can compute the signing root.** A typed signing request carries the message, not a
-  root to sign blindly. The enclave hashes the message under a domain it builds itself, and signs
-  only when the result equals the signing root in the request ([Signing checks](#signing-checks)).
+- **The enclave can compute the signing root.** A typed signing request carries the message, or for
+  other message types its object root and type. The enclave builds the domain itself, computes the
+  signing root, and signs only when it equals the signing root in the request ([Signing
+  checks](#signing-checks)).
 
 ## Transports and addresses
 
@@ -236,7 +237,7 @@ class BeaconBlockHeader(Container):  # 112 bytes
 #### `Checkpoint`
 
 ```python
-class Checkpoint(Container):
+class Checkpoint(Container):  # 40 bytes
     epoch: Uint64
     root: Bytes32
 ```
@@ -513,6 +514,7 @@ start at 128.
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |
 | 132 | `KEY_LIMIT_REACHED` | A `LOAD_KEYS` would take the signer past `MAX_KEYS` |
 | 133 | `NOT_INITIALIZED` | A signing request or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
+| 136 | | Reserved |
 | 137 | `SIGNING_ROOT_MISMATCH` | The signing root in the request differs from the one the enclave computed |
 
 The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, signing
