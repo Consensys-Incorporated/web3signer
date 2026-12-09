@@ -353,25 +353,39 @@ class TlsConnectionTest {
     }
   }
 
-  /** Accepts any server and counts the checks, which a resumed session would skip. */
+  /**
+   * Accepts the test enclave's key only, as Web3Signer pins the enclave's, and counts the checks,
+   * which a resumed session would skip.
+   */
   private static final class CountingTrustManager extends X509ExtendedTrustManager {
+    private final byte[] enclaveKey = PKI.enclave().certificate().getPublicKey().getEncoded();
     private final AtomicInteger serverChecks = new AtomicInteger();
 
-    @Override
-    public void checkServerTrusted(final X509Certificate[] chain, final String authType) {
+    private void checkServer(final X509Certificate[] chain) throws CertificateException {
       serverChecks.incrementAndGet();
+      if (chain.length == 0 || !Arrays.equals(enclaveKey, chain[0].getPublicKey().getEncoded())) {
+        throw new CertificateException("not the test enclave key");
+      }
+    }
+
+    @Override
+    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      checkServer(chain);
     }
 
     @Override
     public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket) {
-      serverChecks.incrementAndGet();
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      checkServer(chain);
     }
 
     @Override
     public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine) {
-      serverChecks.incrementAndGet();
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      checkServer(chain);
     }
 
     @Override
