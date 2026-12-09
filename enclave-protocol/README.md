@@ -399,9 +399,11 @@ uses a zero genesis validators root, whatever the request carries.
 The enclave does not know the network, so it signs with the `fork_version` it is given. The caller
 picks the fork version that the spec's domain uses for the message:
 
-- For a row marked "request", the fork version at the message's epoch, as `get_domain` does. A
-  message from before a fork's epoch uses the previous version, and a `VOLUNTARY_EXIT` from Deneb on
-  uses the Capella fork version (EIP-7044).
+- For a row marked "request", the fork version the spec's domain uses for the message: normally
+  the chain's fork version at the message's epoch, as `get_domain` does. A `VOLUNTARY_EXIT` uses
+  the Capella fork version once the chain is at Deneb or later, whatever epoch the exit names
+  (EIP-7044). `PROPOSER_PREFERENCES` uses the fork version of the proposal epoch
+  (`compute_fork_version`), which at a fork boundary is the coming fork's version.
 - For `DEPOSIT`, the deposit's own `genesis_fork_version`, which can belong to another network.
 - For `BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION`, the network's genesis fork version.
 
