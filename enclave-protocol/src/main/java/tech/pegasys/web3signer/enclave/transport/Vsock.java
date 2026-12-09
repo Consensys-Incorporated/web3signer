@@ -57,6 +57,7 @@ final class Vsock {
 
   private static final int EINTR = 4;
   private static final int EAGAIN = 11;
+  private static final int EPIPE = 32;
   private static final int ECONNRESET = 104;
   private static final int ENOTCONN = 107;
   static final int ETIMEDOUT = 110;
@@ -107,7 +108,7 @@ final class Vsock {
             case 13 -> "EACCES (permission denied)";
             case 19 -> "ENODEV (no such device: is the vsock driver loaded?)";
             case 24 -> "EMFILE (too many open files)";
-            case 32 -> "EPIPE (broken pipe)";
+            case EPIPE -> "EPIPE (broken pipe)";
             case 97 -> "EAFNOSUPPORT (address family not supported: no vsock support)";
             case 98 -> "EADDRINUSE (address already in use)";
             case ENETUNREACH -> "ENETUNREACH (network unreachable: no vsock transport to that CID)";
@@ -344,6 +345,10 @@ final class Vsock {
       }
     }
 
+    /**
+     * A peer that closed or reset the connection gives a {@link SocketException}, as on TCP, so
+     * that a handshake that meets it counts as a closed connection.
+     */
     private long writeSome(final int fd, final MemorySegment from, final long size)
         throws IOException {
       try {
@@ -351,6 +356,9 @@ final class Vsock {
       } catch (final ErrnoException e) {
         if (e.errno() == EAGAIN) {
           throw new SocketTimeoutException("vsock write timed out");
+        }
+        if (e.errno() == EPIPE || e.errno() == ECONNRESET || e.errno() == ENOTCONN) {
+          throw new SocketException(e.getMessage(), e);
         }
         throw e;
       }
