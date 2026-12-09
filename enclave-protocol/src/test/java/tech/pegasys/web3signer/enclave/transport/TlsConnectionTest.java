@@ -26,10 +26,13 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLParameters;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -141,7 +144,9 @@ class TlsConnectionTest {
 
   @Test
   void closeFromAnotherThreadWakesABlockedRead() throws Exception {
-    try (Pair pair = connect(PKI.clientContext(), connectRaw())) {
+    final ReadSignallingConnection raw = new ReadSignallingConnection(connectRaw());
+    try (Pair pair = connect(PKI.clientContext(), raw)) {
+      final CountDownLatch reading = raw.signalNextRead();
       final CompletableFuture<Integer> read =
           CompletableFuture.supplyAsync(
               () -> {
@@ -151,7 +156,7 @@ class TlsConnectionTest {
                   throw new CompletionException(e);
                 }
               });
-      Thread.sleep(200); // let the read block
+      assertThat(reading.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)).isTrue();
       assertThat(read).isNotDone();
       pair.client().close();
       // ends with an exception or the end of the stream, whichever the transport reports
@@ -187,6 +192,24 @@ class TlsConnectionTest {
     assertThat(server).failsWithin(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
   }
 
+  @Test
+  void aClientWithoutACommonCipherSuiteGetsTheServersAlert() throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls();
+    final SSLEngine engine = PKI.clientContext().createSSLEngine();
+    engine.setUseClientMode(true);
+    final SSLParameters parameters = new SSLParameters();
+    parameters.setProtocols(new String[] {Tls.PROTOCOL});
+    parameters.setCipherSuites(new String[] {"TLS_AES_128_GCM_SHA256"});
+    parameters.setNamedGroups(new String[] {Tls.NAMED_GROUP});
+    engine.setSSLParameters(parameters);
+    final Connection raw = connectRaw();
+    // not a closed connection, which the client would take as transient and retry
+    assertThatThrownBy(() -> TlsConnection.handshake(raw, engine))
+        .isInstanceOf(SSLHandshakeException.class)
+        .hasMessageContaining("handshake_failure");
+    assertThat(server).failsWithin(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+  }
+
   /** Counts the writes that reach the raw connection. */
   private static final class CountingConnection implements Connection {
     private final Connection delegate;
@@ -204,6 +227,41 @@ class TlsConnectionTest {
     @Override
     public void write(final byte[] buffer, final int offset, final int length) throws IOException {
       writes.incrementAndGet();
+      delegate.write(buffer, offset, length);
+    }
+
+    @Override
+    public void close() {
+      delegate.close();
+    }
+  }
+
+  /** Counts down a latch when a read reaches the raw connection, once asked to. */
+  private static final class ReadSignallingConnection implements Connection {
+    private final Connection delegate;
+    private volatile CountDownLatch nextRead;
+
+    ReadSignallingConnection(final Connection delegate) {
+      this.delegate = delegate;
+    }
+
+    CountDownLatch signalNextRead() {
+      final CountDownLatch latch = new CountDownLatch(1);
+      nextRead = latch;
+      return latch;
+    }
+
+    @Override
+    public int read(final byte[] buffer, final int offset, final int length) throws IOException {
+      final CountDownLatch latch = nextRead;
+      if (latch != null) {
+        latch.countDown();
+      }
+      return delegate.read(buffer, offset, length);
+    }
+
+    @Override
+    public void write(final byte[] buffer, final int offset, final int length) throws IOException {
       delegate.write(buffer, offset, length);
     }
 
