@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -73,8 +74,19 @@ public final class TestChannelPki {
   private static final Duration CA_VALIDITY = Duration.ofDays(3650);
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  /** A private key and its certificate. */
-  public record Identity(PrivateKey privateKey, X509Certificate certificate) {}
+  /**
+   * A private key and the chain its holder presents: its certificate first, then the certificate of
+   * the CA that issued it, unless it is self-signed.
+   */
+  public record Identity(PrivateKey privateKey, List<X509Certificate> chain) {
+    public Identity {
+      chain = List.copyOf(chain);
+    }
+
+    public X509Certificate certificate() {
+      return chain.get(0);
+    }
+  }
 
   /** The files that Web3Signer's TLS options point at. */
   public record ClientFiles(
@@ -109,7 +121,7 @@ public final class TestChannelPki {
               builder.addExtension(
                   Extension.keyUsage, true, new KeyUsage(KeyUsage.keyCertSign | KeyUsage.cRLSign));
             });
-    return new Identity(keys.getPrivate(), certificate);
+    return new Identity(keys.getPrivate(), List.of(certificate));
   }
 
   private static final class Shared {
@@ -171,7 +183,7 @@ public final class TestChannelPki {
                             new ASN1ObjectIdentifier(extendedKeyUsageOidOrNull))));
               }
             });
-    return new Identity(keys.getPrivate(), certificate);
+    return new Identity(keys.getPrivate(), List.of(certificate, ca.certificate()));
   }
 
   /** A self-signed certificate without extensions. */
@@ -181,14 +193,15 @@ public final class TestChannelPki {
     final Instant now = Instant.now();
     return new Identity(
         keys.getPrivate(),
-        build(
-            name,
-            keys.getPrivate(),
-            name,
-            keys.getPublic(),
-            now.minus(LEAF_BEFORE),
-            now.plus(LEAF_VALIDITY),
-            builder -> {}));
+        List.of(
+            build(
+                name,
+                keys.getPrivate(),
+                name,
+                keys.getPublic(),
+                now.minus(LEAF_BEFORE),
+                now.plus(LEAF_VALIDITY),
+                builder -> {})));
   }
 
   /** As the real enclave: presents {@link #enclave()} and accepts any client chain. */
@@ -240,8 +253,8 @@ public final class TestChannelPki {
   }
 
   /**
-   * Writes {@code identity} to a PKCS#12 keystore under alias {@code identity}, protected by {@link
-   * #PASSWORD}, and the password to {@code <file>.password}.
+   * Writes {@code identity} with its chain to a PKCS#12 keystore under alias {@code identity},
+   * protected by {@link #PASSWORD}, and the password to {@code <file>.password}.
    */
   public Path writeKeyStore(final Identity identity, final Path file) throws IOException {
     try {
@@ -274,7 +287,7 @@ public final class TestChannelPki {
     return keyStore.resolveSibling(keyStore.getFileName() + ".password");
   }
 
-  private KeyManager[] keyManagers(final Identity identity) {
+  private static KeyManager[] keyManagers(final Identity identity) {
     try {
       final KeyManagerFactory factory = KeyManagerFactory.getInstance("PKIX");
       factory.init(keyStore(identity), PASSWORD.toCharArray());
@@ -284,17 +297,15 @@ public final class TestChannelPki {
     }
   }
 
-  private KeyStore keyStore(final Identity identity) throws GeneralSecurityException, IOException {
-    final X509Certificate certificate = identity.certificate();
-    final boolean selfIssued =
-        certificate.getIssuerX500Principal().equals(certificate.getSubjectX500Principal());
-    final Certificate[] chain =
-        selfIssued
-            ? new Certificate[] {certificate}
-            : new Certificate[] {certificate, ca.certificate()};
+  private static KeyStore keyStore(final Identity identity)
+      throws GeneralSecurityException, IOException {
     final KeyStore keyStore = KeyStore.getInstance("PKCS12");
     keyStore.load(null, null);
-    keyStore.setKeyEntry(ALIAS, identity.privateKey(), PASSWORD.toCharArray(), chain);
+    keyStore.setKeyEntry(
+        ALIAS,
+        identity.privateKey(),
+        PASSWORD.toCharArray(),
+        identity.chain().toArray(new Certificate[0]));
     return keyStore;
   }
 
