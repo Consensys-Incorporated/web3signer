@@ -171,39 +171,74 @@ paths:
       tags:
         - 'Server Status'
       summary: 'Server Status'
-      description: 'Web3Signer server status'
+      description: |
+        Checks that Web3Signer is running and accepting HTTP requests.
+
+        A successful response does not mean that Web3Signer is healthy. To check key loading, use `GET /healthcheck`.
       operationId: 'UPCHECK'
       responses:
         '200':
-          description: 'OK'
+          description: 'Web3Signer is running.'
           content:
             text/plain; charset=utf-8:
               schema:
                 type: string
+                enum: ['OK']
               example: 'OK'
         '500':
-          description: 'Internal Web3Signer server error'
+          description: 'Internal Web3Signer server error.'
 
   /healthcheck:
     get:
       tags:
         - 'Server Health Status'
       summary: 'Server Health Status'
-      description: 'Web3Signer server health status'
+      description: |
+        Checks the health of Web3Signer. Returns the status of each health check, with an overall status.
+
+        The health checks include key loading, with one check for each key source that uses bulk loading.
       operationId: 'HEALTHCHECK'
       responses:
         '200':
-          description: 'System is healthy'
+          description: 'Web3Signer is healthy. Every health check is `UP`.'
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/HealthCheck"
+              example:
+                status: 'UP'
+                checks:
+                  - id: 'default-check'
+                    status: 'UP'
+                  - id: 'keys-check'
+                    status: 'UP'
+                    checks:
+                      - id: 'v3-keystores-bulk-loading'
+                        status: 'UP'
+                        data:
+                          keys-loaded: 1
+                          error-count: 0
+                outcome: 'UP'
         '503':
-          description: 'At least one procedure is unhealthy'
+          description: 'Web3Signer is unhealthy. At least one health check is `DOWN`.'
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/HealthCheck"
+              example:
+                status: 'DOWN'
+                checks:
+                  - id: 'default-check'
+                    status: 'UP'
+                  - id: 'keys-check'
+                    status: 'DOWN'
+                    checks:
+                      - id: 'v3-keystores-bulk-loading'
+                        status: 'DOWN'
+                        data:
+                          keys-loaded: 1
+                          error-count: 1
+                outcome: 'DOWN'
 
 components:
   schemas:
@@ -212,21 +247,55 @@ components:
       properties:
         status:
           type: string
-          description: 'health status'
+          enum: ['UP', 'DOWN']
+          description: 'Overall health status. `UP` if every health check is `UP`, otherwise `DOWN`.'
         checks:
           type: array
-          description: 'list of status checks'
+          description: 'Result of each health check.'
           items:
+            type: object
             properties:
               id:
                 type: string
-                description: 'status id'
+                description: |
+                  Name of the health check. The health checks include:
+                  - `default-check`: Always `UP` while Web3Signer is running.
+                  - `keys-check`: Key loading. Contains one check for each key source that uses bulk loading. Present only when bulk loading is enabled.
               status:
                 type: string
-                description: 'health status'
+                enum: ['UP', 'DOWN']
+                description: 'Status of the health check. A check that contains other checks is `UP` only if all of them are `UP`.'
+              checks:
+                type: array
+                description: 'Result for each key source. Present only for `keys-check`.'
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      description: |
+                        Name of the key source. The key sources include:
+                        - `v3-keystores-bulk-loading`: V3 keystore files.
+                        - `aws-bulk-loading`: AWS KMS.
+                        - `azure-bulk-loading`: Azure Key Vault.
+                    status:
+                      type: string
+                      enum: ['UP', 'DOWN']
+                      description: 'Status of key loading from the key source. `DOWN` if at least one error occurred.'
+                    data:
+                      type: object
+                      description: 'Key loading counts for the key source.'
+                      properties:
+                        keys-loaded:
+                          type: integer
+                          description: 'Number of keys loaded from the key source.'
+                        error-count:
+                          type: integer
+                          description: 'Number of errors that occurred while loading keys from the key source.'
         outcome:
           type: string
-          description: 'the overall outcome of health check'
+          enum: ['UP', 'DOWN']
+          description: 'Overall outcome of the health check. Always the same as `status`.'
 
 externalDocs:
   description: 'Web3Signer User Documentation'
