@@ -50,8 +50,8 @@ public final class Protocol {
   public static final int TRUST_REJECTED = 134;
 
   /**
-   * A request on a connection whose client certificate the installed trust certificate does not
-   * accept.
+   * A request on a connection without a client certificate that the installed trust certificate
+   * accepts.
    */
   public static final int UNAUTHORIZED = 135;
 

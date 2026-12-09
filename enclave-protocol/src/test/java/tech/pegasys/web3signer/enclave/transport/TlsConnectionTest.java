@@ -21,7 +21,11 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.Socket;
+import java.net.SocketException;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
@@ -31,8 +35,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -65,11 +71,14 @@ class TlsConnectionTest {
   }
 
   private CompletableFuture<TlsConnection> acceptTls() {
+    return acceptTls(PKI.enclaveContext());
+  }
+
+  private CompletableFuture<TlsConnection> acceptTls(final SSLContext serverContext) {
     return CompletableFuture.supplyAsync(
         () -> {
           try {
-            return TlsConnection.handshake(
-                listener.accept(), Tls.serverEngine(PKI.enclaveContext()));
+            return TlsConnection.handshake(listener.accept(), Tls.serverEngine(serverContext));
           } catch (final IOException e) {
             throw new CompletionException(e);
           }
@@ -81,7 +90,13 @@ class TlsConnectionTest {
   }
 
   private Pair connect(final SSLContext clientContext, final Connection raw) throws Exception {
-    final CompletableFuture<TlsConnection> server = acceptTls();
+    return connect(clientContext, raw, PKI.enclaveContext());
+  }
+
+  private Pair connect(
+      final SSLContext clientContext, final Connection raw, final SSLContext serverContext)
+      throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls(serverContext);
     final TlsConnection client = TlsConnection.handshake(raw, Tls.clientEngine(clientContext));
     return new Pair(client, server.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
   }
@@ -114,7 +129,7 @@ class TlsConnectionTest {
 
   @Test
   void aSignSizedFrameReachesTheRawConnectionInOneWrite() throws Exception {
-    final CountingConnection raw = new CountingConnection(connectRaw());
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
     try (Pair pair = connect(PKI.clientContext(), raw)) {
       raw.writes.set(0);
       final byte[] body = new byte[Protocol.PUBLIC_KEY_SIZE + Protocol.SIGNING_ROOT_SIZE];
@@ -135,16 +150,86 @@ class TlsConnectionTest {
                 throw new CompletionException(e);
               }
             });
-    final Connection raw = connectRaw();
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
     assertThatThrownBy(() -> TlsConnection.handshake(raw, Tls.clientEngine(PKI.clientContext())))
         .isInstanceOf(ConnectException.class)
         .hasMessage("Peer closed the connection during the TLS handshake");
     closer.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    // the caller never got the connection, so handshake must close it
+    assertThat(raw.closed).isTrue();
+  }
+
+  @Test
+  void aResetDuringTheHandshakeGivesConnectException() throws Exception {
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    final SocketException reset = new SocketException("Connection reset");
+    raw.readFailure = reset;
+    assertThatThrownBy(() -> TlsConnection.handshake(raw, Tls.clientEngine(PKI.clientContext())))
+        .isInstanceOf(ConnectException.class)
+        .hasMessage("Peer closed the connection during the TLS handshake")
+        .cause()
+        .isSameAs(reset);
+    assertThat(raw.closed).isTrue();
+  }
+
+  @Test
+  void aReadAfterThePeerClosedGivesTheEndOfTheStream() throws Exception {
+    try (Pair pair = connect(PKI.clientContext(), connectRaw())) {
+      pair.server().close();
+      assertThat(pair.client().read(new byte[1], 0, 1)).isEqualTo(-1);
+    }
+  }
+
+  @Test
+  void aWriteSendsOnlyTheGivenRange() throws Exception {
+    final byte[] bytes = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    try (Pair pair = connect(PKI.clientContext(), connectRaw())) {
+      pair.client().write(bytes, 3, 4);
+      pair.client().write(bytes, 9, 1);
+      final byte[] received = new byte[5];
+      pair.server().readFully(received, 0, received.length);
+      assertThat(received).containsExactly(3, 4, 5, 6, 9);
+    }
+  }
+
+  @Test
+  void aRecordThatDoesNotOpenGetsTheAlertAndFailsLaterReads() throws Exception {
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (Pair pair = connect(PKI.clientContext(), raw)) {
+      raw.corruptNextWrite = true;
+      Frames.write(pair.client(), new Frame(1, Protocol.SIGN, new byte[80]));
+      assertThatThrownBy(() -> Frames.readResponse(pair.server())).isInstanceOf(SSLException.class);
+      // not the clean end of the stream that the closed engine would give
+      assertThatThrownBy(() -> pair.server().read(new byte[1], 0, 1))
+          .isInstanceOf(SSLException.class)
+          .hasMessage("The TLS connection failed earlier");
+      // the client learns why, rather than seeing the connection drop
+      assertThatThrownBy(() -> pair.client().read(new byte[1], 0, 1))
+          .isInstanceOf(SSLException.class)
+          .hasMessageContaining("bad_record_mac");
+    }
+  }
+
+  @Test
+  void everyConnectionFromOneClientContextChecksTheEnclaveCertificate() throws Exception {
+    final CountingTrustManager trust = new CountingTrustManager();
+    final SSLContext context = Tls.context(null, trust, null);
+    // one server context, as in the enclave: only its own session tickets can resume a session
+    final SSLContext serverContext = PKI.enclaveContext();
+    for (int i = 0; i < 2; i++) {
+      try (Pair pair = connect(context, connectRaw(), serverContext)) {
+        // the client takes in the server's session ticket with the first answer: a client that
+        // resumed sessions would skip the check on the next connection
+        Frames.write(pair.server(), new Frame(1, Protocol.OK, new byte[0]));
+        Frames.readResponse(pair.client());
+      }
+    }
+    assertThat(trust.serverChecks).hasValue(2);
   }
 
   @Test
   void closeFromAnotherThreadWakesABlockedRead() throws Exception {
-    final ReadSignallingConnection raw = new ReadSignallingConnection(connectRaw());
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
     try (Pair pair = connect(PKI.clientContext(), raw)) {
       final CountDownLatch reading = raw.signalNextRead();
       final CompletableFuture<Integer> read =
@@ -185,11 +270,12 @@ class TlsConnectionTest {
   @Test
   void aClientThatPinsAnotherKeyFailsTheHandshake() throws Exception {
     final CompletableFuture<TlsConnection> server = acceptTls();
-    final Connection raw = connectRaw();
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
     final SSLContext pinnedElsewhere = TestChannelPki.create().clientContext();
     assertThatThrownBy(() -> TlsConnection.handshake(raw, Tls.clientEngine(pinnedElsewhere)))
         .isInstanceOf(SSLHandshakeException.class);
     assertThat(server).failsWithin(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    assertThat(raw.closed).isTrue();
   }
 
   @Test
@@ -202,46 +288,28 @@ class TlsConnectionTest {
     parameters.setCipherSuites(new String[] {"TLS_AES_128_GCM_SHA256"});
     parameters.setNamedGroups(new String[] {Tls.NAMED_GROUP});
     engine.setSSLParameters(parameters);
-    final Connection raw = connectRaw();
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
     // not a closed connection, which the client would take as transient and retry
     assertThatThrownBy(() -> TlsConnection.handshake(raw, engine))
         .isInstanceOf(SSLHandshakeException.class)
         .hasMessageContaining("handshake_failure");
     assertThat(server).failsWithin(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+    assertThat(raw.closed).isTrue();
   }
 
-  /** Counts the writes that reach the raw connection. */
-  private static final class CountingConnection implements Connection {
+  /**
+   * A raw connection that counts the writes reaching it, signals the next read once asked to,
+   * records its close, and can fail reads or corrupt the next write.
+   */
+  private static final class ObservedConnection implements Connection {
     private final Connection delegate;
     private final AtomicInteger writes = new AtomicInteger();
-
-    CountingConnection(final Connection delegate) {
-      this.delegate = delegate;
-    }
-
-    @Override
-    public int read(final byte[] buffer, final int offset, final int length) throws IOException {
-      return delegate.read(buffer, offset, length);
-    }
-
-    @Override
-    public void write(final byte[] buffer, final int offset, final int length) throws IOException {
-      writes.incrementAndGet();
-      delegate.write(buffer, offset, length);
-    }
-
-    @Override
-    public void close() {
-      delegate.close();
-    }
-  }
-
-  /** Counts down a latch when a read reaches the raw connection, once asked to. */
-  private static final class ReadSignallingConnection implements Connection {
-    private final Connection delegate;
     private volatile CountDownLatch nextRead;
+    private volatile IOException readFailure;
+    private volatile boolean corruptNextWrite;
+    private volatile boolean closed;
 
-    ReadSignallingConnection(final Connection delegate) {
+    ObservedConnection(final Connection delegate) {
       this.delegate = delegate;
     }
 
@@ -257,17 +325,78 @@ class TlsConnectionTest {
       if (latch != null) {
         latch.countDown();
       }
+      final IOException failure = readFailure;
+      if (failure != null) {
+        throw failure;
+      }
       return delegate.read(buffer, offset, length);
     }
 
     @Override
     public void write(final byte[] buffer, final int offset, final int length) throws IOException {
+      writes.incrementAndGet();
+      if (corruptNextWrite) {
+        corruptNextWrite = false;
+        // the last byte of a record is part of its authentication tag
+        final byte[] corrupted = Arrays.copyOfRange(buffer, offset, offset + length);
+        corrupted[corrupted.length - 1] ^= 1;
+        delegate.write(corrupted, 0, corrupted.length);
+        return;
+      }
       delegate.write(buffer, offset, length);
     }
 
     @Override
     public void close() {
+      closed = true;
       delegate.close();
+    }
+  }
+
+  /** Accepts any server and counts the checks, which a resumed session would skip. */
+  private static final class CountingTrustManager extends X509ExtendedTrustManager {
+    private final AtomicInteger serverChecks = new AtomicInteger();
+
+    @Override
+    public void checkServerTrusted(final X509Certificate[] chain, final String authType) {
+      serverChecks.incrementAndGet();
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket) {
+      serverChecks.incrementAndGet();
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine) {
+      serverChecks.incrementAndGet();
+    }
+
+    @Override
+    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      throw new CertificateException("not a server");
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      throw new CertificateException("not a server");
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      throw new CertificateException("not a server");
+    }
+
+    @Override
+    public X509Certificate[] getAcceptedIssuers() {
+      return new X509Certificate[0];
     }
   }
 }

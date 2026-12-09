@@ -29,9 +29,11 @@ import javax.net.ssl.SSLSession;
  *
  * <p>As for every {@link Connection}, one thread at a time reads and writes. A read that meets a
  * post-handshake message that needs an answer, such as a KeyUpdate, writes the answer itself; a
- * write sends what the engine queues behind its data, such as its own KeyUpdate. {@link #close()}
- * closes the raw connection only, without a close_notify, since it may come from another thread;
- * frames carry their length, so a truncated stream surfaces as the end of the stream.
+ * write sends what the engine queues behind its data, such as its own KeyUpdate. A read or write
+ * that fails in TLS sends the engine's alert to the peer, and every later read and write fails too.
+ * {@link #close()} closes the raw connection only, without a close_notify, since it may come from
+ * another thread; frames carry their length, so a truncated stream surfaces as the end of the
+ * stream.
  */
 public final class TlsConnection implements Connection {
   private static final ByteBuffer[] NOTHING = {ByteBuffer.allocate(0)};
@@ -43,6 +45,7 @@ public final class TlsConnection implements Connection {
   private ByteBuffer netIn;
   private ByteBuffer netOut;
   private ByteBuffer appIn;
+  private SSLException failure;
 
   private TlsConnection(final Connection raw, final SSLEngine engine) {
     this.raw = raw;
@@ -92,27 +95,26 @@ public final class TlsConnection implements Connection {
       engine.beginHandshake();
       HandshakeStatus status = engine.getHandshakeStatus();
       while (status != HandshakeStatus.FINISHED && status != HandshakeStatus.NOT_HANDSHAKING) {
-        switch (status) {
-          case NEED_WRAP -> {
-            final SSLEngineResult result = wrap(NOTHING);
-            if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
-              throw new SSLException("TLS connection closed during the handshake");
-            }
-            status = result.getHandshakeStatus();
-          }
-          case NEED_UNWRAP, NEED_UNWRAP_AGAIN -> {
-            final SSLEngineResult result = unwrap();
-            if (result == null) {
-              throw peerClosed(null);
-            }
-            if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
-              throw new SSLException("TLS connection closed during the handshake");
-            }
-            status = result.getHandshakeStatus();
-          }
-          case NEED_TASK -> status = runDelegatedTasks();
-          default -> throw new SSLException("Unexpected TLS handshake status: " + status);
+        if (status == HandshakeStatus.NEED_TASK) {
+          status = runDelegatedTasks();
+          continue;
         }
+        final SSLEngineResult result =
+            switch (status) {
+              case NEED_WRAP -> wrap(NOTHING);
+              case NEED_UNWRAP -> {
+                final SSLEngineResult unwrapped = unwrap();
+                if (unwrapped == null) {
+                  throw peerClosed(null);
+                }
+                yield unwrapped;
+              }
+              default -> throw new SSLException("Unexpected TLS handshake status: " + status);
+            };
+        if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
+          throw new SSLException("TLS connection closed during the handshake");
+        }
+        status = result.getHandshakeStatus();
       }
     } catch (final SSLException e) {
       sendPendingAlert(e);
@@ -122,9 +124,9 @@ public final class TlsConnection implements Connection {
 
   /**
    * Sends what the engine still holds after a failure, such as its fatal alert, so that the peer
-   * learns why the handshake ended. Best effort: a failure to send is added to {@code failure}.
+   * learns why the connection ended. Best effort: a failure to send is added to {@code error}.
    */
-  private void sendPendingAlert(final SSLException failure) {
+  private void sendPendingAlert(final SSLException error) {
     try {
       while (!engine.isOutboundDone()) {
         if (wrap(NOTHING).bytesProduced() == 0) {
@@ -132,22 +134,41 @@ public final class TlsConnection implements Connection {
         }
       }
     } catch (final IOException | RuntimeException e) {
-      failure.addSuppressed(e);
+      error.addSuppressed(e);
+    }
+  }
+
+  /** Remembers a TLS failure for later reads and writes, and sends the engine's alert. */
+  private SSLException failed(final SSLException e) {
+    failure = e;
+    sendPendingAlert(e);
+    return e;
+  }
+
+  /** After a TLS failure the engine is closed for good: a read would see a clean end of stream. */
+  private void checkNotFailed() throws SSLException {
+    if (failure != null) {
+      throw new SSLException("The TLS connection failed earlier", failure);
     }
   }
 
   @Override
   public int read(final byte[] buffer, final int offset, final int length) throws IOException {
+    checkNotFailed();
     if (length == 0) {
       return 0;
     }
-    while (!appIn.hasRemaining()) {
-      final SSLEngineResult result = unwrap();
-      if (result == null || result.getStatus() == SSLEngineResult.Status.CLOSED) {
-        return -1;
+    try {
+      while (!appIn.hasRemaining()) {
+        final SSLEngineResult result = unwrap();
+        if (result == null || result.getStatus() == SSLEngineResult.Status.CLOSED) {
+          return -1;
+        }
+        // post-handshake messages (NewSessionTicket, KeyUpdate) give no application bytes
+        runPostHandshake(result.getHandshakeStatus());
       }
-      // post-handshake messages (NewSessionTicket, KeyUpdate) give no application bytes
-      runPostHandshake(result.getHandshakeStatus());
+    } catch (final SSLException e) {
+      throw failed(e);
     }
     final int n = Math.min(length, appIn.remaining());
     appIn.get(buffer, offset, n);
@@ -179,18 +200,23 @@ public final class TlsConnection implements Connection {
    * queues meanwhile, such as a KeyUpdate at its key usage limit, goes out before this returns.
    */
   private void writeAll(final ByteBuffer[] sources) throws IOException {
-    while (hasRemaining(sources)) {
-      final SSLEngineResult result = wrap(sources);
-      if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
-        throw new SSLException("TLS connection closed");
+    checkNotFailed();
+    try {
+      while (hasRemaining(sources)) {
+        final SSLEngineResult result = wrap(sources);
+        if (result.getStatus() == SSLEngineResult.Status.CLOSED) {
+          throw new SSLException("TLS connection closed");
+        }
+        if (result.bytesConsumed() == 0
+            && result.bytesProduced() == 0
+            && result.getHandshakeStatus() == HandshakeStatus.NEED_UNWRAP) {
+          // another wrap would make no progress either: the engine waits for the peer first
+          throw new SSLException("TLS engine cannot write before it reads");
+        }
+        runPostHandshake(result.getHandshakeStatus());
       }
-      if (result.bytesConsumed() == 0
-          && result.bytesProduced() == 0
-          && result.getHandshakeStatus() == HandshakeStatus.NEED_UNWRAP) {
-        // another wrap would make no progress either: the engine waits for the peer first
-        throw new SSLException("TLS engine cannot write before it reads");
-      }
-      runPostHandshake(result.getHandshakeStatus());
+    } catch (final SSLException e) {
+      throw failed(e);
     }
   }
 

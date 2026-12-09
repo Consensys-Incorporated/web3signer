@@ -151,8 +151,8 @@ public final class Messages {
 
   /**
    * The {@code LOAD_TRUST} request: a trust certificate, authenticated under the data key by an
-   * AES-256-GCM tag over an empty plaintext with the certificate as additional data. The arrays are
-   * copied in and out.
+   * AES-256-GCM tag over an empty plaintext with {@link #additionalData} of the certificate as
+   * additional data. The arrays are copied in and out.
    *
    * @param nonce GCM nonce, 12 bytes
    * @param tag GCM tag, 16 bytes
@@ -160,6 +160,18 @@ public final class Messages {
    */
   @SuppressWarnings("ArrayRecordComponent")
   public record SealedTrust(byte[] nonce, byte[] tag, byte[] certificate) {
+    private static final byte[] LABEL =
+        "web3signer-enclave-trust-certificate-v1".getBytes(StandardCharsets.US_ASCII);
+
+    /**
+     * What the tag authenticates: a fixed label, then {@code certificate}. The label keeps the tag
+     * apart from any other use of the data key that authenticates an empty plaintext.
+     */
+    public static byte[] additionalData(final byte[] certificate) {
+      final byte[] additionalData = Arrays.copyOf(LABEL, LABEL.length + certificate.length);
+      System.arraycopy(certificate, 0, additionalData, LABEL.length, certificate.length);
+      return additionalData;
+    }
 
     public SealedTrust {
       Objects.requireNonNull(nonce, "nonce");

@@ -614,6 +614,17 @@ class MessagesTest {
   }
 
   @Test
+  void theTrustTagCoversAFixedLabelThenTheCertificate() {
+    // the format of sealed bundles: the sealer and every enclave version must agree on it
+    assertThat(SealedTrust.additionalData(new byte[] {0x30, 0x03, 1, 2, 3}))
+        .isEqualTo(
+            HexFormat.of()
+                .parseHex(
+                    "776562337369676e65722d656e636c6176652d74727573742d63657274696669636174652d7631"
+                        + "3003010203"));
+  }
+
+  @Test
   void loadTrustRequestWithAnEmptyCertificateIsMalformed() {
     // nonce, tag, then the offset of an empty certificate
     final byte[] body = new byte[12 + 16 + 4];
