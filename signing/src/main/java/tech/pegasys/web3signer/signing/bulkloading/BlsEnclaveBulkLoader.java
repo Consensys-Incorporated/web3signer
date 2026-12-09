@@ -166,6 +166,8 @@ public class BlsEnclaveBulkLoader implements Closeable {
         LOG.warn(
             "Unable to load keys from the enclave signer: {}",
             SignerUnavailableException.messageWithRootCause(e));
+      } else if (e instanceof EnclaveException refused) {
+        LOG.error("Unable to load keys from the enclave signer: {}", refused.getMessage());
       } else {
         LOG.error("Unable to load keys from the enclave signer", e);
       }
