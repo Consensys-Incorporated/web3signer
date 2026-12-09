@@ -30,8 +30,7 @@ import javax.net.ssl.TrustManager;
  * 1.3 only, {@value #CIPHER_SUITE} and {@value #NAMED_GROUP}.
  *
  * <p>Signature schemes are left alone: restricting them also restricts the signature algorithms of
- * certificates. Engines are created without host and port, so that JSSE never resumes a session,
- * which would skip the certificate checks.
+ * certificates.
  */
 public final class Tls {
   public static final String PROTOCOL = "TLSv1.3";
@@ -44,7 +43,7 @@ public final class Tls {
   private Tls() {}
 
   /**
-   * A TLS 1.3 context whose session caches hold one session, since sessions are never resumed.
+   * A TLS 1.3 context whose session caches hold at most one session.
    *
    * @param keyManagers the certificate this end presents; null presents none
    * @param trustManager decides which peer certificates this end accepts
