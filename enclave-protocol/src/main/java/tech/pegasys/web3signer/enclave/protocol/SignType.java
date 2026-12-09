@@ -60,7 +60,7 @@ public enum SignType {
 
   /**
    * Whether the domain uses a zero genesis validators root, not the request's. The request's fork
-   * version must then be the genesis one.
+   * version is then a genesis fork version: the network's, or a deposit's own.
    */
   public boolean genesisDomain() {
     return genesisDomain;
@@ -72,6 +72,6 @@ public enum SignType {
         return type;
       }
     }
-    throw new IOException("Unknown sign type " + code);
+    throw new UnsupportedSignTypeException(code);
   }
 }

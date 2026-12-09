@@ -52,8 +52,9 @@ class SignTypeTest {
     for (final SignType type : SignType.values()) {
       assertThat(SignType.fromCode(type.code())).isSameAs(type);
     }
-    assertThatThrownBy(() -> SignType.fromCode(0)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> SignType.fromCode(14)).isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> SignType.fromCode(0)).isInstanceOf(UnsupportedSignTypeException.class);
+    assertThatThrownBy(() -> SignType.fromCode(14))
+        .isInstanceOf(UnsupportedSignTypeException.class);
   }
 
   @Test

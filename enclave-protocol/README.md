@@ -392,10 +392,18 @@ types whose containers the enclave does not parse. `type` picks the domain:
 
 `BEACON_BUILDER` signs an execution payload bid or envelope, which share the domain.
 
-A `type` that is not in the table does not decode and is a `BAD_REQUEST`. For `DEPOSIT`,
-`BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION` the domain uses a zero genesis validators root,
-whatever the request carries, and the request's `fork_version` must be the network's genesis fork
-version. The enclave does not know the network, so it signs with the `fork_version` it is given.
+A `type` that is not in the table is `UNSUPPORTED`, so a newer client can tell an older signer from
+a malformed request. For `DEPOSIT`, `BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION` the domain
+uses a zero genesis validators root, whatever the request carries.
+
+The enclave does not know the network, so it signs with the `fork_version` it is given. The caller
+picks the fork version that the spec's domain uses for the message:
+
+- For a row marked "request", the fork version at the message's epoch, as `get_domain` does. A
+  message from before a fork's epoch uses the previous version, and a `VOLUNTARY_EXIT` from Deneb on
+  uses the Capella fork version (EIP-7044).
+- For `DEPOSIT`, the deposit's own `genesis_fork_version`, which can belong to another network.
+- For `BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION`, the network's genesis fork version.
 
 ### Signing checks
 
@@ -508,7 +516,7 @@ start at 128.
 | 1 | `BAD_REQUEST` | Malformed body (req/resp `InvalidRequest`) |
 | 2 | `INTERNAL_ERROR` | The signer failed (req/resp `ServerError`) |
 | 3 | `RESOURCE_UNAVAILABLE` | The signer is initialized but does not hold the key a signing request asks for (req/resp `ResourceUnavailable`); see below |
-| 128 | `UNSUPPORTED` | Unknown opcode or blob format |
+| 128 | `UNSUPPORTED` | Unknown opcode, blob format or sign type |
 | 129 | `INVALID_STATE` | Provisioning step out of order |
 | 130 | `UNWRAP_FAILED` | The release blob did not open |
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |

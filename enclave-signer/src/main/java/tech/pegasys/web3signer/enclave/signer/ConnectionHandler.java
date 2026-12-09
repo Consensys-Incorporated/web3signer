@@ -30,6 +30,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -138,6 +139,8 @@ final class ConnectionHandler {
         case Protocol.LOAD_KEYS -> loadKeys(body);
         default -> Reply.refused(UNSUPPORTED, "unknown opcode 0x" + Integer.toHexString(opcode));
       };
+    } catch (final UnsupportedSignTypeException e) {
+      return Reply.refused(UNSUPPORTED, e.getMessage());
     } catch (final IOException malformed) {
       return Reply.refused(BAD_REQUEST, malformed.getMessage());
     } catch (final RuntimeException e) {

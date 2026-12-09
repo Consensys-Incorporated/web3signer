@@ -38,11 +38,13 @@ public final class SignRequests {
   private SignRequests() {}
 
   /**
-   * A request to sign: the key, the fork fields of the network and what is signed. A {@linkplain
-   * SignType#genesisDomain() genesis domain} payload ignores the genesis validators root, which is
-   * zero in its domain, and its fork version must be the network's genesis fork version.
+   * A request to sign: the key, the fork fields and what is signed. The fork version is the one the
+   * spec's domain uses for the message, such as a deposit's own genesis fork version. A {@linkplain
+   * SignType#genesisDomain() genesis domain} payload ignores the genesis validators root.
    *
-   * @param signingRoot the root the caller computed, which the enclave compares with its own
+   * @param signingRoot the root the caller computed, which the enclave compares with its own.
+   *     Compute it independently, not with {@link #computeSigningRoot}, or the check can never
+   *     fail.
    */
   @SuppressWarnings("ArrayRecordComponent")
   public record SignRequest(
@@ -106,6 +108,7 @@ public final class SignRequests {
 
   /**
    * The signing root the enclave computes, which the request's own {@code signingRoot} must equal.
+   * Callers must not use it to fill {@code signingRoot}: the check would then always pass.
    */
   public static byte[] computeSigningRoot(final SignRequest request) {
     final byte[] forkVersion = request.forkVersion();
@@ -148,7 +151,10 @@ public final class SignRequests {
     return out.vector(request.signingRoot(), SIGNING_ROOT_SIZE).toBytes();
   }
 
-  /** Throws {@link IOException} for an unknown opcode or type, or a body of the wrong size. */
+  /**
+   * Throws {@link UnsupportedSignTypeException} for an unknown sign type, and {@link IOException}
+   * for an opcode that does not sign or a body of the wrong size.
+   */
   public static SignRequest decode(final int opcode, final byte[] body) throws IOException {
     final Ssz.Decoder<? extends SignPayload> payload =
         switch (opcode) {
@@ -157,9 +163,13 @@ public final class SignRequests {
           case Protocol.SIGN_ATTESTATION -> AttestationData::decode;
           default -> throw new IOException("Not a signing opcode: " + Protocol.opcodeName(opcode));
         };
+    final String what = Protocol.opcodeName(opcode) + " request";
+    // a malformed body is a BAD_REQUEST even when its sign type byte is unknown
+    final int size = Protocol.maxRequestBodySize(opcode);
+    Ssz.checkBody(body.length == size, what, body.length + " bytes, expected " + size);
     return Ssz.readContainer(
         body,
-        Protocol.opcodeName(opcode) + " request",
+        what,
         in ->
             new SignRequest(
                 in.vector(PUBLIC_KEY_SIZE),

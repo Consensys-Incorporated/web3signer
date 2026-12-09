@@ -21,6 +21,9 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.bls.BLSSignature;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
+import tech.pegasys.web3signer.enclave.protocol.Containers.AttestationData;
+import tech.pegasys.web3signer.enclave.protocol.Containers.BeaconBlockHeader;
+import tech.pegasys.web3signer.enclave.protocol.Containers.Checkpoint;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
@@ -28,6 +31,8 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
@@ -361,15 +366,67 @@ class SignerServerTest {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
     preload(List.of(key));
-    final SignRequest right = TestSignRequests.any(publicKey(key));
-    final SignRequest wrong =
-        new SignRequest(
-            right.pubKey(),
-            right.forkVersion(),
-            right.genesisValidatorsRoot(),
-            right.payload(),
-            TestEnvelopes.randomBytes(32));
-    assertThatThrownBy(() -> client().sign(wrong))
+    final EnclaveClient client = client();
+    for (final SignRequest right : oneRequestPerOpcode(publicKey(key))) {
+      final SignRequest wrong =
+          new SignRequest(
+              right.pubKey(),
+              right.forkVersion(),
+              right.genesisValidatorsRoot(),
+              right.payload(),
+              TestEnvelopes.randomBytes(32));
+      assertRootMismatch(client, wrong);
+    }
+  }
+
+  @Test
+  void changedMessageWithItsOldRootIsRefused() {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    preload(List.of(key));
+    final EnclaveClient client = client();
+    final SignRequest block = TestSignRequests.block(publicKey(key));
+    final BeaconBlockHeader header = (BeaconBlockHeader) block.payload();
+    assertRootMismatch(
+        client,
+        withPayload(
+            block,
+            new BeaconBlockHeader(
+                header.slot() + 1,
+                header.proposerIndex(),
+                header.parentRoot(),
+                header.stateRoot(),
+                header.bodyRoot())));
+    final SignRequest attestation = TestSignRequests.attestation(publicKey(key));
+    final AttestationData data = (AttestationData) attestation.payload();
+    assertRootMismatch(
+        client,
+        withPayload(
+            attestation,
+            new AttestationData(
+                data.slot(),
+                data.index(),
+                data.beaconBlockRoot(),
+                data.source(),
+                new Checkpoint(data.target().epoch() + 1, data.target().root()))));
+    final SignRequest randao = TestSignRequests.any(publicKey(key));
+    final ObjectRoot objectRoot = (ObjectRoot) randao.payload();
+    assertRootMismatch(
+        client, withPayload(randao, new ObjectRoot(SignType.VOLUNTARY_EXIT, objectRoot.root())));
+  }
+
+  private SignRequest withPayload(final SignRequest request, final SignPayload payload) {
+    return new SignRequest(
+        request.pubKey(),
+        request.forkVersion(),
+        request.genesisValidatorsRoot(),
+        payload,
+        request.signingRoot());
+  }
+
+  private void assertRootMismatch(final EnclaveClient client, final SignRequest request) {
+    assertThatThrownBy(() -> client.sign(request))
+        .as(Protocol.opcodeName(request.opcode()))
         .isInstanceOfSatisfying(
             EnclaveException.class,
             e -> {
@@ -408,7 +465,7 @@ class SignerServerTest {
   }
 
   @Test
-  void unknownTypeIsBadRequest() throws IOException {
+  void unknownTypeIsUnsupported() throws IOException {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
     preload(List.of(key));
@@ -420,8 +477,9 @@ class SignerServerTest {
       body[Protocol.PUBLIC_KEY_SIZE + Protocol.FORK_VERSION_SIZE + Protocol.ROOT_SIZE] =
           (byte) code;
       final Frame response = exchange(connection, requestId++, Protocol.SIGN_OBJECT_ROOT, body);
-      assertThat(response.kind()).isEqualTo(Protocol.BAD_REQUEST);
-      assertThat(Messages.decodeErrorMessage(response.body())).contains("type");
+      assertThat(response.kind()).isEqualTo(Protocol.UNSUPPORTED);
+      assertThat(Messages.decodeErrorMessage(response.body()))
+          .isEqualTo("unsupported sign type " + code);
     }
   }
 

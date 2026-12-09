@@ -94,13 +94,14 @@ class SignRequestsTest {
   }
 
   @Test
-  void unknownTypeIsMalformed() {
+  void unknownTypeIsUnsupported() {
     final byte[] body = SignRequests.encode(objectRoot(SignType.DEPOSIT));
     for (final int code : new int[] {0, 14}) {
       final byte[] bad = body.clone();
       bad[TYPE_OFFSET] = (byte) code;
       assertThatThrownBy(() -> SignRequests.decode(Protocol.SIGN_OBJECT_ROOT, bad))
-          .isInstanceOf(IOException.class);
+          .isInstanceOf(UnsupportedSignTypeException.class)
+          .hasMessage("unsupported sign type " + code);
     }
   }
 
