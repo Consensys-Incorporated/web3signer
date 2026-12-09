@@ -3,17 +3,17 @@ get:
     - 'Reload Signer Keys'
   summary: 'Get reload operation status'
   description: |
-    Returns the current status of the reload operation. Use this to monitor background reload progress.
-    
-    The status endpoint provides visibility into:
-    - Whether a reload is currently in progress
-    - Success or failure of the last reload operation
-    - Number of signer loading errors encountered (if any)
-    - Timestamp of the last operation
+    Returns the current status of the reload operation. Use this to monitor a reload running in the background.
+
+    The response reports:
+    - Whether a reload is in progress
+    - Whether the last reload succeeded or failed
+    - How many signer loading errors occurred, when some did
+    - When the last reload started or finished
   operationId: 'RELOAD_STATUS'
   responses:
     '200':
-      description: 'Current reload status'
+      description: 'The current reload status.'
       content:
         application/json:
           schema:
@@ -25,77 +25,77 @@ get:
                 type: string
                 enum: ['idle', 'running', 'completed', 'completed_with_errors', 'failed']
                 description: |
-                  Current status of reload operation:
-                  - `idle`: No reload has been triggered yet, or system just started
-                  - `running`: Reload operation is currently in progress
-                  - `completed`: Last reload completed successfully with no errors
-                  - `completed_with_errors`: Last reload completed but some signer configurations failed to load
-                  - `failed`: Last reload failed due to infrastructure error (e.g., executor shutdown)
+                  Current status of the reload operation:
+                  - `idle`: No reload has been requested since Web3Signer started.
+                  - `running`: A reload is in progress.
+                  - `completed`: The last reload finished and every key loaded.
+                  - `completed_with_errors`: The last reload finished, but one or more keys failed to load. The keys that loaded are available.
+                  - `failed`: The last reload did not finish. A signer provider failed, or the reload could not be started.
               lastOperationTime:
                 type: string
                 format: date-time
-                description: 'Timestamp of last reload operation start/completion (ISO-8601 format). Absent if no reload has been triggered yet.'
+                description: 'Time of the last reload, in ISO-8601 format. This is the start time while a reload is running, and the finish time after it completes. Absent until the first reload is requested.'
               lastError:
                 type: string
                 description: |
-                  Error or warning message from last reload operation. Present when:
-                  - `status` is `failed`: Contains infrastructure failure details
-                  - `status` is `completed_with_errors`: Contains count of signer loading failures
-                  
-                  Absent when status is `idle`, `running`, or `completed`.
+                  Message from the last reload. Present when:
+                  - `status` is `failed`: the reason the reload did not finish.
+                  - `status` is `completed_with_errors`: how many signer loading errors occurred.
+
+                  Absent when `status` is `idle`, `running`, or `completed`. A later successful reload clears the message from an earlier failure.
           examples:
             idle:
-              summary: 'Initial state - no reload triggered yet'
+              summary: 'No reload has been requested'
               value:
                 status: 'idle'
             running:
-              summary: 'Reload in progress'
+              summary: 'A reload is in progress'
               value:
                 status: 'running'
-                lastOperationTime: '2025-12-10T10:30:00Z'
+                lastOperationTime: '2026-12-04T03:45:21.505564Z'
             completed:
-              summary: 'Successful reload with no errors'
+              summary: 'The last reload finished with no errors'
               value:
                 status: 'completed'
-                lastOperationTime: '2025-12-10T10:30:15Z'
+                lastOperationTime: '2026-12-04T03:45:55.785158Z'
             completed_with_errors:
-              summary: 'Reload completed but some signers failed to load'
+              summary: 'The last reload finished, but some signers failed to load'
               value:
                 status: 'completed_with_errors'
-                lastOperationTime: '2025-12-10T10:30:12Z'
-                lastError: 'Reload completed with 3 signer loading error(s)'
+                lastOperationTime: '2026-12-04T03:45:21.505564Z'
+                lastError: 'Reload completed with 1 signer loading error(s)'
             failed:
-              summary: 'Reload failed due to infrastructure error'
+              summary: 'The last reload did not finish'
               value:
                 status: 'failed'
-                lastOperationTime: '2025-12-10T10:30:10Z'
-                lastError: 'Reload failed: Executor service unavailable'
+                lastOperationTime: '2026-12-04T03:45:21.505564Z'
+                lastError: 'Reload failed'
 post:
   tags:
     - 'Reload Signer Keys'
   summary: 'Reload signer keys asynchronously'
   description: |
-    Reloads signer keys asynchronously in the background. This endpoint is used after adding, removing, 
-    or modifying keystore files to make Web3Signer aware of the changes without restarting.
-    
-    The reload operation:
-    - Scans all configured keystore directories and remote vaults
-    - Loads valid signer configurations
-    - Logs warnings for any invalid configurations (malformed files, invalid keys, etc.)
-    - Makes successfully loaded signers available for signing operations
-    - Returns immediately with 202 Accepted while processing continues in the background
-    
-    **Important notes:**
-    - Only one reload operation can run at a time (subsequent requests return 409 Conflict)
-    - Individual signer loading failures do not cause the entire reload to fail
-    - Use `GET /reload` to check status and error counts
-    - Successfully loaded signers are available even if some configurations fail
-    
-    **Not used by validator clients** - this is an administrative endpoint for node operators.
+    Reloads signer keys in the background. Use this after adding, removing, or changing keys in a signer source, so Web3Signer picks up the change without a restart.
+
+    A signer source is the key configuration directory, a keystore directory, or a remote vault.
+
+    The reload:
+    - Reads every configured signer source
+    - Loads the valid keys
+    - Logs an error for each key it cannot load
+    - Makes the keys that loaded available for signing
+    - Returns `202 Accepted` immediately, while the reload continues in the background
+
+    Only one reload can run at a time. A request made while one is running returns `409 Conflict`.
+
+    A key that fails to load does not fail the reload. A source that cannot be read is also reported as an error.
+    Use `GET /reload` to check the status and the number of signer loading errors.
+
+    Validator clients do not use this endpoint. It is for node operators.
   operationId: 'RELOAD'
   responses:
     '202':
-      description: 'Reload request accepted and is running in the background'
+      description: 'The reload was accepted and is running in the background.'
       content:
         application/json:
           schema:
@@ -106,15 +106,15 @@ post:
             properties:
               code:
                 type: integer
-                description: 'HTTP status code (202)'
+                description: 'HTTP status code.'
               message:
                 type: string
-                description: 'Human-readable message with instructions to check status'
+                description: 'Confirmation that the reload is running, and how to check its status.'
           example:
             code: 202
             message: 'Reload operation accepted and is running in the background. Use GET /reload to check status.'
     '409':
-      description: 'A reload operation is already in progress'
+      description: 'A reload is already in progress.'
       content:
         application/json:
           schema:
@@ -125,15 +125,15 @@ post:
             properties:
               code:
                 type: integer
-                description: 'HTTP status code'
+                description: 'HTTP status code.'
               message:
                 type: string
-                description: 'Human-readable error message'
+                description: 'The reason the request was rejected.'
           example:
             code: 409
             message: 'A reload operation is already in progress. Please try again later.'
     '500':
-      description: 'Internal Web3Signer server error - failed to initiate reload operation'
+      description: 'The reload could not be started.'
       content:
         application/json:
           schema:
@@ -144,10 +144,10 @@ post:
             properties:
               code:
                 type: integer
-                description: 'HTTP status code'
+                description: 'HTTP status code.'
               message:
                 type: string
-                description: 'Human-readable error message'
+                description: 'The HTTP reason phrase.'
           example:
             code: 500
             message: 'Internal Server Error'
