@@ -141,6 +141,29 @@ class BlsEnclaveBulkLoaderTest {
   }
 
   @Test
+  void logsARefusalWithItsReasonAndNoStackTrace() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      enclave.refuse(Protocol.GET_PUBLIC_KEYS, Protocol.INTERNAL_ERROR);
+
+      assertThat(loader.load().getErrorCount()).isEqualTo(1);
+
+      ExpectedLoggingAssertions.assertThat(logging)
+          .errorMessages()
+          .singleElement()
+          .satisfies(
+              event -> {
+                assertThat(event.getMessage())
+                    .isEqualTo(
+                        "Unable to load keys from the enclave signer: Enclave signer refused"
+                            + " GET_PUBLIC_KEYS: INTERNAL_ERROR (refused by the fake)");
+                assertThat(event.getThrowable()).isNull();
+              });
+    }
+  }
+
+  @Test
   void keepsTheLastLoadedSignersWithAnErrorWhenTheEnclaveSpeaksAnotherProtocolVersion() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         BlsEnclaveBulkLoader loader = loader(enclave)) {
