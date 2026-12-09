@@ -29,6 +29,7 @@ import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
+import java.net.ConnectException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.time.Duration;
@@ -258,8 +259,25 @@ class VsockTest {
       left.close();
       // EPIPE from the shutdown, not the "Socket closed" of a write that had not started
       assertThatThrownBy(() -> writer.get(5, TimeUnit.SECONDS))
-          .hasCauseInstanceOf(Vsock.ErrnoException.class);
+          .cause()
+          .isInstanceOf(SocketException.class)
+          .hasMessageContaining("EPIPE");
     }
+  }
+
+  /** The client takes this as a closed connection and connects again, as over TCP. */
+  @Test
+  void aHandshakeWhoseWriteMeetsAClosedPeerGivesConnectException() throws Throwable {
+    final int[] fds = socketPair();
+    final Connection client = Vsock.wrap(fds[0]);
+    Vsock.wrap(fds[1]).close();
+    assertThatThrownBy(
+            () ->
+                TlsConnection.handshake(
+                    client, Tls.clientEngine(TestChannelPki.shared().clientContext())))
+        .isInstanceOf(ConnectException.class)
+        .hasMessage("Peer closed the connection during the TLS handshake")
+        .hasRootCauseMessage("write failed: EPIPE (broken pipe), errno 32");
   }
 
   /**
