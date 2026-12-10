@@ -535,13 +535,13 @@ class KeyProvisionerTest {
     @Override
     public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
       releases++;
-      released.add(evidence.evidence());
+      released.add(evidence.evidence().clone());
       return delegate.release(dek, evidence);
     }
 
     @Override
     public void checkNonce(final Evidence evidence, final byte[] nonce) {
-      nonceChecks.add(new NonceCheck(releases, evidence.evidence(), nonce.clone()));
+      nonceChecks.add(new NonceCheck(releases, evidence.evidence().clone(), nonce.clone()));
       if (nonceCheckFailure != null) {
         throw nonceCheckFailure;
       }

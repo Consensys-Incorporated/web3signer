@@ -38,8 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
  * the broker release the data key to the release key the evidence binds, check that the evidence
- * carries the nonce, unwrap the data key there, load the sealed keys. Additive; never retried once
- * the enclave answers.
+ * carries the nonce where the provider's evidence can carry one, unwrap the data key there, load
+ * the sealed keys. Additive; never retried once the enclave answers.
  */
 public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
@@ -94,11 +94,11 @@ public final class KeyProvisioner {
    * Provisions {@code bundle}.
    *
    * @throws IllegalArgumentException when the bundle, the enclave's platform or its evidence is not
-   *     for this broker, or the evidence does not parse
+   *     for this broker, or the evidence cannot be read
    * @throws IllegalStateException when the broker fails the key policy check or refuses the release
    * @throws EnclaveHostException when the enclave cannot be reached, its evidence does not carry
-   *     this provisioning's nonce, it refuses a step, speaks another protocol version, or does not
-   *     load every key
+   *     this provisioning's nonce (where the provider's evidence can carry one), it refuses a step,
+   *     speaks another protocol version, or does not load every key
    */
   public Result provision(final KeyBundle bundle) {
     if (bundle.keys().isEmpty()) {

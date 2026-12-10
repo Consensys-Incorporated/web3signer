@@ -812,6 +812,13 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThatThrownBy(() -> broker.checkNonce(evidence, otherNonce))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage(message);
+    // shorter and longer, with the same start
+    for (final byte[] documentNonce : List.of(Arrays.copyOf(NONCE, 31), Arrays.copyOf(NONCE, 33))) {
+      final Evidence other = evidence(TestAttestationDocuments.document(documentNonce, USER_DATA));
+      assertThatThrownBy(() -> broker.checkNonce(other, NONCE))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessage(message);
+    }
     final Evidence noNonce = evidence(TestAttestationDocuments.document(null, USER_DATA));
     assertThatThrownBy(() -> broker.checkNonce(noNonce, NONCE))
         .isInstanceOf(EnclaveHostException.class)
