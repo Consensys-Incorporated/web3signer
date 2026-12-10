@@ -57,8 +57,7 @@ public final class Frames {
             .putInt(frame.requestId())
             .put((byte) frame.kind())
             .array();
-    connection.write(header, 0, HEADER_SIZE);
-    connection.write(body, 0, body.length);
+    connection.write(header, body);
   }
 
   /** Reads one response. A length above {@link Protocol#MAX_BODY_SIZE} throws before the body. */
