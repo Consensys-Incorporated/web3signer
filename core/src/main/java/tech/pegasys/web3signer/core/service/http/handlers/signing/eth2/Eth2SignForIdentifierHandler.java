@@ -25,6 +25,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException
 import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.AttestationData;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
+import tech.pegasys.web3signer.signing.EnclaveSigningRefusedException;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.slashingprotection.SlashingProtection;
 
@@ -58,6 +59,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
 
   public static final int NOT_FOUND = 404;
   public static final int BAD_REQUEST = 400;
+  public static final int FORBIDDEN = 403;
   public static final int SLASHING_PROTECTION_ENFORCED = 412;
 
   public Eth2SignForIdentifierHandler(
@@ -139,6 +141,15 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
     } catch (final SignerUnavailableException e) {
       httpMetrics.getSignerUnavailableCounter().inc();
       throw e;
+    } catch (final EnclaveSigningRefusedException e) {
+      LOG.warn(
+          "Enclave signer refused {} for {}: {}",
+          eth2SigningRequestBody.type(),
+          normalisedIdentifier,
+          e.reason());
+      routingContext.fail(
+          FORBIDDEN, new ErrorResponseException("Enclave signer refused: " + e.reason(), e));
+      return;
     } catch (final UnsupportedOperationException e) {
       // the mapper refuses the beacon builder types for enclave keys
       routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));

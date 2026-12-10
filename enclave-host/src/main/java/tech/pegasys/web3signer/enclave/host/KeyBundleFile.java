@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.host;
 
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 
 import java.io.Closeable;
@@ -29,6 +30,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
 import com.fasterxml.jackson.core.JsonLocation;
@@ -47,16 +49,15 @@ import com.fasterxml.jackson.databind.type.LogicalType;
 /** The key bundle file: its JSON format, and reading and writing it on disk. */
 public final class KeyBundleFile {
   /** Bundle file format version. */
-  public static final int VERSION = 1;
+  public static final int VERSION = 2;
 
-  // strict about structure: no duplicate, missing or null fields or entries, no type coercion,
-  // nothing after it
+  // strict about structure: no duplicate, missing or null fields or entries, no type
+  // coercion, nothing after it
   private static final ObjectMapper MAPPER =
       JsonMapper.builder()
           .defaultSetterInfo(JsonSetter.Value.construct(Nulls.FAIL, Nulls.FAIL))
           .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
           .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-          .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
           .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
           .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
           .enable(SerializationFeature.INDENT_OUTPUT)
@@ -69,12 +70,45 @@ public final class KeyBundleFile {
                 c.setCoercion(CoercionInputShape.Float, CoercionAction.Fail);
                 c.setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail);
               })
+          .withCoercionConfig(
+              LogicalType.Boolean,
+              c -> {
+                c.setCoercion(CoercionInputShape.Integer, CoercionAction.Fail);
+                c.setCoercion(CoercionInputShape.String, CoercionAction.Fail);
+              })
           .build();
 
-  private record FileJson(int version, DekJson dek, List<KeyJson> keys) {}
+  private record FileJson(
+      @JsonProperty(required = true) int version,
+      @JsonProperty(required = true) DekJson dek,
+      @JsonProperty(required = true) NetworkJson network,
+      @JsonProperty(required = true) List<KeyJson> keys) {}
+
+  private record NetworkJson(
+      @JsonProperty(value = "genesis_validators_root", required = true)
+          String genesisValidatorsRoot,
+      @JsonProperty(value = "genesis_fork_version", required = true) String genesisForkVersion) {
+    static NetworkJson of(final KeyBundle.Network network) {
+      return new NetworkJson(
+          hex(network.genesisValidatorsRoot()), hex(network.genesisForkVersion()));
+    }
+
+    KeyBundle.Network toNetwork() {
+      final byte[] root = unhex("network.genesis_validators_root", genesisValidatorsRoot);
+      final byte[] forkVersion = unhex("network.genesis_fork_version", genesisForkVersion);
+      try {
+        return new KeyBundle.Network(root, forkVersion);
+      } catch (final IllegalArgumentException e) {
+        throw invalidAt("network", e);
+      }
+    }
+  }
 
   private record DekJson(
-      String provider, String keyId, Map<String, String> encryptionContext, String wrapped) {
+      @JsonProperty(required = true) String provider,
+      @JsonProperty(required = true) String keyId,
+      @JsonProperty(required = true) Map<String, String> encryptionContext,
+      @JsonProperty(required = true) String wrapped) {
     static DekJson of(final KeyBundle.Dek dek) {
       return new DekJson(
           dek.provider().id(), dek.keyId(), dek.encryptionContext(), hex(dek.wrapped()));
@@ -90,18 +124,35 @@ public final class KeyBundleFile {
     }
   }
 
-  private record KeyJson(String pubkey, String nonce, String ciphertext) {
+  private record KeyJson(
+      @JsonProperty(required = true) String pubkey,
+      @JsonProperty(required = true) String nonce,
+      @JsonProperty(required = true) String ciphertext,
+      @JsonProperty(value = "allow_voluntary_exits", required = true) boolean allowVoluntaryExits,
+      @JsonProperty(value = "allow_deposits", required = true) boolean allowDeposits) {
     static KeyJson of(final SealedKey key) {
-      return new KeyJson(hex(key.pubKey()), hex(key.nonce()), hex(key.ciphertext()));
+      final KeySettings settings = key.settings();
+      return new KeyJson(
+          hex(key.pubKey()),
+          hex(key.nonce()),
+          hex(key.ciphertext()),
+          settings.allowsVoluntaryExits(),
+          settings.allowsDeposits());
     }
 
     /** {@link SealedKey} checks the sizes. */
-    SealedKey toSealedKey(final String path) {
+    SealedKey toSealedKey(final String path, final KeyBundle.Network network) {
       final byte[] pubKey = unhex(path + ".pubkey", pubkey);
       final byte[] nonceBytes = unhex(path + ".nonce", nonce);
       final byte[] ciphertextBytes = unhex(path + ".ciphertext", ciphertext);
       try {
-        return new SealedKey(pubKey, nonceBytes, ciphertextBytes);
+        final KeySettings settings =
+            KeySettings.of(
+                network.genesisValidatorsRoot(),
+                network.genesisForkVersion(),
+                allowVoluntaryExits,
+                allowDeposits);
+        return new SealedKey(pubKey, nonceBytes, ciphertextBytes, settings);
       } catch (final IllegalArgumentException e) {
         throw invalidAt(path, e);
       }
@@ -114,7 +165,10 @@ public final class KeyBundleFile {
     try {
       return MAPPER.writeValueAsString(
           new FileJson(
-              VERSION, DekJson.of(bundle.dek()), bundle.keys().stream().map(KeyJson::of).toList()));
+              VERSION,
+              DekJson.of(bundle.dek()),
+              NetworkJson.of(bundle.network()),
+              bundle.keys().stream().map(KeyJson::of).toList()));
     } catch (final IOException e) {
       throw new IllegalStateException("Cannot serialise key bundle", e);
     }
@@ -136,16 +190,21 @@ public final class KeyBundleFile {
       if (!version.isInt() || version.intValue() != VERSION) {
         throw new IllegalArgumentException(
             "Unsupported key bundle version: "
-                + (version.isMissingNode() ? "none" : KeyBundle.shown(version.toString())));
+                + (version.isMissingNode() ? "none" : KeyBundle.shown(version.toString()))
+                + (version.isInt() && version.intValue() < VERSION
+                    ? ". Seal the keys again with this version of web3signer."
+                    : ""));
       }
       file = MAPPER.treeToValue(tree, FileJson.class);
     } catch (final JsonProcessingException e) {
       throw invalid(e);
     }
+    final KeyBundle.Network network = file.network().toNetwork();
     return new KeyBundle(
         file.dek().toDek(),
+        network,
         IntStream.range(0, file.keys().size())
-            .mapToObj(i -> file.keys().get(i).toSealedKey("keys." + i))
+            .mapToObj(i -> file.keys().get(i).toSealedKey("keys." + i, network))
             .toList());
   }
 

@@ -32,6 +32,7 @@ import org.apache.tuweni.bytes.Bytes;
  * the signing root from it, so the objects and fork versions match what Teku signs for the handler.
  */
 public class EnclaveSignRequestMapper {
+  private static final byte[] ZERO_FORK_VERSION = new byte[4];
   private static final byte[] ZERO_ROOT = new byte[32];
 
   private final Spec spec;
@@ -49,19 +50,20 @@ public class EnclaveSignRequestMapper {
       final Eth2SigningRequestBody body, final Bytes pubKey, final Bytes signingRoot) {
     final Mapped mapped = mapBody(body);
     final ForkInfo forkInfo = body.forkInfo();
-    final Bytes4 forkVersion =
-        mapped.epoch != null ? forkVersion(forkInfo, mapped.epoch) : mapped.pinnedForkVersion;
-    // a genesis domain request may have no fork info, and the enclave ignores its root
-    final byte[] genesisValidatorsRoot =
-        mapped.payload instanceof ObjectRoot objectRoot && objectRoot.type().genesisDomain()
-            ? ZERO_ROOT
-            : vector(forkInfo.getGenesisValidatorsRoot());
+    final byte[] forkVersion;
+    final byte[] genesisValidatorsRoot;
+    if (mapped.epoch != null) {
+      forkVersion = vector(forkVersion(forkInfo, mapped.epoch).getWrappedBytes());
+      genesisValidatorsRoot = vector(forkInfo.getGenesisValidatorsRoot());
+    } else if (mapped.pinnedForkVersion != null) {
+      forkVersion = vector(mapped.pinnedForkVersion.getWrappedBytes());
+      genesisValidatorsRoot = vector(forkInfo.getGenesisValidatorsRoot());
+    } else {
+      forkVersion = ZERO_FORK_VERSION;
+      genesisValidatorsRoot = ZERO_ROOT;
+    }
     return new SignRequest(
-        vector(pubKey),
-        vector(forkVersion.getWrappedBytes()),
-        genesisValidatorsRoot,
-        mapped.payload,
-        vector(signingRoot));
+        vector(pubKey), forkVersion, genesisValidatorsRoot, mapped.payload, vector(signingRoot));
   }
 
   @SuppressWarnings("deprecation")
@@ -161,19 +163,16 @@ public class EnclaveSignRequestMapper {
             objectRoot(SignType.VOLUNTARY_EXIT, exit.hashTreeRoot()));
       }
       case VALIDATOR_REGISTRATION ->
-          atGenesisForkVersion(
+          genesisDomain(
               objectRoot(
                   SignType.VALIDATOR_REGISTRATION,
                   body.validatorRegistration().asInternalValidatorRegistration().hashTreeRoot()));
-      // a deposit names its own genesis fork version, which may be another network's
       case DEPOSIT ->
-          new Mapped(
-              null,
-              body.deposit().getGenesisForkVersion(),
+          genesisDomain(
               objectRoot(
                   SignType.DEPOSIT, body.deposit().asInternalDepositMessage().hashTreeRoot()));
       case BUILDER_REQUEST_AUTH ->
-          atGenesisForkVersion(
+          genesisDomain(
               objectRoot(
                   SignType.BUILDER_REQUEST_AUTH,
                   body.builderRequestAuth().data().asInternalBuilderRequestAuth().hashTreeRoot()));
@@ -210,13 +209,13 @@ public class EnclaveSignRequestMapper {
     return new Mapped(epoch, null, payload);
   }
 
-  private Mapped atGenesisForkVersion(final SignPayload payload) {
-    return new Mapped(null, spec.getGenesisSpecConfig().getGenesisForkVersion(), payload);
+  private Mapped genesisDomain(final SignPayload payload) {
+    return new Mapped(null, null, payload);
   }
 
   /**
    * What is specific to one request type. The fork version is the one at {@code epoch}, or {@code
-   * pinnedForkVersion} when there is no epoch.
+   * pinnedForkVersion} when set, and both null means the genesis domain.
    */
   private record Mapped(UInt64 epoch, Bytes4 pinnedForkVersion, SignPayload payload) {}
 

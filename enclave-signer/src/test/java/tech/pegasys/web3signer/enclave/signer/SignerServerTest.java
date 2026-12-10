@@ -26,6 +26,7 @@ import tech.pegasys.web3signer.enclave.protocol.Containers.BeaconBlockHeader;
 import tech.pegasys.web3signer.enclave.protocol.Containers.Checkpoint;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
@@ -35,6 +36,7 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -165,8 +167,8 @@ class SignerServerTest {
 
   private static List<SignRequest> oneRequestPerOpcode(final byte[] pubKey) {
     return List.of(
-        TestSignRequests.block(pubKey),
-        TestSignRequests.attestation(pubKey),
+        TestSignRequests.block(pubKey, TestKeySettings.DEFAULT),
+        TestSignRequests.attestation(pubKey, TestKeySettings.DEFAULT),
         TestSignRequests.any(pubKey));
   }
 
@@ -327,13 +329,17 @@ class SignerServerTest {
     }
   }
 
+  private static final byte[] GVR = TestEnvelopes.randomBytes(32);
+  private static final byte[] GENESIS_FORK = {0, 0, 0, 1};
+
   /** Every message type, each with the signing root the enclave computes. */
-  private static List<SignRequest> everyRequestType(final byte[] pubKey) {
+  private static List<SignRequest> everyRequestType(
+      final byte[] pubKey, final KeySettings settings) {
     final List<SignRequest> requests = new ArrayList<>();
-    requests.add(TestSignRequests.block(pubKey));
-    requests.add(TestSignRequests.attestation(pubKey));
+    requests.add(TestSignRequests.block(pubKey, settings));
+    requests.add(TestSignRequests.attestation(pubKey, settings));
     for (final SignType type : SignType.values()) {
-      requests.add(TestSignRequests.objectRoot(pubKey, type));
+      requests.add(TestSignRequests.objectRoot(pubKey, type, settings));
     }
     return requests;
   }
@@ -350,9 +356,11 @@ class SignerServerTest {
   void everyRequestTypeSignsItsSigningRoot() {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
-    preload(List.of(key));
+    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true);
+    TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
+    context.initialized().set(true);
     final EnclaveClient client = client();
-    for (final SignRequest request : everyRequestType(publicKey(key))) {
+    for (final SignRequest request : everyRequestType(publicKey(key), settings)) {
       final byte[] signature = client.sign(request);
       assertThat(verifies(key, request.signingRoot(), signature))
           .as(Protocol.opcodeName(request.opcode()))
@@ -384,7 +392,7 @@ class SignerServerTest {
     final BLSKeyPair key = TestKeys.random(1).get(0);
     preload(List.of(key));
     final EnclaveClient client = client();
-    final SignRequest block = TestSignRequests.block(publicKey(key));
+    final SignRequest block = TestSignRequests.block(publicKey(key), TestKeySettings.DEFAULT);
     final BeaconBlockHeader header = (BeaconBlockHeader) block.payload();
     assertRootMismatch(
         client,
@@ -396,7 +404,8 @@ class SignerServerTest {
                 header.parentRoot(),
                 header.stateRoot(),
                 header.bodyRoot())));
-    final SignRequest attestation = TestSignRequests.attestation(publicKey(key));
+    final SignRequest attestation =
+        TestSignRequests.attestation(publicKey(key), TestKeySettings.DEFAULT);
     final AttestationData data = (AttestationData) attestation.payload();
     assertRootMismatch(
         client,
@@ -411,7 +420,7 @@ class SignerServerTest {
     final SignRequest randao = TestSignRequests.any(publicKey(key));
     final ObjectRoot objectRoot = (ObjectRoot) randao.payload();
     assertRootMismatch(
-        client, withPayload(randao, new ObjectRoot(SignType.VOLUNTARY_EXIT, objectRoot.root())));
+        client, withPayload(randao, new ObjectRoot(SignType.AGGREGATION_SLOT, objectRoot.root())));
   }
 
   private SignRequest withPayload(final SignRequest request, final SignPayload payload) {
@@ -436,15 +445,35 @@ class SignerServerTest {
   }
 
   @Test
-  void blockThroughObjectRootIsImpossible() {
+  void exitWithoutFlagIsRefusedOverTheWire() {
     startServer();
     final BLSKeyPair key = TestKeys.random(1).get(0);
     preload(List.of(key));
+    final SignRequest exit =
+        TestSignRequests.objectRoot(
+            publicKey(key), SignType.VOLUNTARY_EXIT, TestKeySettings.DEFAULT);
+    assertThatThrownBy(() -> client().sign(exit))
+        .isInstanceOfSatisfying(
+            EnclaveException.class,
+            e -> {
+              assertThat(e.result()).isEqualTo(Protocol.NOT_ALLOWED);
+              assertThat(e.detail()).isEqualTo("voluntary exits are not allowed for this key");
+            });
+  }
+
+  @Test
+  void blockThroughObjectRootIsImpossible() {
+    startServer();
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    final KeySettings settings = KeySettings.of(GVR, GENESIS_FORK, true, true);
+    TestKeys.load(context.keys(), context.blst(), List.of(key), settings);
+    context.initialized().set(true);
     final EnclaveClient client = client();
-    final SignRequest block = TestSignRequests.block(publicKey(key));
+    final SignRequest block = TestSignRequests.block(publicKey(key), settings);
     for (final SignType type : SignType.values()) {
       final SignRequest viaSign =
-          TestSignRequests.objectRoot(publicKey(key), type, block.payload().hashTreeRoot());
+          TestSignRequests.objectRoot(
+              publicKey(key), type, block.payload().hashTreeRoot(), settings);
       final byte[] signature = client.sign(viaSign);
       assertThat(verifies(key, viaSign.signingRoot(), signature)).as(type.name()).isTrue();
       assertThat(verifies(key, block.signingRoot(), signature)).as(type.name()).isFalse();

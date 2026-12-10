@@ -67,10 +67,11 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   }
 
   /**
-   * Signs a typed request. The enclave computes the signing root itself and refuses a request whose
-   * root differs.
+   * Signs a typed request. The enclave computes the signing root itself and checks the request
+   * against the key's settings.
    *
    * @throws IllegalArgumentException when the request names another key than this signer's
+   * @throws EnclaveSigningRefusedException when the key's settings forbid the request
    * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
    *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
    * @throws EnclaveException when the enclave signer refuses for any other reason, for example
@@ -85,6 +86,9 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {
+      if (e.result() == Protocol.NOT_ALLOWED) {
+        throw new EnclaveSigningRefusedException(e.detail());
+      }
       if (e.result() == Protocol.RESOURCE_UNAVAILABLE || e.result() == Protocol.NOT_INITIALIZED) {
         throw new SignerUnavailableException(e);
       }

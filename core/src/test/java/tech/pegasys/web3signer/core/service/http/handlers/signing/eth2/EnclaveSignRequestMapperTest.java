@@ -56,6 +56,7 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gl
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.PayloadAttestationData;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.phase0.BeaconBlockPhase0;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 
@@ -66,7 +67,6 @@ import java.util.stream.Stream;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Named;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -147,59 +147,19 @@ class EnclaveSignRequestMapperTest {
       final SpecMilestone milestone) {
     final Eth2SigningRequestBody body = new Requests(spec, milestone, forkEpoch).create(type);
     final Bytes expectedRoot = new Eth2SigningRoots(spec).compute(body);
+    final KeySettings settings =
+        KeySettings.of(
+            GVR.toArray(),
+            spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
+            true,
+            true);
 
     final SignRequest request = new EnclaveSignRequestMapper(spec).map(body, PUB_KEY, expectedRoot);
 
     assertThat(Bytes.wrap(request.pubKey())).isEqualTo(PUB_KEY);
     assertThat(Bytes.wrap(request.signingRoot())).isEqualTo(expectedRoot);
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
-  }
-
-  @Test
-  void genesisDomainRequestsCarryTheGenesisForkVersionAndAZeroRoot() {
-    final Spec spec =
-        TestSpecFactory.createMinimalWithCapellaDenebElectraFuluGloasAndHezeForkEpoch(
-            UInt64.valueOf(2),
-            UInt64.valueOf(3),
-            UInt64.valueOf(4),
-            UInt64.valueOf(5),
-            UInt64.valueOf(6),
-            UInt64.valueOf(7));
-    final Requests requests = new Requests(spec, SpecMilestone.GLOAS, UInt64.ZERO);
-    final byte[] genesisForkVersion =
-        spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray();
-    for (final ArtifactType type : List.of(DEPOSIT, VALIDATOR_REGISTRATION, BUILDER_REQUEST_AUTH)) {
-      final Eth2SigningRequestBody body = requests.create(type);
-      final SignRequest request =
-          new EnclaveSignRequestMapper(spec)
-              .map(body, PUB_KEY, new Eth2SigningRoots(spec).compute(body));
-
-      assertThat(request.forkVersion()).as(type.name()).isEqualTo(genesisForkVersion);
-      assertThat(request.genesisValidatorsRoot()).as(type.name()).isEqualTo(new byte[32]);
-    }
-  }
-
-  @Test
-  void depositCarriesItsOwnGenesisForkVersion() {
-    final Spec spec = TestSpecFactory.createMinimalPhase0();
-    final Bytes4 otherNetwork = Bytes4.fromHexString("0x10000910");
-    final tech.pegasys.teku.spec.datastructures.operations.DepositMessage random =
-        new DataStructureUtil(spec).randomDepositMessage();
-    final Eth2SigningRequestBody body =
-        body(
-            DEPOSIT,
-            null,
-            new DepositMessage(
-                new BLSPubKey(random.getPubkey()),
-                random.getWithdrawalCredentials(),
-                random.getAmount(),
-                otherNetwork));
-    final Bytes expectedRoot = new Eth2SigningRoots(spec).compute(body);
-
-    final SignRequest request = new EnclaveSignRequestMapper(spec).map(body, PUB_KEY, expectedRoot);
-
-    assertThat(Bytes.wrap(request.forkVersion())).isEqualTo(otherNetwork.getWrappedBytes());
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+        .isEqualTo(expectedRoot);
   }
 
   @ParameterizedTest(name = "{0}")
@@ -220,12 +180,19 @@ class EnclaveSignRequestMapperTest {
         new SigningRootUtil(spec)
             .signingRootForSignAttestationData(
                 attestation.asInternalAttestationData(), forkInfo.asInternalForkInfo());
+    final KeySettings settings =
+        KeySettings.of(
+            GVR.toArray(),
+            spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray(),
+            false,
+            false);
 
     final SignRequest request =
         new EnclaveSignRequestMapper(spec)
             .map(body(ATTESTATION, forkInfo, attestation), PUB_KEY, expectedRoot);
 
-    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request, settings)))
+        .isEqualTo(expectedRoot);
   }
 
   static Stream<Arguments> networksWithForks() {

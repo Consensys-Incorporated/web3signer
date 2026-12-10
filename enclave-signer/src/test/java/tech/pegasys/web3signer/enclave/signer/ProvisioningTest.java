@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
@@ -29,6 +30,8 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.SignType;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
@@ -412,7 +415,7 @@ class ProvisioningTest {
             // the same entry again: a duplicate
             good,
             // wrong tag
-            new SealedKey(tagged.pubKey(), tagged.nonce(), badTag),
+            new SealedKey(tagged.pubKey(), tagged.nonce(), badTag, tagged.settings()),
             // another key's public key: the tag verifies, the derived key does not match
             TestEnvelopes.seal(dek, publicKey(keys.get(2)), secret(keys.get(1))),
             // not a valid scalar
@@ -454,12 +457,34 @@ class ProvisioningTest {
     final SealedKey good = TestEnvelopes.seal(dek, publicKey(key), secret(key));
     final byte[] badTag = good.ciphertext().clone();
     badTag[47] ^= 1;
-    final SealedKey bad = new SealedKey(good.pubKey(), good.nonce(), badTag);
+    final SealedKey bad = new SealedKey(good.pubKey(), good.nonce(), badTag, good.settings());
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
       assertThat(session.loadKeys(List.of(bad, good))).isEqualTo(new KeyLoadCounts(1, 0, 1));
     }
     assertSigns(key);
+  }
+
+  @Test
+  void editedSettingsAreRejected() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final List<BLSKeyPair> keys = TestKeys.random(3);
+    final KeySettings sealedWith = KeySettings.of(new byte[32], new byte[4], false, false);
+    final KeySettings edited = KeySettings.of(new byte[32], new byte[4], true, true);
+    final SealedKey original =
+        TestEnvelopes.seal(dek, publicKey(keys.get(1)), secret(keys.get(1)), sealedWith);
+    final List<SealedKey> entries =
+        List.of(
+            TestEnvelopes.seal(dek, publicKey(keys.get(0)), secret(keys.get(0)), sealedWith),
+            new SealedKey(original.pubKey(), original.nonce(), original.ciphertext(), edited),
+            TestEnvelopes.seal(dek, publicKey(keys.get(2)), secret(keys.get(2)), sealedWith));
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, dek);
+      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(2, 0, 1));
+    }
+    assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)), publicKey(keys.get(2)));
+    assertThat(result(() -> client.sign(TestSignRequests.any(publicKey(keys.get(1))))))
+        .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
   }
 
   @Test
@@ -560,7 +585,15 @@ class ProvisioningTest {
       assertThat(result(() -> client.sign(TestSignRequests.any(new byte[48]))))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
       // refusals are logged too
-      final SignRequest request = TestSignRequests.any(publicKey(keys.get(0)));
+      final byte[] first = publicKey(keys.get(0));
+      assertThat(
+              result(
+                  () ->
+                      client.sign(
+                          TestSignRequests.objectRoot(
+                              first, SignType.VOLUNTARY_EXIT, TestKeySettings.DEFAULT))))
+          .isEqualTo(Protocol.NOT_ALLOWED);
+      final SignRequest request = TestSignRequests.any(first);
       assertThat(
               result(
                   () ->
@@ -580,6 +613,9 @@ class ProvisioningTest {
     final String logText = log.toString(StandardCharsets.UTF_8);
     assertThat(captured.length).isGreaterThan(1000);
     assertThat(logText).contains("load keys");
+    assertThat(logText)
+        .contains(
+            "SIGN_OBJECT_ROOT VOLUNTARY_EXIT refused: voluntary exits are not allowed for this key");
     assertThat(logText)
         .contains(
             "SIGN_OBJECT_ROOT RANDAO_REVEAL refused: the signing root differs from the one the"

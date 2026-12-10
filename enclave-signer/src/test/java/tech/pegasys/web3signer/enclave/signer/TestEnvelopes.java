@@ -12,7 +12,10 @@
  */
 package tech.pegasys.web3signer.enclave.signer;
 
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
+import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -22,7 +25,6 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
-import java.security.SecureRandom;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.HexFormat;
@@ -47,7 +49,6 @@ import org.bouncycastle.operator.jcajce.JcaAlgorithmParametersConverter;
 /** Test helpers: KMS-style CMS envelopes made with BouncyCastle, and sealed key entries. */
 public final class TestEnvelopes {
   public static final HexFormat HEX = HexFormat.of();
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   private TestEnvelopes() {}
 
@@ -102,21 +103,28 @@ public final class TestEnvelopes {
   }
 
   public static byte[] randomBytes(final int size) {
-    final byte[] bytes = new byte[size];
-    RANDOM.nextBytes(bytes);
-    return bytes;
+    return TestSignRequests.randomBytes(size);
   }
 
-  /** One LOAD_KEYS entry: AES-256-GCM of {@code secret} under {@code dek}, AAD = public key. */
+  /** {@link #seal(byte[], byte[], byte[], KeySettings)} with the default settings. */
   public static Messages.SealedKey seal(
       final byte[] dek, final byte[] publicKey, final byte[] secret) {
+    return seal(dek, publicKey, secret, TestKeySettings.DEFAULT);
+  }
+
+  /**
+   * One LOAD_KEYS entry: AES-256-GCM of {@code secret} under {@code dek}, AAD = public key and
+   * settings.
+   */
+  public static Messages.SealedKey seal(
+      final byte[] dek, final byte[] publicKey, final byte[] secret, final KeySettings settings) {
     try {
       final byte[] nonce = randomBytes(12);
       final Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");
       gcm.init(
           Cipher.ENCRYPT_MODE, new SecretKeySpec(dek, "AES"), new GCMParameterSpec(128, nonce));
-      gcm.updateAAD(publicKey);
-      return new Messages.SealedKey(publicKey.clone(), nonce, gcm.doFinal(secret));
+      gcm.updateAAD(settings.additionalData(publicKey));
+      return new Messages.SealedKey(publicKey.clone(), nonce, gcm.doFinal(secret), settings);
     } catch (final GeneralSecurityException e) {
       throw new IllegalStateException(e);
     }

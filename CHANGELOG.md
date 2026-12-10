@@ -2,10 +2,10 @@
 
 ## Next release
 ### Breaking Changes
-- Enclave signer: protocol version 2. Rebuild or pull the enclave image to match the Web3Signer release. The version 1 `SIGN` opcode (`0x03`) is retired, and signing an object root uses `SIGN_OBJECT_ROOT` (`0x06`). [#1327][issue_1327]
+- Enclave signer: protocol version 2 and key bundle version 2. Rebuild or pull the enclave image and seal the keys again. The version 1 `SIGN` opcode (`0x03`) is retired, and signing an object root uses `SIGN_OBJECT_ROOT` (`0x06`). [#1327][issue_1327]
 
 ### Features Added
-- Enclave signer: the enclave signs only eth2 message types and computes the signing root itself, refusing a request whose root differs. [#1327][issue_1327]
+- Enclave signer: the enclave signs only eth2 message types, computes the signing root itself, and refuses exits, deposits and other networks unless the key was sealed to allow them. [#1327][issue_1327]
 
 [issue_1327]: https://github.com/Consensys-Incorporated/web3signer/issues/1327
 

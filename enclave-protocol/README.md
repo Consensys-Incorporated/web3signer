@@ -6,7 +6,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 
 | Package | Contents |
 |---|---|
-| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The signing requests: `SignRequests`, `SignType`, `Containers` |
+| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The signing requests: `SignRequests`, `SignType`, `KeySettings`, `Containers` |
 | `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them |
 | `enclave.client` | `EnclaveClient`, `ProvisioningSession`, `EnclaveException`, `EnclaveUnavailableException`, `PartialLoadException` |
 
@@ -30,7 +30,8 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   and a signing root. Provisioning carries public evidence, a blob that KMS encrypted to a key
   generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
   the link has no TLS. A process on the parent that can reach the socket can ask for signatures, but
-  only for eth2 messages. Slashing protection stays in Web3Signer.
+  only for eth2 messages on the network a key was sealed for. The enclave refuses exits and deposits
+  unless the key allows them. Slashing protection stays in Web3Signer.
 - **The enclave computes the signing root.** A signing request carries the message, or for other
   message types its object root and type, not a root to sign blindly. The enclave builds the domain
   itself, computes the signing root, and signs only when it equals the signing root in the request
@@ -109,7 +110,7 @@ class FrameHeader(Container):
   | `SIGN_OBJECT_ROOT` | 149 |
   | `GET_EVIDENCE` | 64 |
   | `UNWRAP_DEK` | 65,541 |
-  | `LOAD_KEYS` | 442,368 |
+  | `LOAD_KEYS` | 593,920 |
 
 For example, a `STATUS` request with request id 7 has an empty body, and a `RESOURCE_UNAVAILABLE`
 answer to request 7 carries the error message `no key`:
@@ -124,6 +125,8 @@ answer to request 7 carries the error message `no key`:
 Protocol version 2. A request is a frame whose `kind` is the opcode, and its body is the request
 content below. The response is a frame whose `kind` is the result code. With `OK` its body is the
 response content below; with any other result it is an `ErrorMessage`.
+
+A signing request for a key is a message of that key's network.
 
 A body that is a single list or value is that type on its own, not a container around it, as in the
 consensus req/resp protocol (`BeaconBlocksByRoot`, `Ping`). A message with no content has an empty
@@ -252,13 +255,26 @@ class AttestationData(Container):  # 128 bytes
     target: Checkpoint
 ```
 
+#### `KeySettings`
+
+```python
+class KeySettings(Container):  # 37 bytes
+    genesis_validators_root: Bytes32
+    genesis_fork_version: Bytes4
+    flags: uint8  # bit 0 allows exits, bit 1 allows deposits
+```
+
+The settings a key was sealed with. Other flag bits do not decode. They are bound into the key's
+ciphertext as additional data ([LOAD_KEYS](#load_keys)), so the parent cannot change them.
+
 #### `SealedKey`
 
 ```python
-class SealedKey(Container):
+class SealedKey(Container):  # 145 bytes
     pubkey: Bytes48
     nonce: Bytes12
     ciphertext: Bytes48
+    settings: KeySettings
 ```
 
 ### STATUS
@@ -324,8 +340,8 @@ Three opcodes sign. All answer with the compressed signature:
 ```
 
 Every request has the same body: the key, the fork fields of the network, the part that is signed
-and the signing root the caller expects. Only the payload differs by opcode. `SIGN_OBJECT_ROOT` also
-has a `type` before its payload.
+and the signing root the caller expects. Only the payload differs by opcode. `SIGN_OBJECT_ROOT` also has a
+`type` before its payload.
 
 ```
 pubkey: Bytes48
@@ -336,8 +352,9 @@ payload                      # by opcode, below
 signing_root: Bytes32
 ```
 
-The enclave computes the signing root itself ([Signing checks](#signing-checks)). As in the
-consensus spec, the signing root is `hash_tree_root(SigningData(object_root, domain))`, with:
+The enclave checks the request against the key's settings, then computes the signing root itself
+([Signing checks](#signing-checks)). As in the consensus spec, the signing root is
+`hash_tree_root(SigningData(object_root, domain))`, with:
 
 ```
 domain         = domain_type ‖ fork_data_root[:28]
@@ -355,44 +372,58 @@ For `SIGN_BLOCK` and `SIGN_ATTESTATION` the object root is the hash tree root of
 `SIGN_OBJECT_ROOT` signs a 32-byte `object_root` that the caller already computed, for the message
 types whose containers the enclave does not parse. `type` picks the domain:
 
-| Code | Type | Domain type | Fork version and root |
-|---|---|---|---|
-| 1 | `AGGREGATION_SLOT` | `0x05000000` SELECTION_PROOF | request |
-| 2 | `AGGREGATE_AND_PROOF` | `0x06000000` | request |
-| 3 | `RANDAO_REVEAL` | `0x02000000` RANDAO | request |
-| 4 | `SYNC_COMMITTEE_MESSAGE` | `0x07000000` SYNC_COMMITTEE | request |
-| 5 | `SYNC_COMMITTEE_SELECTION_PROOF` | `0x08000000` | request |
-| 6 | `SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF` | `0x09000000` CONTRIBUTION_AND_PROOF | request |
-| 7 | `PAYLOAD_ATTESTATION_MESSAGE` | `0x0C000000` PTC_ATTESTER | request |
-| 8 | `VOLUNTARY_EXIT` | `0x04000000` | request |
-| 9 | `DEPOSIT` | `0x03000000` | request's fork version, zero root |
-| 10 | `BUILDER_REQUEST_AUTH` | `0x0B000001` | request's fork version, zero root |
-| 11 | `VALIDATOR_REGISTRATION` | `0x00000001` APPLICATION_BUILDER | request's fork version, zero root |
-| 12 | `PROPOSER_PREFERENCES` | `0x0D000000` | request |
-| 13 | `BEACON_BUILDER` | `0x0B000000` | request |
+| Code | Type | Domain type | Fork version and root | Needs |
+|---|---|---|---|---|
+| 1 | `AGGREGATION_SLOT` | `0x05000000` SELECTION_PROOF | request | |
+| 2 | `AGGREGATE_AND_PROOF` | `0x06000000` | request | |
+| 3 | `RANDAO_REVEAL` | `0x02000000` RANDAO | request | |
+| 4 | `SYNC_COMMITTEE_MESSAGE` | `0x07000000` SYNC_COMMITTEE | request | |
+| 5 | `SYNC_COMMITTEE_SELECTION_PROOF` | `0x08000000` | request | |
+| 6 | `SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF` | `0x09000000` CONTRIBUTION_AND_PROOF | request | |
+| 7 | `PAYLOAD_ATTESTATION_MESSAGE` | `0x0C000000` PTC_ATTESTER | request | |
+| 8 | `VOLUNTARY_EXIT` | `0x04000000` | request | exits flag |
+| 9 | `DEPOSIT` | `0x03000000` | key's genesis fork version, zero root | deposits flag |
+| 10 | `BUILDER_REQUEST_AUTH` | `0x0B000001` | key's genesis fork version, zero root | |
+| 11 | `VALIDATOR_REGISTRATION` | `0x00000001` APPLICATION_BUILDER | key's genesis fork version, zero root | |
+| 12 | `PROPOSER_PREFERENCES` | `0x0D000000` | request | |
+| 13 | `BEACON_BUILDER` | `0x0B000000` | request | |
 
 `BEACON_BUILDER` signs an execution payload bid or envelope, which share the domain.
 
 A `type` that is not in the table is `UNSUPPORTED`, so a newer client can tell an older signer from
-a malformed request. For `DEPOSIT`, `BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION` the domain
-uses a zero genesis validators root, whatever the request carries.
+a malformed request. For the types whose domain uses the key's genesis fork version, the
+`fork_version` and `genesis_validators_root` in the request are not used. A `DEPOSIT` made for
+another genesis fork version than the key's therefore fails the signing root check.
 
-The enclave does not know the network, so it signs with the `fork_version` it is given. The caller
-must pass the fork version the spec's domain uses for the message.
+For the other types the enclave signs with the `fork_version` it is given. The caller must pass the
+fork version the spec's domain uses for the message.
 
 Web3Signer's signing extension endpoint and commit-boost requests have no opcode, and Web3Signer
 does not send `BEACON_BUILDER` yet. Web3Signer answers 400 for them for an enclave key.
 
 ### Signing checks
 
-The signer answers a signing request in this order, and stops at the first check that fails:
+The signer answers a signing request in this order, and stops at the first that fails:
 
 1. The signer is initialized, or `NOT_INITIALIZED`.
 2. The body decodes, or `BAD_REQUEST`, or `UNSUPPORTED` for a `type` that is not in the table.
 3. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
-4. The signing root the enclave computed equals `signing_root`, or `SIGNING_ROOT_MISMATCH`.
+4. The network: unless the domain uses the key's genesis fork version, the genesis validators root
+   equals the key's, or `NOT_ALLOWED`.
+5. What the key allows: `VOLUNTARY_EXIT` needs the exits flag and `DEPOSIT` the deposits flag. Each
+   failure is `NOT_ALLOWED`.
+6. The signing root the enclave computed equals `signing_root`, or `SIGNING_ROOT_MISMATCH`.
 
-The enclave logs a `SIGNING_ROOT_MISMATCH` at warn.
+The refusals carry fixed text:
+
+| Check | Code | Message |
+|---|---|---|
+| Genesis validators root differs | 136 | `the genesis validators root differs from the key's` |
+| Exit without the flag | 136 | `voluntary exits are not allowed for this key` |
+| Deposit without the flag | 136 | `deposits are not allowed for this key` |
+| Signing root differs | 137 | `the signing root differs from the one the enclave computed` |
+
+The enclave logs each refusal at warn.
 
 ### GET_EVIDENCE
 
@@ -472,10 +503,11 @@ Response Content:
 ```
 
 Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. The data key from `UNWRAP_DEK`
-encrypts each 32-byte secret with AES-256-GCM, with the public key as additional data; `ciphertext`
-is the encrypted secret followed by the tag. `loaded` counts the keys added, `duplicates` the
-entries whose public key was already loaded, by an earlier request or an earlier entry of this one,
-and `rejected` the entries that did not open or whose secret does not match its public key. Without
+encrypts each 32-byte secret with AES-256-GCM, with `pubkey ‖ SSZ(settings)` (85 bytes) as
+additional data; `ciphertext` is the encrypted secret followed by the tag. An entry whose settings
+differ from the sealed ones does not open, and is `rejected`. `loaded` counts the keys added,
+`duplicates` the entries whose public key was already loaded, by an earlier request or an earlier
+entry of this one, and `rejected` the entries that did not open or whose secret does not match its public key. Without
 a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer past
 `MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
 `loaded + duplicates + rejected` always equals the number of entries, and the client treats any
@@ -498,7 +530,7 @@ start at 128.
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |
 | 132 | `KEY_LIMIT_REACHED` | A `LOAD_KEYS` would take the signer past `MAX_KEYS` |
 | 133 | `NOT_INITIALIZED` | A signing request or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
-| 136 | | Reserved |
+| 136 | `NOT_ALLOWED` | The key's settings do not allow the request ([Signing checks](#signing-checks)) |
 | 137 | `SIGNING_ROOT_MISMATCH` | The signing root in the request differs from the one the enclave computed |
 
 The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, signing
@@ -618,5 +650,6 @@ layout is reported as a version mismatch rather than as a malformed answer. A si
 opcode it does not know with `UNSUPPORTED`.
 
 Version 2 replaces the single `SIGN` of version 1 (`0x03`), which signed any 32-byte root, with
-three signing opcodes. `0x03` is not reused, and a signer answers it with `UNSUPPORTED`. A version 1
-signer does not speak to a version 2 client.
+three signing opcodes. `0x03` is not reused, and a signer answers it with `UNSUPPORTED`. Version 2
+also adds the key settings to `SealedKey` and its additional data. A version 1 signer does not
+speak to a version 2 client, and a version 2 signer opens no version 1 key.
