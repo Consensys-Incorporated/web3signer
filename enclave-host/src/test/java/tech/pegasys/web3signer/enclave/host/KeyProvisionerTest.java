@@ -103,40 +103,34 @@ class KeyProvisionerTest {
   }
 
   @Test
-  void checksTheNonceItSentAfterTheReleaseWithAFreshNonceEachTime() {
+  void releasesForTheNonceTheEnclaveGotAFreshOneEachTime() {
     try (TestBroker broker = new TestBroker(dev)) {
       // one provisioner, two calls: a fresh nonce for each call, not for each provisioner
       final KeyProvisioner provisioner = new KeyProvisioner(broker, client, OPTIONS);
       provisioner.provision(seal(FakeEnclaveSigner.randomKeys(1)));
       provisioner.provision(seal(FakeEnclaveSigner.randomKeys(1)));
-      assertThat(broker.nonceChecks).hasSize(2);
-      final NonceCheck first = broker.nonceChecks.get(0);
-      final NonceCheck second = broker.nonceChecks.get(1);
-      // each check follows its own release, and checks the evidence that the release used
-      assertThat(first.releasesBefore()).isEqualTo(1);
-      assertThat(second.releasesBefore()).isEqualTo(2);
-      assertThat(first.evidence()).isEqualTo(broker.released.get(0));
-      assertThat(second.evidence()).isEqualTo(broker.released.get(1));
-      assertThat(first.nonce()).hasSize(32).isNotEqualTo(second.nonce());
-      // the nonce checked is the one the enclave was asked to bind into its evidence
-      assertThat(enclave.evidenceNonces()).containsExactly(first.nonce(), second.nonce());
+      assertThat(broker.releaseNonces).hasSize(2);
+      final byte[] first = broker.releaseNonces.get(0);
+      final byte[] second = broker.releaseNonces.get(1);
+      assertThat(first).hasSize(32).isNotEqualTo(second);
+      // the nonce the release checks is the one the enclave was asked to bind into its evidence
+      assertThat(enclave.evidenceNonces()).containsExactly(first, second);
     }
   }
 
   @Test
-  void aFailedNonceCheckStopsBeforeTheDataKeyReachesTheEnclave() {
+  void aRefusedReleaseSendsTheEnclaveNothing() {
     final Path blob = dir.resolve("release.der");
     try (TestBroker broker = new TestBroker(dev)) {
-      broker.nonceCheckFailure = new EnclaveHostException("not this provisioning's nonce");
+      broker.releaseFailure = new EnclaveHostException("not this provisioning's nonce");
       assertThatThrownBy(
               () ->
                   new KeyProvisioner(broker, client, options(false, blob))
                       .provision(seal(FakeEnclaveSigner.randomKeys(1))))
-          .isSameAs(broker.nonceCheckFailure);
+          .isSameAs(broker.releaseFailure);
     }
     assertThat(enclave.unwrapRequests()).isZero();
     assertThat(enclave.keyCount()).isZero();
-    // nor is the release blob for the rejected evidence written
     assertThat(blob).doesNotExist();
   }
 
@@ -488,25 +482,17 @@ class KeyProvisionerTest {
     return EnclaveClient.create(EnclaveAddress.tcp("127.0.0.1", 1), EnclaveClient.Options.DEFAULT);
   }
 
-  /**
-   * A call of {@link KeyReleaseBroker#checkNonce}, after so many releases: the evidence bytes and
-   * the nonce.
-   */
-  @SuppressWarnings("ArrayRecordComponent")
-  private record NonceCheck(int releasesBefore, byte[] evidence, byte[] nonce) {}
-
   /** Delegates to a real broker, with overrides for the checks under test. */
   private static final class TestBroker implements KeyReleaseBroker {
     private final KeyReleaseBroker delegate;
     private KeyBundle.Provider provider;
     private Integer platform;
     private RuntimeException policyFailure;
-    private RuntimeException nonceCheckFailure;
+    private RuntimeException releaseFailure;
     private int policyChecks;
     private int releases;
-    private final List<NonceCheck> nonceChecks = new ArrayList<>();
-    // the evidence bytes of each release
-    private final List<byte[]> released = new ArrayList<>();
+    // the nonce of each release
+    private final List<byte[]> releaseNonces = new ArrayList<>();
 
     TestBroker(final KeyReleaseBroker delegate) {
       this.delegate = delegate;
@@ -533,19 +519,13 @@ class KeyProvisionerTest {
     }
 
     @Override
-    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
+    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
       releases++;
-      released.add(evidence.evidence().clone());
-      return delegate.release(dek, evidence);
-    }
-
-    @Override
-    public void checkNonce(final Evidence evidence, final byte[] nonce) {
-      nonceChecks.add(new NonceCheck(releases, evidence.evidence().clone(), nonce.clone()));
-      if (nonceCheckFailure != null) {
-        throw nonceCheckFailure;
+      releaseNonces.add(nonce.clone());
+      if (releaseFailure != null) {
+        throw releaseFailure;
       }
-      delegate.checkNonce(evidence, nonce);
+      return delegate.release(dek, evidence, nonce);
     }
 
     @Override

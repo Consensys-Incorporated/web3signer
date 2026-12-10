@@ -39,6 +39,7 @@ dependencyManagement {
   dependencies {
     dependency 'com.google.code.findbugs:jsr305:3.0.2'
     dependency 'com.fasterxml.jackson.core:jackson-databind:2.22.3'
+    dependency 'com.fasterxml.jackson.dataformat:jackson-dataformat-cbor:2.22.3'
     dependency 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml:2.22.3'
 
     dependencySet(group: 'com.google.errorprone', version: '2.50.0') {

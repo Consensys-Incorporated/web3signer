@@ -48,6 +48,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class DevKeyReleaseBrokerTest {
+  // the dev broker checks no nonce
+  private static final byte[] ANY_NONCE = new byte[32];
   private static KeyPair releaseKey;
 
   @TempDir Path dir;
@@ -85,7 +87,7 @@ class DevKeyReleaseBrokerTest {
 
       assertThat(expected).hasSize(Protocol.DEK_SIZE);
       assertThat(dataKey.dek().provider()).isEqualTo(KeyBundle.Provider.DEV);
-      assertThat(open(broker.release(dataKey.dek(), devEvidence()))).isEqualTo(expected);
+      assertThat(open(broker.release(dataKey.dek(), devEvidence(), ANY_NONCE))).isEqualTo(expected);
     }
   }
 
@@ -94,7 +96,7 @@ class DevKeyReleaseBrokerTest {
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1));
         DataKey dataKey = broker.newDataKey()) {
       final CMSEnvelopedData envelope =
-          new CMSEnvelopedData(broker.release(dataKey.dek(), devEvidence()));
+          new CMSEnvelopedData(broker.release(dataKey.dek(), devEvidence(), ANY_NONCE));
       final RecipientInformation recipient =
           envelope.getRecipientInfos().getRecipients().iterator().next();
 
@@ -129,7 +131,7 @@ class DevKeyReleaseBrokerTest {
     }
     final KeyBundle.Dek dek = new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), wrapped);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
-      assertThat(open(broker.release(dek, devEvidence()))).isEqualTo(dataKey);
+      assertThat(open(broker.release(dek, devEvidence(), ANY_NONCE))).isEqualTo(dataKey);
     }
   }
 
@@ -138,7 +140,7 @@ class DevKeyReleaseBrokerTest {
     final KeyBundle.Dek tooShort =
         new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[12]);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
-      assertThatThrownBy(() -> broker.release(tooShort, devEvidence()))
+      assertThatThrownBy(() -> broker.release(tooShort, devEvidence(), ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The wrapped data key is too short");
     }
@@ -149,7 +151,7 @@ class DevKeyReleaseBrokerTest {
     try (DevKeyReleaseBroker first = new DevKeyReleaseBroker(masterKey(1));
         DevKeyReleaseBroker second = new DevKeyReleaseBroker(masterKey(2));
         DataKey dataKey = first.newDataKey()) {
-      assertThatThrownBy(() -> second.release(dataKey.dek(), devEvidence()))
+      assertThatThrownBy(() -> second.release(dataKey.dek(), devEvidence(), ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The dev master key does not open this bundle's data key");
     }
@@ -173,7 +175,7 @@ class DevKeyReleaseBrokerTest {
         DevKeyReleaseBroker same = new DevKeyReleaseBroker(masterKey(0xab));
         DataKey dataKey = fromFile.newDataKey()) {
       final byte[] expected = dataKey.plaintext().clone();
-      assertThat(open(same.release(dataKey.dek(), devEvidence()))).isEqualTo(expected);
+      assertThat(open(same.release(dataKey.dek(), devEvidence(), ANY_NONCE))).isEqualTo(expected);
     }
   }
 
@@ -205,7 +207,7 @@ class DevKeyReleaseBrokerTest {
             Map.of(),
             new byte[64]);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
-      assertThatThrownBy(() -> broker.release(kmsDek, devEvidence()))
+      assertThatThrownBy(() -> broker.release(kmsDek, devEvidence(), ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The bundle was sealed with provider aws-kms, but the dev broker was given");
       assertThatThrownBy(() -> broker.assertEvidenceRequired(kmsDek))
@@ -222,7 +224,9 @@ class DevKeyReleaseBrokerTest {
       assertThatThrownBy(
               () ->
                   broker.release(
-                      dataKey.dek(), new Evidence(Protocol.EVIDENCE_AWS_NITRO, spki, spki)))
+                      dataKey.dek(),
+                      new Evidence(Protocol.EVIDENCE_AWS_NITRO, spki, spki),
+                      ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The dev broker accepts evidence type 0, but the enclave produced type 1");
     }
@@ -248,7 +252,9 @@ class DevKeyReleaseBrokerTest {
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1));
         DataKey dataKey = broker.newDataKey()) {
       assertThatThrownBy(
-              () -> broker.release(dataKey.dek(), new Evidence(Protocol.EVIDENCE_DEV, spki, spki)))
+              () ->
+                  broker.release(
+                      dataKey.dek(), new Evidence(Protocol.EVIDENCE_DEV, spki, spki), ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The release key is not an RSA public key")
           .hasCauseInstanceOf(GeneralSecurityException.class);
@@ -269,7 +275,7 @@ class DevKeyReleaseBrokerTest {
     final DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1));
     try (DataKey dataKey = broker.newDataKey()) {
       broker.close();
-      assertThatThrownBy(() -> broker.release(dataKey.dek(), devEvidence()))
+      assertThatThrownBy(() -> broker.release(dataKey.dek(), devEvidence(), ANY_NONCE))
           .isInstanceOf(IllegalStateException.class)
           .hasMessage("The dev key release broker is closed");
     }
@@ -288,7 +294,7 @@ class DevKeyReleaseBrokerTest {
       assertThatThrownBy(dataKey::plaintext)
           .isInstanceOf(IllegalStateException.class)
           .hasMessage("The data key is closed");
-      assertThat(open(broker.release(dataKey.dek(), devEvidence()))).isEqualTo(expected);
+      assertThat(open(broker.release(dataKey.dek(), devEvidence(), ANY_NONCE))).isEqualTo(expected);
     }
   }
 
@@ -313,7 +319,9 @@ class DevKeyReleaseBrokerTest {
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1));
         DataKey dataKey = broker.newDataKey()) {
       assertThatThrownBy(
-              () -> broker.release(dataKey.dek(), new Evidence(Protocol.EVIDENCE_DEV, spki, spki)))
+              () ->
+                  broker.release(
+                      dataKey.dek(), new Evidence(Protocol.EVIDENCE_DEV, spki, spki), ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The release key must be RSA with at least 2048 bits");
     }
@@ -340,7 +348,7 @@ class DevKeyReleaseBrokerTest {
     }
     final KeyBundle.Dek dek = new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), wrapped);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1))) {
-      assertThatThrownBy(() -> broker.release(dek, devEvidence()))
+      assertThatThrownBy(() -> broker.release(dek, devEvidence(), ANY_NONCE))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("The wrapped data key holds 5 bytes, not 32");
     }

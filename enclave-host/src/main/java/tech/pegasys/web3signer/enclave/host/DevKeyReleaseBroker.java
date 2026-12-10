@@ -144,8 +144,10 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
     return dataKey;
   }
 
+  /** Accepts any nonce: dev evidence is the release key alone, and proves nothing. */
   @Override
-  public synchronized byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
+  public synchronized byte[] release(
+      final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
     checkProvider(dek);
     checkEvidenceType(evidence);
     final byte[] releaseKey = evidence.releaseKey();
@@ -193,10 +195,6 @@ public final class DevKeyReleaseBroker implements KeyReleaseBroker {
       throw new IllegalStateException("RSA is not available", e);
     }
   }
-
-  /** Accepts any nonce: dev evidence proves nothing. */
-  @Override
-  public void checkNonce(final Evidence evidence, final byte[] nonce) {}
 
   /** Always fails: anyone with the master key can open the data key, with no evidence. */
   @Override

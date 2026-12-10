@@ -12,130 +12,66 @@
  */
 package tech.pegasys.web3signer.enclave.host.aws;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.HashSet;
+import java.io.IOException;
 import java.util.Optional;
-import java.util.Set;
+
+import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonStreamContext;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.core.StreamReadConstraints;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import com.fasterxml.jackson.dataformat.cbor.CBORParser;
 
 /**
- * The {@code nonce} and {@code user_data} of an AWS Nitro attestation document, as AWS specifies it
- * in attestation_process.md of aws-nitro-enclaves-nsm-api: a COSE_Sign1 structure, tagged with 18
- * or not, that is an array of the protected header ({@code bstr}), the unprotected header (a map),
- * the payload ({@code bstr}) and the signature ({@code bstr}). The payload is a map.
+ * The {@code nonce} of an AWS Nitro attestation document, as AWS specifies it in
+ * attestation_process.md of aws-nitro-enclaves-nsm-api: a COSE_Sign1 structure, tagged with 18 or
+ * not, that is an array of the protected header ({@code bstr}), the unprotected header (a map), the
+ * payload ({@code bstr}) and the signature ({@code bstr}). The payload is a map.
  *
- * <p>Reads the structure in any well-formed CBOR encoding, since the specification fixes none: the
- * Nitro hypervisor, for one, writes the payload map with an indefinite length. Items may nest at
- * most {@value #MAX_DEPTH} levels deep, which only bounds the recursion. Fields other than {@code
- * nonce} and {@code user_data}, including any that AWS adds, are skipped unread. Those two must be
- * byte strings; null, which the hypervisor writes for an empty field although the specification
- * forbids it, counts as absent, like a missing field. Text keys are compared as bytes: no text is
- * decoded. A duplicate text key in the payload map is refused, as RFC 8949 counts such a map
- * invalid; maps that are skipped unread are not checked.
+ * <p>Jackson's CBOR parser reads the structure in any encoding the specification allows: the Nitro
+ * hypervisor, for one, writes the payload map with an indefinite length. Other fields, including
+ * any that AWS adds, are skipped unread. The nonce must be a byte string; null, which the
+ * hypervisor writes for an empty field although the specification forbids it, counts as absent,
+ * like a missing field. A map with a duplicate key is refused, and items may nest at most {@value
+ * #MAX_DEPTH} levels deep.
  *
- * <p>Nothing else is validated, and neither are the signature and the certificate chain: these are
- * the bytes that AWS KMS verified before it released the data key ("AWS KMS verifies that the
+ * <p>Nothing else is validated, and neither are the signature and the certificate chain: AWS KMS
+ * verifies these bytes before it releases a data key to them ("AWS KMS verifies that the
  * attestation document came from a valid source").
  */
 final class AttestationDocument {
-  // the specification needs 3 levels; the limit only bounds the recursion
+  // the specification needs 3 levels; the limit only bounds what the parser keeps track of
   private static final int MAX_DEPTH = 32;
   private static final int COSE_SIGN1_TAG = 18;
+  private static final int NO_TAG = -1;
+  // named in errors: the payload is parsed on its own, so its offsets count from its first byte
+  private static final String DOCUMENT = "the attestation document";
+  private static final String PAYLOAD = "the attestation document's payload";
 
-  private static final int UNSIGNED = 0;
-  private static final int NEGATIVE = 1;
-  private static final int BYTES = 2;
-  private static final int TEXT = 3;
-  private static final int ARRAY = 4;
-  private static final int MAP = 5;
-  private static final int TAG = 6;
-  private static final int SIMPLE = 7;
-  private static final int NULL = 22;
-  private static final int INDEFINITE = 31;
-  private static final int BREAK = 0xff;
-
-  private static final byte[] NONCE_KEY = "nonce".getBytes(StandardCharsets.UTF_8);
-  private static final byte[] USER_DATA_KEY = "user_data".getBytes(StandardCharsets.UTF_8);
+  private static final CBORFactory CBOR =
+      CBORFactory.builder()
+          .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+          .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_DEPTH).build())
+          .build();
 
   private final byte[] nonce;
-  private final byte[] userData;
 
-  private AttestationDocument(final byte[] nonce, final byte[] userData) {
+  private AttestationDocument(final byte[] nonce) {
     this.nonce = nonce;
-    this.userData = userData;
   }
 
   /**
-   * Reads {@code nonce} and {@code user_data} from a COSE_Sign1 attestation document.
+   * Reads {@code nonce} from a COSE_Sign1 attestation document.
    *
-   * @throws IllegalArgumentException when it is not such a document in well-formed CBOR, nests
-   *     deeper than {@value #MAX_DEPTH} levels, or repeats a key of its payload map
+   * @throws IllegalArgumentException when it is not such a document in CBOR; the message names the
+   *     part, the byte offset and the field at fault
    */
   static AttestationDocument parse(final byte[] coseSign1) {
-    final Reader document = new Reader(coseSign1);
-    Head sign1 = document.item();
-    // the tag is a level of nesting, as anywhere else
-    int sign1Depth = 0;
-    if (sign1.major() == TAG) {
-      if (sign1.value() != COSE_SIGN1_TAG) {
-        throw invalid("unexpected type");
-      }
-      sign1 = document.item();
-      sign1Depth = 1;
-    }
-    if (sign1.major() != ARRAY) {
-      throw invalid("unexpected type");
-    }
-    document.requireNext(sign1, 0);
-    document.bytes(); // protected header
-    document.requireNext(sign1, 1);
-    final Head unprotected = document.item();
-    if (unprotected.major() != MAP) {
-      throw invalid("unexpected type");
-    }
-    document.skipContent(unprotected, sign1Depth + 1);
-    document.requireNext(sign1, 2);
-    final byte[] payload = document.bytes();
-    document.requireNext(sign1, 3);
-    document.bytes(); // signature
-    if (document.hasNext(sign1, 4)) {
-      throw invalid("unexpected type");
-    }
-    document.requireEnd();
-    return parsePayload(new Reader(payload));
-  }
-
-  private static AttestationDocument parsePayload(final Reader payload) {
-    final Head map = payload.item();
-    if (map.major() != MAP) {
-      throw invalid("unexpected type");
-    }
-    // text keys compared by their bytes, which need no decoding
-    final Set<String> keys = new HashSet<>();
-    byte[] nonce = null;
-    byte[] userData = null;
-    for (long i = 0; payload.hasNext(map, i); i++) {
-      final Head keyHead = payload.item();
-      if (keyHead.major() != TEXT) {
-        payload.skipContent(keyHead, 1);
-        payload.skip(1);
-        continue;
-      }
-      final byte[] key = payload.stringContent(keyHead);
-      if (!keys.add(new String(key, StandardCharsets.ISO_8859_1))) {
-        throw invalid("duplicate key");
-      }
-      if (Arrays.equals(key, NONCE_KEY)) {
-        nonce = payload.bytesOrNull();
-      } else if (Arrays.equals(key, USER_DATA_KEY)) {
-        userData = payload.bytesOrNull();
-      } else {
-        payload.skip(1);
-      }
-    }
-    payload.requireEnd();
-    return new AttestationDocument(nonce, userData);
+    final byte[] payload = read(coseSign1, DOCUMENT, AttestationDocument::payloadOf);
+    return new AttestationDocument(read(payload, PAYLOAD, AttestationDocument::nonceOf));
   }
 
   /** The nonce the document carries; empty when it carries none or null. */
@@ -143,205 +79,117 @@ final class AttestationDocument {
     return Optional.ofNullable(nonce).map(byte[]::clone);
   }
 
-  /** The user data the document carries; empty when it carries none or null. */
-  Optional<byte[]> userData() {
-    return Optional.ofNullable(userData).map(byte[]::clone);
+  private static byte[] payloadOf(final CBORParser document) throws IOException {
+    if (document.nextToken() != JsonToken.START_ARRAY) {
+      throw invalid(document, DOCUMENT, "it is not a COSE_Sign1 array");
+    }
+    final int tag = document.getCurrentTag();
+    if (tag != NO_TAG && tag != COSE_SIGN1_TAG) {
+      throw invalid(document, DOCUMENT, "it has tag " + tag + ", not 18 (COSE_Sign1)");
+    }
+    byteString(document, DOCUMENT, "the protected header");
+    if (document.nextToken() != JsonToken.START_OBJECT) {
+      throw invalid(document, DOCUMENT, "the unprotected header is not a map");
+    }
+    document.skipChildren();
+    final byte[] payload = byteString(document, DOCUMENT, "the payload");
+    byteString(document, DOCUMENT, "the signature");
+    if (document.nextToken() != JsonToken.END_ARRAY) {
+      throw invalid(document, DOCUMENT, "the COSE_Sign1 array has more than 4 items");
+    }
+    return payload;
   }
 
-  private static IllegalArgumentException invalid(final String reason) {
-    return new IllegalArgumentException("Cannot read the attestation document: " + reason);
+  /** The nonce, or null when the payload carries none. */
+  private static byte[] nonceOf(final CBORParser payload) throws IOException {
+    if (payload.nextToken() != JsonToken.START_OBJECT) {
+      throw invalid(payload, PAYLOAD, "it is not a map");
+    }
+    byte[] nonce = null;
+    while (payload.nextToken() == JsonToken.FIELD_NAME) {
+      if (payload.currentName().equals("nonce")) {
+        nonce = byteStringOrNull(payload, "nonce");
+      } else {
+        payload.nextToken();
+        payload.skipChildren();
+      }
+    }
+    return nonce;
+  }
+
+  private static byte[] byteString(final JsonParser parser, final String part, final String what)
+      throws IOException {
+    if (parser.nextToken() != JsonToken.VALUE_EMBEDDED_OBJECT) {
+      throw invalid(parser, part, what + " is not a byte string");
+    }
+    return parser.getBinaryValue();
+  }
+
+  private static byte[] byteStringOrNull(final JsonParser payload, final String field)
+      throws IOException {
+    final JsonToken token = payload.nextToken();
+    if (token == JsonToken.VALUE_NULL) {
+      return null;
+    }
+    if (token != JsonToken.VALUE_EMBEDDED_OBJECT) {
+      throw invalid(payload, PAYLOAD, field + " is not a byte string");
+    }
+    return payload.getBinaryValue();
+  }
+
+  @FunctionalInterface
+  private interface Reader<T> {
+    T read(CBORParser parser) throws IOException;
   }
 
   /**
-   * The initial byte of an item, with its argument: a value, a length or a count. An indefinite
-   * length has no argument.
+   * Reads the one item in {@code bytes}: CBOR allows a sequence of items, but an attestation
+   * document, and its payload, are one each.
    */
-  private record Head(int major, int info, long value) {
-    boolean indefinite() {
-      return info == INDEFINITE;
+  private static <T> T read(final byte[] bytes, final String part, final Reader<T> reader) {
+    try (CBORParser parser = CBOR.createParser(bytes)) {
+      try {
+        final T item = reader.read(parser);
+        if (parser.nextToken() != null) {
+          throw invalid(parser, part, "trailing bytes");
+        }
+        return item;
+      } catch (final JsonProcessingException e) {
+        // the parser's own refusals; some, such as too deep a nesting, carry no location
+        final JsonLocation at =
+            e.getLocation() != null ? e.getLocation() : parser.currentLocation();
+        throw invalid(part, at.getByteOffset(), fieldOf(parser), e.getOriginalMessage());
+      }
+    } catch (final IOException e) {
+      throw invalid(part, -1, null, e.getMessage());
     }
   }
 
-  private static final class Reader {
-    private final byte[] data;
-    private int position;
-
-    Reader(final byte[] data) {
-      this.data = data;
-    }
-
-    /** The head of the next item; a break, which ends an indefinite length, is not an item. */
-    Head item() {
-      final Head head = head();
-      if (head.major() == SIMPLE && head.indefinite()) {
-        throw invalid("unexpected break");
-      }
-      return head;
-    }
-
-    private Head head() {
-      final int initial = next();
-      final int major = initial >>> 5;
-      final int info = initial & 0x1f;
-      if (info >= 28 && info <= 30) {
-        throw invalid("malformed");
-      }
-      if (info == INDEFINITE) {
-        // strings, arrays and maps, and the break; integers and tags have no indefinite length
-        if (major == UNSIGNED || major == NEGATIVE || major == TAG) {
-          throw invalid("malformed");
-        }
-        return new Head(major, info, 0);
-      }
-      long value = info;
-      if (info >= 24) {
-        // 1, 2, 4 or 8 bytes; a value above 2^63 is negative here, and too long for any input
-        value = 0;
-        for (int i = 0; i < 1 << (info - 24); i++) {
-          value = (value << 8) | next();
-        }
-      }
-      // RFC 8949, section 3.3: a simple value below 32 in a following byte is not well-formed
-      if (major == SIMPLE && info == 24 && value < 32) {
-        throw invalid("malformed");
-      }
-      return new Head(major, info, value);
-    }
-
-    /**
-     * Whether the array or map {@code container} has an item at {@code index}; for an indefinite
-     * length, consumes the break that ends it.
-     */
-    boolean hasNext(final Head container, final long index) {
-      if (container.indefinite()) {
-        if (position >= data.length) {
-          throw invalid("truncated");
-        }
-        return !skipIf(BREAK);
-      }
-      return Long.compareUnsigned(index, container.value()) < 0;
-    }
-
-    void requireNext(final Head container, final long index) {
-      if (!hasNext(container, index)) {
-        throw invalid("unexpected type");
+  /** The innermost field the parser is in, or null outside any. */
+  private static String fieldOf(final JsonParser parser) {
+    for (JsonStreamContext context = parser.getParsingContext();
+        context != null;
+        context = context.getParent()) {
+      if (context.getCurrentName() != null) {
+        return context.getCurrentName();
       }
     }
+    return null;
+  }
 
-    private boolean skipIf(final int value) {
-      if (position < data.length && (data[position] & 0xff) == value) {
-        position++;
-        return true;
-      }
-      return false;
-    }
+  private static IllegalArgumentException invalid(
+      final JsonParser parser, final String part, final String reason) {
+    return invalid(part, parser.currentTokenLocation().getByteOffset(), null, reason);
+  }
 
-    byte[] bytes() {
-      final Head head = item();
-      if (head.major() != BYTES) {
-        throw invalid("unexpected type");
-      }
-      return stringContent(head);
-    }
-
-    /** A byte string, or null for the CBOR {@code null}. */
-    byte[] bytesOrNull() {
-      final Head head = item();
-      if (head.major() == SIMPLE && head.info() == NULL) {
-        return null;
-      }
-      if (head.major() != BYTES) {
-        throw invalid("unexpected type");
-      }
-      return stringContent(head);
-    }
-
-    /** The bytes of the byte or text string {@code head}, joined from its chunks if indefinite. */
-    byte[] stringContent(final Head head) {
-      if (!head.indefinite()) {
-        return take(head.value());
-      }
-      final ByteArrayOutputStream joined = new ByteArrayOutputStream();
-      while (!skipIf(BREAK)) {
-        joined.writeBytes(take(chunk(head).value()));
-      }
-      return joined.toByteArray();
-    }
-
-    /** A chunk of the indefinite-length string {@code head}: a definite string of its type. */
-    private Head chunk(final Head head) {
-      final Head chunk = item();
-      if (chunk.major() != head.major() || chunk.indefinite()) {
-        throw invalid("malformed");
-      }
-      return chunk;
-    }
-
-    /** Skips one item at nesting {@code depth}. */
-    void skip(final int depth) {
-      skipContent(item(), depth);
-    }
-
-    /** Skips what follows {@code head}, an item at nesting {@code depth}. */
-    void skipContent(final Head head, final int depth) {
-      if (depth > MAX_DEPTH) {
-        throw invalid("nested deeper than " + MAX_DEPTH);
-      }
-      switch (head.major()) {
-        case UNSIGNED, NEGATIVE, SIMPLE -> {
-          // the head holds the whole item, floats included
-        }
-        case BYTES, TEXT -> {
-          if (!head.indefinite()) {
-            advance(head.value());
-          } else {
-            while (!skipIf(BREAK)) {
-              advance(chunk(head).value());
-            }
-          }
-        }
-        case ARRAY -> {
-          // each item takes at least a byte, so a huge count runs out of input
-          for (long i = 0; hasNext(head, i); i++) {
-            skip(depth + 1);
-          }
-        }
-        case MAP -> {
-          for (long i = 0; hasNext(head, i); i++) {
-            skip(depth + 1);
-            skip(depth + 1);
-          }
-        }
-        case TAG -> skip(depth + 1);
-        default -> throw new IllegalStateException("CBOR has 8 major types");
-      }
-    }
-
-    void requireEnd() {
-      if (position != data.length) {
-        throw invalid("trailing bytes");
-      }
-    }
-
-    private int next() {
-      if (position >= data.length) {
-        throw invalid("truncated");
-      }
-      return data[position++] & 0xff;
-    }
-
-    /** The next {@code length} bytes; a length past the end, or above 2^63, is truncated. */
-    private byte[] take(final long length) {
-      final int start = position;
-      advance(length);
-      return Arrays.copyOfRange(data, start, position);
-    }
-
-    private void advance(final long length) {
-      if (length < 0 || length > data.length - position) {
-        throw invalid("truncated");
-      }
-      position += (int) length;
-    }
+  private static IllegalArgumentException invalid(
+      final String part, final long byteOffset, final String field, final String reason) {
+    return new IllegalArgumentException(
+        "Cannot read "
+            + part
+            + (byteOffset < 0 ? "" : " at byte " + byteOffset)
+            + (field == null ? "" : ", in field " + field)
+            + ": "
+            + reason);
   }
 }

@@ -37,15 +37,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
- * the broker release the data key to the release key the evidence binds, check that the evidence
- * carries the nonce where the provider's evidence can carry one, unwrap the data key there, load
- * the sealed keys. Additive; never retried once the enclave answers.
+ * the broker check that the evidence carries the nonce (where the provider's evidence can carry
+ * one) and release the data key to the release key the evidence binds, unwrap the data key there,
+ * load the sealed keys. Additive; never retried once the enclave answers.
  */
 public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
   // the shortest wait for the first STATUS of a session, whatever is left of connectWait
   private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
 
+  // A fresh nonce per provisioning, checked in the evidence before the data key is released.
+  // Without it, someone holding the release key of an earlier enclave could replay that enclave's
+  // evidence and get a release blob their key opens: the data key, and with it every sealed key.
   private static final int NONCE_SIZE = 32;
   private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -115,9 +118,7 @@ public final class KeyProvisioner {
       final byte[] nonce = new byte[NONCE_SIZE];
       RANDOM.nextBytes(nonce);
       final Evidence evidence = session.evidence(nonce);
-      final byte[] blob = broker.release(bundle.dek(), evidence);
-      // only now has the provider validated the evidence, and the enclave has no data key yet
-      broker.checkNonce(evidence, nonce);
+      final byte[] blob = broker.release(bundle.dek(), evidence, nonce);
       dumpReleaseBlob(blob);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());

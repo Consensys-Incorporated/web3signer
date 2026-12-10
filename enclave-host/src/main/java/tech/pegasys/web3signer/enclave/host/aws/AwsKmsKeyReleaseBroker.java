@@ -205,13 +205,17 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   /**
-   * KMS verifies the attestation document and encrypts to the public key inside it, so the release
-   * key that travels beside the evidence is not used here.
+   * Checks that the attestation document carries {@code nonce}, then asks KMS to release the data
+   * key. The check reads bytes that KMS has not validated yet, but KMS releases only for these same
+   * bytes after verifying them (AWS signature, certificate chain, key policy): a document that
+   * fails KMS gets nothing either way. KMS encrypts to the public key inside the document, so the
+   * release key that travels beside the evidence is not used here.
    */
   @Override
-  public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
+  public byte[] release(final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
     checkProvider(dek);
     checkEvidenceType(evidence);
+    checkNonce(evidence, nonce);
     final DecryptResponse response;
     try {
       response =
@@ -247,13 +251,7 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
     return response.ciphertextForRecipient().asByteArray();
   }
 
-  /**
-   * Reads the attestation document that {@link #release} sent: KMS validated these bytes (AWS
-   * signature, certificate chain, key policy) before it released the data key, so they are only
-   * parsed here.
-   */
-  @Override
-  public void checkNonce(final Evidence evidence, final byte[] nonce) {
+  private static void checkNonce(final Evidence evidence, final byte[] nonce) {
     final AttestationDocument document = AttestationDocument.parse(evidence.evidence());
     if (!document.nonce().map(n -> Arrays.equals(n, nonce)).orElse(false)) {
       throw new EnclaveHostException(

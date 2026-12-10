@@ -627,13 +627,8 @@ class KeySealerTest {
     }
 
     @Override
-    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
-      return delegate.release(dek, evidence);
-    }
-
-    @Override
-    public void checkNonce(final Evidence evidence, final byte[] nonce) {
-      delegate.checkNonce(evidence, nonce);
+    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
+      return delegate.release(dek, evidence, nonce);
     }
 
     @Override
