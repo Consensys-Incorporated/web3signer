@@ -53,7 +53,7 @@ import org.apache.tuweni.bytes.Bytes;
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
   // the real signer's message
-  private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS answered OK since the start";
+  private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS has run since the start";
 
   private final Listener listener;
   private final Thread acceptThread;

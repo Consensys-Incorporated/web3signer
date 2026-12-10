@@ -112,11 +112,10 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
               : "the enclave did not report its key count";
       out()
           .printf(
-              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; %s%n",
+              "Provisioned %s: %d loaded, %d duplicates of %d; %s%n",
               bundle,
               result.counts().loaded(),
               result.counts().duplicates(),
-              result.counts().rejected(),
               keyBundle.keys().size(),
               held);
       return 0;

@@ -19,6 +19,7 @@ import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
@@ -263,8 +264,13 @@ public final class FakeEnclaveSigner implements AutoCloseable {
           }
         }
       }
-      return ok(
-          request, Messages.encodeKeyLoadCounts(new KeyLoadCounts(loaded, duplicates, rejected)));
+      if (rejected > 0) {
+        return new Frame(
+            request.requestId(),
+            Protocol.KEYS_REJECTED,
+            Messages.encodeKeysRejected(new KeysRejected(loaded, duplicates, rejected)));
+      }
+      return ok(request, Messages.encodeKeyLoadCounts(new KeyLoadCounts(loaded, duplicates)));
     }
 
     /** The secret, or null when the entry does not open or does not match its public key. */

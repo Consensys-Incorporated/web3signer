@@ -29,6 +29,7 @@ import tech.pegasys.teku.infrastructure.ssz.schema.collections.SszByteVectorSche
 import tech.pegasys.teku.infrastructure.ssz.sos.SszDeserializeException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 
 import java.io.IOException;
@@ -320,11 +321,19 @@ class TekuSszCompatibilityTest {
 
   @Test
   void loadKeysResponse() throws Exception {
-    final KeyLoadCounts result = new KeyLoadCounts(5, 2, 1);
+    final KeyLoadCounts result = new KeyLoadCounts(5, 2);
     final byte[] response = Messages.encodeKeyLoadCounts(result);
+    assertSameEncoding(response, container(UINT32, UINT32), uint32(5), uint32(2));
+    assertThat(Messages.decodeKeyLoadCounts(response, 7)).isEqualTo(result);
+  }
+
+  @Test
+  void keysRejectedResponse() throws Exception {
+    final KeysRejected result = new KeysRejected(5, 2, 1);
+    final byte[] response = Messages.encodeKeysRejected(result);
     assertSameEncoding(
         response, container(UINT32, UINT32, UINT32), uint32(5), uint32(2), uint32(1));
-    assertThat(Messages.decodeKeyLoadCounts(response, 8)).isEqualTo(result);
+    assertThat(Messages.decodeKeysRejected(response)).isEqualTo(result);
   }
 
   @Test

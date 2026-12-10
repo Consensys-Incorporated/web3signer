@@ -110,8 +110,7 @@ class CommandlineParserEnclaveTest {
             "--bundle=" + bundle,
             "--dev-master-key-file=" + masterKeyFile());
     assertThat(provisioned).as(commandError.toString()).isZero();
-    assertThat(commandOutput.toString())
-        .contains("0 duplicates, 0 rejected of 2; the enclave holds 2 keys");
+    assertThat(commandOutput.toString()).contains("0 duplicates of 2; the enclave holds 2 keys");
     assertThat(keys).allMatch(enclave::holds);
 
     assertThat(parser.parseCommandLine("enclave", "status", address(), "--min-keys=2")).isZero();

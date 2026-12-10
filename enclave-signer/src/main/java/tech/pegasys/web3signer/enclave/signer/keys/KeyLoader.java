@@ -79,21 +79,30 @@ public final class KeyLoader {
    * @return how many keys were added, were duplicates, and were rejected
    * @throws KeyTable.LimitReachedException if the table would hold more than {@code MAX_KEYS} keys
    */
-  public KeyLoadCounts load(final List<SealedKey> entries) throws KeyTable.LimitReachedException {
+  public Result load(final List<SealedKey> entries) throws KeyTable.LimitReachedException {
     try (Arena staging = Arena.ofConfined()) {
       final MemorySegment scalars = staging.allocate((long) entries.size() * Blst.SCALAR_SIZE, 8);
       try {
         final Opened opened = openAll(entries, scalars);
         final int added = keys.addAll(opened.keys());
         // another connection may have added some of these keys meanwhile
-        return new KeyLoadCounts(
-            added, opened.duplicates() + (opened.keys().size() - added), opened.rejected());
+        return new Result(
+            new KeyLoadCounts(added, opened.duplicates() + (opened.keys().size() - added)),
+            opened.rejected());
       } finally {
         scalars.fill((byte) 0);
         wipe();
       }
     }
   }
+
+  /**
+   * What a load did.
+   *
+   * @param counts the keys added and the duplicates
+   * @param rejected the entries that did not open or do not match their public key
+   */
+  public record Result(KeyLoadCounts counts, int rejected) {}
 
   /** What opening the entries gave: the keys, in views of the staging segment, and the counts. */
   private record Opened(List<OpenedKey> keys, int duplicates, int rejected) {}

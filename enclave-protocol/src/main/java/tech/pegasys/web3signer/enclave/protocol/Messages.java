@@ -148,18 +148,44 @@ public final class Messages {
   }
 
   /**
-   * Answer to {@code LOAD_KEYS}.
+   * Answer to {@code LOAD_KEYS}. A request with a rejected entry is answered {@code KEYS_REJECTED}
+   * instead.
    *
    * @param loaded entries added to the key set
    * @param duplicates entries whose public key was already loaded
-   * @param rejected entries that failed authentication or the key checks
    */
-  public record KeyLoadCounts(long loaded, long duplicates, long rejected) {
-    public static final KeyLoadCounts EMPTY = new KeyLoadCounts(0, 0, 0);
+  public record KeyLoadCounts(long loaded, long duplicates) {
+    public static final KeyLoadCounts EMPTY = new KeyLoadCounts(0, 0);
 
     public KeyLoadCounts plus(final KeyLoadCounts other) {
-      return new KeyLoadCounts(
-          loaded + other.loaded, duplicates + other.duplicates, rejected + other.rejected);
+      return new KeyLoadCounts(loaded + other.loaded, duplicates + other.duplicates);
+    }
+  }
+
+  /**
+   * Body of the {@code KEYS_REJECTED} answer to {@code LOAD_KEYS}, the one refusal that carries
+   * data rather than an {@code ErrorMessage}.
+   *
+   * @param loaded entries added to the key set
+   * @param duplicates entries whose public key was already loaded
+   * @param rejected entries that did not open or whose secret does not match its public key
+   */
+  public record KeysRejected(long loaded, long duplicates, long rejected) {
+
+    /** The number of entries the counts account for. */
+    public long entries() {
+      return loaded + duplicates + rejected;
+    }
+
+    @Override
+    public String toString() {
+      return loaded
+          + " loaded, "
+          + duplicates
+          + " duplicates, "
+          + rejected
+          + " rejected of "
+          + entries();
     }
   }
 
@@ -364,11 +390,7 @@ public final class Messages {
   }
 
   public static byte[] encodeKeyLoadCounts(final KeyLoadCounts counts) {
-    return Ssz.writeContainer()
-        .uint32(counts.loaded())
-        .uint32(counts.duplicates())
-        .uint32(counts.rejected())
-        .toBytes();
+    return Ssz.writeContainer().uint32(counts.loaded()).uint32(counts.duplicates()).toBytes();
   }
 
   /** Decodes the answer to a request of {@code entries} sealed keys, which it must account for. */
@@ -376,20 +398,35 @@ public final class Messages {
       throws IOException {
     final KeyLoadCounts counts =
         Ssz.readContainer(
-            body,
-            "LOAD_KEYS response",
-            in -> new KeyLoadCounts(in.uint32(), in.uint32(), in.uint32()));
-    final long sum = counts.loaded() + counts.duplicates() + counts.rejected();
+            body, "LOAD_KEYS response", in -> new KeyLoadCounts(in.uint32(), in.uint32()));
+    final long sum = counts.loaded() + counts.duplicates();
     Ssz.checkBody(
         sum == entries, "LOAD_KEYS response", "counts add up to " + sum + ", expected " + entries);
     return counts;
+  }
+
+  public static byte[] encodeKeysRejected(final KeysRejected rejected) {
+    return Ssz.writeContainer()
+        .uint32(rejected.loaded())
+        .uint32(rejected.duplicates())
+        .uint32(rejected.rejected())
+        .toBytes();
+  }
+
+  /** Callers check that the counts account for the entries of their request. */
+  public static KeysRejected decodeKeysRejected(final byte[] body) throws IOException {
+    return Ssz.readContainer(
+        body,
+        "KEYS_REJECTED response",
+        in -> new KeysRejected(in.uint32(), in.uint32(), in.uint32()));
   }
 
   // ------------------------------------------------------------------ errors
 
   /**
    * {@code ErrorMessage}, a {@code List[Byte, 256]}, the body of every response other than {@code
-   * OK}. Reduced to printable ASCII. Keep it free of anything that depends on secret data.
+   * OK} and {@code KEYS_REJECTED}. Reduced to printable ASCII. Keep it free of anything that
+   * depends on secret data.
    */
   public static byte[] encodeErrorMessage(final String message) {
     return printableAscii(message, MAX_ERROR_MESSAGE_SIZE);

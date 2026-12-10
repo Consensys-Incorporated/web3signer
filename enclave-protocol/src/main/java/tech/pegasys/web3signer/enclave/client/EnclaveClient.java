@@ -237,6 +237,10 @@ public final class EnclaveClient implements Closeable {
       throw new IOException(
           "Response to request " + response.requestId() + ", expected " + requestId);
     }
+    if (response.kind() == Protocol.KEYS_REJECTED) {
+      throw new KeysRejectedException(
+          Protocol.opcodeName(opcode), Messages.decodeKeysRejected(response.body()));
+    }
     if (response.kind() != Protocol.OK) {
       throw new EnclaveException(
           response.kind(),

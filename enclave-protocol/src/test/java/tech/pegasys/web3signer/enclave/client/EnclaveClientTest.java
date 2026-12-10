@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
@@ -958,13 +959,13 @@ class EnclaveClientTest {
                     connection,
                     request,
                     Protocol.OK,
-                    Messages.encodeKeyLoadCounts(new KeyLoadCounts(keys.size() - 1, 1, 0)));
+                    Messages.encodeKeyLoadCounts(new KeyLoadCounts(keys.size() - 1, 1)));
               }
             });
     final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
     try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
       assertThat(session.loadKeys(sealedKeys(Protocol.MAX_LOAD_KEYS + 1)))
-          .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 2, 0));
+          .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 2));
     }
     assertThat(requestSizes).containsExactly(Protocol.MAX_LOAD_KEYS, 1);
   }
@@ -988,6 +989,91 @@ class EnclaveClientTest {
   }
 
   @Test
+  void rejectedKeysAreRefusedWithTheirCountsAndLeaveTheSessionUsable() throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              final Frame first = self.read(connection);
+              ScriptedTcpServer.respond(
+                  connection,
+                  first,
+                  Protocol.KEYS_REJECTED,
+                  Messages.encodeKeysRejected(new KeysRejected(1, 0, 1)));
+              ScriptedTcpServer.respond(
+                  connection,
+                  self.read(connection),
+                  Protocol.OK,
+                  Messages.encodeKeyLoadCounts(new KeyLoadCounts(1, 0)));
+            });
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
+      assertThatThrownBy(() -> session.loadKeys(sealedKeys(2)))
+          .isInstanceOfSatisfying(
+              KeysRejectedException.class,
+              e -> {
+                assertThat(e.result()).isEqualTo(Protocol.KEYS_REJECTED);
+                assertThat(e.counts()).isEqualTo(new KeysRejected(1, 0, 1));
+                assertThat(e)
+                    .hasMessage(
+                        "Enclave signer refused LOAD_KEYS: KEYS_REJECTED"
+                            + " (1 loaded, 0 duplicates, 1 rejected of 2)");
+              });
+      assertThat(session.loadKeys(sealedKeys(1))).isEqualTo(new KeyLoadCounts(1, 0));
+    }
+  }
+
+  @Test
+  void rejectedCountsThatDoNotAddUpToTheRequestCloseTheSession() throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) ->
+                ScriptedTcpServer.respond(
+                    connection,
+                    self.read(connection),
+                    Protocol.KEYS_REJECTED,
+                    Messages.encodeKeysRejected(new KeysRejected(0, 0, 1))));
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
+      assertThatThrownBy(() -> session.loadKeys(sealedKeys(2)))
+          .isInstanceOf(EnclaveUnavailableException.class)
+          .hasRootCauseMessage("Malformed KEYS_REJECTED response: counts add up to 1, expected 2");
+      assertThatThrownBy(session::status).isInstanceOf(EnclaveUnavailableException.class);
+    }
+  }
+
+  @Test
+  void aLaterRequestWithRejectedKeysReportsTheCountsOfBoth() throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              ScriptedTcpServer.respond(
+                  connection,
+                  self.read(connection),
+                  Protocol.OK,
+                  Messages.encodeKeyLoadCounts(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0)));
+              ScriptedTcpServer.respond(
+                  connection,
+                  self.read(connection),
+                  Protocol.KEYS_REJECTED,
+                  Messages.encodeKeysRejected(new KeysRejected(0, 0, 1)));
+            });
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
+      assertThatThrownBy(() -> session.loadKeys(sealedKeys(Protocol.MAX_LOAD_KEYS + 1)))
+          .isInstanceOfSatisfying(
+              PartialLoadException.class,
+              e -> {
+                assertThat(e.loadedBefore())
+                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0));
+                assertThat(e.getCause())
+                    .isInstanceOfSatisfying(
+                        KeysRejectedException.class,
+                        cause -> assertThat(cause.counts()).isEqualTo(new KeysRejected(0, 0, 1)));
+              });
+    }
+  }
+
+  @Test
   void aFailedLoadKeysRequestReportsTheCountsOfTheEarlierOnes() throws IOException {
     final ScriptedTcpServer server =
         server(
@@ -997,8 +1083,7 @@ class EnclaveClientTest {
                   connection,
                   first,
                   Protocol.OK,
-                  Messages.encodeKeyLoadCounts(
-                      new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 2, 1, 1)));
+                  Messages.encodeKeyLoadCounts(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 1)));
               self.read(connection); // the second request gets no answer
             });
     final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
@@ -1008,9 +1093,9 @@ class EnclaveClientTest {
               PartialLoadException.class,
               e -> {
                 assertThat(e.loadedBefore())
-                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 2, 1, 1));
+                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 1));
                 assertThat(e).hasCauseInstanceOf(EnclaveUnavailableException.class);
-                assertThat(e).hasMessageStartingWith("Loading keys failed after 4094 loaded");
+                assertThat(e).hasMessageStartingWith("Loading keys failed after 4095 loaded");
               });
     }
   }
@@ -1058,8 +1143,7 @@ class EnclaveClientTest {
                       connection,
                       request,
                       Protocol.OK,
-                      Messages.encodeKeyLoadCounts(
-                          new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0, 0)));
+                      Messages.encodeKeyLoadCounts(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0)));
                 } else {
                   ScriptedTcpServer.respond(
                       connection, request, Protocol.OK, ScriptedTcpServer.status(1));
@@ -1073,7 +1157,7 @@ class EnclaveClientTest {
               PartialLoadException.class,
               e -> {
                 assertThat(e.loadedBefore())
-                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0, 0));
+                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0));
                 assertThat(e.getCause())
                     .isInstanceOfSatisfying(
                         EnclaveException.class,

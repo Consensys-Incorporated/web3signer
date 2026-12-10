@@ -42,8 +42,16 @@ public final class Protocol {
   /** A {@code LOAD_KEYS} would take the signer past {@link #MAX_KEYS}. */
   public static final int KEY_LIMIT_REACHED = 132;
 
-  /** A {@code SIGN} or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}. */
+  /**
+   * A {@code SIGN} or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK} or
+   * {@link #KEYS_REJECTED}.
+   */
   public static final int NOT_INITIALIZED = 133;
+
+  // 134 and 135 are reserved
+
+  /** A {@code LOAD_KEYS} rejected some entries. The valid entries were still added. */
+  public static final int KEYS_REJECTED = 136;
 
   // Platforms reported by STATUS
   public static final int PLATFORM_DEV = 0;
@@ -136,6 +144,7 @@ public final class Protocol {
       case EVIDENCE_FAILED -> "EVIDENCE_FAILED";
       case KEY_LIMIT_REACHED -> "KEY_LIMIT_REACHED";
       case NOT_INITIALIZED -> "NOT_INITIALIZED";
+      case KEYS_REJECTED -> "KEYS_REJECTED";
       default -> "RESULT_" + result;
     };
   }

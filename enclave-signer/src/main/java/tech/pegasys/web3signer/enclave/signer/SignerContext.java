@@ -33,9 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *     the signer restarted and lost its keys
  * @param random the one source of randomness of the signer, for the release keys and the boot id.
  *     Thread-safe, so every connection shares it
- * @param initialized false from the start until a LOAD_KEYS is answered OK, whatever its counts.
- *     Until then SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a
- *     restarted signer that has lost its keys from one that does not hold a key.
+ * @param initialized false from the start until a LOAD_KEYS is answered OK or KEYS_REJECTED. Until
+ *     then SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a restarted
+ *     signer that has lost its keys from one that does not hold a key.
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(

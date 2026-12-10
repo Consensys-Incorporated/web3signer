@@ -79,9 +79,11 @@ public final class ProvisioningSession implements Closeable {
    * Loads sealed keys in requests of at most {@value Protocol#MAX_LOAD_KEYS} and adds up the
    * counts.
    *
+   * @throws KeysRejectedException when the first request rejected entries, with its counts
    * @throws PartialLoadException when a request fails after earlier ones succeeded; their keys stay
-   *     in the enclave, and the exception carries their counts. A request that failed other than by
-   *     a refusal may have loaded its keys as well
+   *     in the enclave, and the exception carries their counts. A request answered {@code
+   *     KEYS_REJECTED} added its valid entries, and one that failed other than by a refusal may
+   *     have loaded its keys as well
    */
   public KeyLoadCounts loadKeys(final List<SealedKey> keys) {
     KeyLoadCounts total = KeyLoadCounts.EMPTY;
@@ -95,6 +97,21 @@ public final class ProvisioningSession implements Closeable {
                     Protocol.LOAD_KEYS,
                     Messages.encodeSealedKeys(chunk),
                     body -> Messages.decodeKeyLoadCounts(body, chunk.size())));
+      } catch (final KeysRejectedException e) {
+        if (e.counts().entries() != chunk.size()) {
+          client.closeConnection(connection);
+          throw new EnclaveUnavailableException(
+              "Provisioning connection failed",
+              new IOException(
+                  "Malformed KEYS_REJECTED response: counts add up to "
+                      + e.counts().entries()
+                      + ", expected "
+                      + chunk.size()));
+        }
+        if (from == 0) {
+          throw e;
+        }
+        throw new PartialLoadException(total, e);
       } catch (final EnclaveException | EnclaveUnavailableException e) {
         if (from == 0) {
           throw e;

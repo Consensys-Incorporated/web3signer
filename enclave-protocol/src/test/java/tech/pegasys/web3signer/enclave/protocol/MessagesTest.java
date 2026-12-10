@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
@@ -303,21 +304,35 @@ class MessagesTest {
 
   @Test
   void keyLoadCountsMustAccountForEveryEntry() throws IOException {
-    final byte[] result = Messages.encodeKeyLoadCounts(new KeyLoadCounts(1, 2, 3));
-    assertThat(Messages.decodeKeyLoadCounts(result, 6)).isEqualTo(new KeyLoadCounts(1, 2, 3));
-    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(result, 7))
+    final byte[] result = Messages.encodeKeyLoadCounts(new KeyLoadCounts(1, 2));
+    assertThat(Messages.decodeKeyLoadCounts(result, 3)).isEqualTo(new KeyLoadCounts(1, 2));
+    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(result, 4))
         .isInstanceOf(IOException.class)
-        .hasMessage("Malformed LOAD_KEYS response: counts add up to 6, expected 7");
-    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(result, 5))
-        .hasMessageContaining("counts add up to 6, expected 5");
+        .hasMessage("Malformed LOAD_KEYS response: counts add up to 3, expected 4");
+    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(result, 2))
+        .hasMessageContaining("counts add up to 3, expected 2");
+  }
+
+  @Test
+  void keysRejectedRoundTripsAndReadsAsItsCounts() throws IOException {
+    final KeysRejected rejected = new KeysRejected(1, 2, 3);
+    final byte[] body = Messages.encodeKeysRejected(rejected);
+    assertThat(body).hasSize(12);
+    assertThat(Messages.decodeKeysRejected(body)).isEqualTo(rejected);
+    assertThat(rejected.entries()).isEqualTo(6);
+    assertThat(rejected).hasToString("1 loaded, 2 duplicates, 3 rejected of 6");
+    assertThatThrownBy(() -> Messages.decodeKeysRejected(Arrays.copyOf(body, 13)))
+        .hasMessageContaining("trailing bytes");
+    assertThatThrownBy(() -> Messages.decodeKeysRejected(Arrays.copyOf(body, 11)))
+        .isInstanceOf(IOException.class);
   }
 
   @Test
   void fixedSizeBodiesMustHaveExactlyTheirSize() throws IOException {
-    final byte[] result = Messages.encodeKeyLoadCounts(new KeyLoadCounts(1, 2, 3));
-    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(Arrays.copyOf(result, 13), 6))
+    final byte[] result = Messages.encodeKeyLoadCounts(new KeyLoadCounts(1, 2));
+    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(Arrays.copyOf(result, 9), 3))
         .hasMessageContaining("trailing bytes");
-    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(Arrays.copyOf(result, 11), 6))
+    assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(Arrays.copyOf(result, 7), 3))
         .isInstanceOf(IOException.class);
     assertThatThrownBy(() -> Messages.decodeSignature(new byte[95]))
         .isInstanceOf(IOException.class);
@@ -338,10 +353,10 @@ class MessagesTest {
         .hasMessageContaining("uint8 out of range");
     assertThatThrownBy(() -> Messages.encodeUnwrapDekRequest(new UnwrapDekRequest(-1, new byte[1])))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> Messages.encodeKeyLoadCounts(new KeyLoadCounts(-1, 0, 0)))
+    assertThatThrownBy(() -> Messages.encodeKeyLoadCounts(new KeyLoadCounts(-1, 0)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("uint32 out of range");
-    assertThatThrownBy(() -> Messages.encodeKeyLoadCounts(new KeyLoadCounts(1L << 32, 0, 0)))
+    assertThatThrownBy(() -> Messages.encodeKeyLoadCounts(new KeyLoadCounts(1L << 32, 0)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("uint32 out of range");
     assertThatThrownBy(() -> Messages.encodeSignature(new byte[95]))
