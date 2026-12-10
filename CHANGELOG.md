@@ -20,6 +20,10 @@
 - Added Hoodi configuration for the Gloas (Glamsterdam) fork at epoch 143616 (15 Dec 2026 19:12:24 UTC). Required update for nodes running on the Hoodi network. [#1324][PR_1324]
 
 ### CI/Build Enhancements
+- Postgres-backed tests start one embedded Postgres per test JVM and give each test a new database cloned from a migrated template, instead of starting a Postgres per test. This removes the embedded-Postgres startup timeouts and the macOS shared-memory failures. [#1312][PR_1312]
+
+<!-- Link references for the entries above; not changelog entries. -->
+[PR_1312]: https://github.com/Consensys-Incorporated/web3signer/pull/1312
 
 [PR_1324]: https://github.com/Consensys-Incorporated/web3signer/pull/1324
 
