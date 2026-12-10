@@ -26,7 +26,6 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEXT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNATURE_SIZE;
-import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.TRUST_TAG_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Ssz.checkSize;
 
@@ -70,10 +69,6 @@ public final class Messages {
 
   /** A {@code GET_PUBLIC_KEYS} request: up to {@code limit} keys from position {@code offset}. */
   public record PublicKeysRequest(long offset, int limit) {}
-
-  /** A {@code SIGN} request. */
-  @SuppressWarnings("ArrayRecordComponent")
-  public record SignRequest(byte[] pubKey, byte[] signingRoot) {}
 
   /**
    * Answer to {@code GET_EVIDENCE}.
@@ -327,23 +322,6 @@ public final class Messages {
   }
 
   // ------------------------------------------------------------------ SIGN
-
-  /**
-   * {@code SignRequest}; throws {@link IllegalArgumentException} on a key or root of wrong size.
-   */
-  public static byte[] encodeSignRequest(final SignRequest request) {
-    return Ssz.writeContainer()
-        .vector(request.pubKey(), PUBLIC_KEY_SIZE)
-        .vector(request.signingRoot(), SIGNING_ROOT_SIZE)
-        .toBytes();
-  }
-
-  public static SignRequest decodeSignRequest(final byte[] body) throws IOException {
-    return Ssz.readContainer(
-        body,
-        "SIGN request",
-        in -> new SignRequest(in.vector(PUBLIC_KEY_SIZE), in.vector(SIGNING_ROOT_SIZE)));
-  }
 
   /** The answer to every signing opcode: the 96-byte compressed signature. */
   public static byte[] encodeSignature(final byte[] signature) {

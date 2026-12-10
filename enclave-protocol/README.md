@@ -6,7 +6,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 
 | Package | Contents |
 |---|---|
-| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The typed signing requests: `SignRequests`, `SignType`, `Containers` |
+| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The signing requests: `SignRequests`, `SignType`, `Containers` |
 | `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them |
 | `enclave.client` | `EnclaveClient`, `ProvisioningSession`, `EnclaveException`, `EnclaveUnavailableException`, `PartialLoadException` |
 
@@ -26,15 +26,15 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
-- **No secret travels in plaintext.** Requests carry public keys, signing roots and, for typed
-  requests, the message. Provisioning carries public evidence, a blob that KMS encrypted to a key
+- **No secret travels in plaintext.** Requests carry public keys, the message or its object root,
+  and a signing root. Provisioning carries public evidence, a blob that KMS encrypted to a key
   generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
-  the link has no TLS. A process on the parent that can reach the socket can ask for signatures:
-  slashing protection stays in Web3Signer.
-- **The enclave can compute the signing root.** A typed signing request carries the message, or for
-  other message types its object root and type. The enclave builds the domain itself, computes the
-  signing root, and signs only when it equals the signing root in the request ([Signing
-  checks](#signing-checks)).
+  the link has no TLS. A process on the parent that can reach the socket can ask for signatures, but
+  only for eth2 messages. Slashing protection stays in Web3Signer.
+- **The enclave computes the signing root.** A signing request carries the message, or for other
+  message types its object root and type, not a root to sign blindly. The enclave builds the domain
+  itself, computes the signing root, and signs only when it equals the signing root in the request
+  ([Signing checks](#signing-checks)).
 
 ## Transports and addresses
 
@@ -104,7 +104,6 @@ class FrameHeader(Container):
   |---|---|
   | `STATUS` | 0 |
   | `GET_PUBLIC_KEYS` | 8 |
-  | `SIGN` | 80 |
   | `SIGN_BLOCK` | 228 |
   | `SIGN_ATTESTATION` | 244 |
   | `SIGN_OBJECT_ROOT` | 149 |
@@ -122,7 +121,7 @@ answer to request 7 carries the error message `no key`:
 
 ## Messages
 
-Protocol version 1. A request is a frame whose `kind` is the opcode, and its body is the request
+Protocol version 2. A request is a frame whose `kind` is the opcode, and its body is the request
 content below. The response is a frame whose `kind` is the result code. With `OK` its body is the
 response content below; with any other result it is an `ErrorMessage`.
 
@@ -314,20 +313,9 @@ Returns up to `limit` public keys from position `offset`, in load order. `limit`
 `MAX_PUBLIC_KEYS_PAGE`; anything else is a `BAD_REQUEST`. The signer fills every page up to `limit`,
 so a page shorter than `limit` is the last one.
 
-### SIGN
+### Signing requests
 
-**Opcode:** `0x03`
-
-Request Content:
-
-```
-(
-  pubkey: Bytes48
-  signing_root: Bytes32
-)
-```
-
-Response Content:
+Three opcodes sign. All answer with the compressed signature:
 
 ```
 (
@@ -335,16 +323,9 @@ Response Content:
 )
 ```
 
-Signs the 32-byte signing root with the key whose compressed public key is `pubkey`, and returns the
-compressed signature. The enclave signs the root as given. Web3Signer's signing extension endpoint,
-which signs other payloads, is not available for enclave keys.
-
-### Typed signing requests
-
-Three more opcodes sign. They answer like `SIGN`, with the compressed signature. Every typed request
-has the same body: the key, the fork fields of the network, the part that is signed and the signing
-root the caller expects. Only the payload differs by opcode. `SIGN_OBJECT_ROOT` also has a `type`
-before its payload.
+Every request has the same body: the key, the fork fields of the network, the part that is signed
+and the signing root the caller expects. Only the payload differs by opcode. `SIGN_OBJECT_ROOT` also
+has a `type` before its payload.
 
 ```
 pubkey: Bytes48
@@ -399,6 +380,9 @@ uses a zero genesis validators root, whatever the request carries.
 The enclave does not know the network, so it signs with the `fork_version` it is given. The caller
 must pass the fork version the spec's domain uses for the message.
 
+Web3Signer's signing extension endpoint and commit-boost requests have no opcode, and Web3Signer
+does not send `BEACON_BUILDER` yet. Web3Signer answers 400 for them for an enclave key.
+
 ### Signing checks
 
 The signer answers a signing request in this order, and stops at the first check that fails:
@@ -406,8 +390,7 @@ The signer answers a signing request in this order, and stops at the first check
 1. The signer is initialized, or `NOT_INITIALIZED`.
 2. The body decodes, or `BAD_REQUEST`, or `UNSUPPORTED` for a `type` that is not in the table.
 3. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
-4. For a typed request, the signing root the enclave computed equals `signing_root`, or
-   `SIGNING_ROOT_MISMATCH`.
+4. The signing root the enclave computed equals `signing_root`, or `SIGNING_ROOT_MISMATCH`.
 
 The enclave logs a `SIGNING_ROOT_MISMATCH` at warn.
 
@@ -633,3 +616,7 @@ Invariants:
 the body and refuses a signer that speaks another version without retrying, so a later `STATUS`
 layout is reported as a version mismatch rather than as a malformed answer. A signer answers an
 opcode it does not know with `UNSUPPORTED`.
+
+Version 2 replaces the single `SIGN` of version 1 (`0x03`), which signed any 32-byte root, with
+three signing opcodes. `0x03` is not reused, and a signer answers it with `UNSUPPORTED`. A version 1
+signer does not speak to a version 2 client.

@@ -63,7 +63,7 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
     try {
       signature = signerForIdentifier.sign(identifier, payload);
     } catch (final UnsupportedOperationException e) {
-      // enclave keys sign 32-byte signing roots only, not this payload
+      // enclave keys sign typed eth2 requests only, not this payload
       routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));
       return;
     }
