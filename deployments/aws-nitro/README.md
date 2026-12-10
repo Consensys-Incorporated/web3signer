@@ -483,9 +483,10 @@ with the one Web3Signer sent. It refuses a request whose root differs, which Web
 the reason for requests an enclave key can never sign: commit-boost proxy keys and signatures, the
 builder bid and envelope types, and the signing extension.
 
-The enclave signs deposits, validator registrations and builder authorisations with the genesis fork
-version Web3Signer sends, which is its network's, and a zero genesis validators root. It does not
-check the fee recipients in validator registrations and proposer preferences yet.
+The enclave signs validator registrations and builder authorisations with the network's genesis fork
+version, and deposits with the genesis fork version in the deposit itself, so it also signs a deposit
+for another network. All three use a zero genesis validators root. It does not check the fee
+recipients in validator registrations and proposer preferences yet.
 
 ### Switch to a new enclave image
 
@@ -604,7 +605,7 @@ need sealing again.
 | `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`; `Flags` `DEBUG_MODE` means KMS saw zeros, whatever PCR0 it shows. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
 | `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
-| Signing answers 500 with a signing root mismatch | Web3Signer and the enclave computed different signing roots, for example for a deposit made for another genesis fork version than the network's | Check the request. If it is correct, report it |
+| Signing answers 500 with a signing root mismatch | Web3Signer and the enclave computed different signing roots | Check the request. If it is correct, report it |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
 | Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |
