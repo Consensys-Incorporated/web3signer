@@ -79,15 +79,19 @@ class DevKeyReleaseBrokerTest {
     return recipient.getContent(new JceKeyTransEnvelopedRecipient(releaseKey.getPrivate()));
   }
 
-  @Test
-  void releasesTheDataKeyToTheReleaseKey() throws Exception {
+  @ParameterizedTest
+  // the dev broker checks no nonce: none, shorter or longer than provision's, and the protocol's
+  // largest
+  @ValueSource(ints = {0, 16, 32, Protocol.MAX_NONCE_SIZE})
+  void releasesTheDataKeyToTheReleaseKeyWhateverTheNonce(final int nonceLength) throws Exception {
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey(1));
         DataKey dataKey = broker.newDataKey()) {
       final byte[] expected = dataKey.plaintext().clone();
 
       assertThat(expected).hasSize(Protocol.DEK_SIZE);
       assertThat(dataKey.dek().provider()).isEqualTo(KeyBundle.Provider.DEV);
-      assertThat(open(broker.release(dataKey.dek(), devEvidence(), ANY_NONCE))).isEqualTo(expected);
+      final byte[] nonce = new byte[nonceLength];
+      assertThat(open(broker.release(dataKey.dek(), devEvidence(), nonce))).isEqualTo(expected);
     }
   }
 

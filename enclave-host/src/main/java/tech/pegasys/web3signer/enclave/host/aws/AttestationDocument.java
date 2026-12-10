@@ -12,13 +12,14 @@
  */
 package tech.pegasys.web3signer.enclave.host.aws;
 
+import tech.pegasys.web3signer.enclave.host.KeyBundle;
+
 import java.io.IOException;
 import java.util.Optional;
 
 import com.fasterxml.jackson.core.JsonLocation;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.JsonStreamContext;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.core.StreamReadFeature;
@@ -33,20 +34,26 @@ import com.fasterxml.jackson.dataformat.cbor.CBORParser;
  *
  * <p>Jackson's CBOR parser reads the structure in any encoding the specification allows: the Nitro
  * hypervisor, for one, writes the payload map with an indefinite length. Other fields, including
- * any that AWS adds, are skipped unread. The nonce must be a byte string; null, which the
- * hypervisor writes for an empty field although the specification forbids it, counts as absent,
- * like a missing field. A map with a duplicate key is refused, and items may nest at most {@value
- * #MAX_DEPTH} levels deep.
+ * any that AWS adds, are skipped unread. Only the COSE_Sign1 array may carry a tag, 18. The nonce
+ * must be a byte string; null, which the hypervisor writes for an empty field although the
+ * specification forbids it, counts as absent, like a missing field. A map with a duplicate key is
+ * refused, and items may nest at most {@value #MAX_DEPTH} levels deep.
+ *
+ * <p>Two leniencies of the parser remain: it compares map keys by their text, so a byte-string key
+ * "nonce" counts as the nonce and the keys 7 and "7" as duplicates, and it reads a definite length
+ * of 2^31 bytes or more as an indefinite one. Neither matters for the nonce check: the hypervisor
+ * writes no such document, and KMS refuses one that it did not sign.
  *
  * <p>Nothing else is validated, and neither are the signature and the certificate chain: AWS KMS
  * verifies these bytes before it releases a data key to them ("AWS KMS verifies that the
  * attestation document came from a valid source").
  */
 final class AttestationDocument {
-  // the specification needs 3 levels; the limit only bounds what the parser keeps track of
+  // a Nitro document and its payload nest 2 levels each; the limit bounds what the parser tracks
   private static final int MAX_DEPTH = 32;
   private static final int COSE_SIGN1_TAG = 18;
-  private static final int NO_TAG = -1;
+  // the parser's messages can quote the document, a duplicate key for one
+  private static final int MAX_REASON_LENGTH = 200;
   // named in errors: the payload is parsed on its own, so its offsets count from its first byte
   private static final String DOCUMENT = "the attestation document";
   private static final String PAYLOAD = "the attestation document's payload";
@@ -54,6 +61,8 @@ final class AttestationDocument {
   private static final CBORFactory CBOR =
       CBORFactory.builder()
           .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+          // undefined is not null: refused where a byte string belongs, not taken as absent
+          .enable(CBORParser.Feature.READ_UNDEFINED_AS_EMBEDDED_OBJECT)
           .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(MAX_DEPTH).build())
           .build();
 
@@ -83,17 +92,23 @@ final class AttestationDocument {
     if (document.nextToken() != JsonToken.START_ARRAY) {
       throw invalid(document, DOCUMENT, "it is not a COSE_Sign1 array");
     }
-    final int tag = document.getCurrentTag();
-    if (tag != NO_TAG && tag != COSE_SIGN1_TAG) {
-      throw invalid(document, DOCUMENT, "it has tag " + tag + ", not 18 (COSE_Sign1)");
+    final CBORParser.TagList tags = document.getCurrentTags();
+    if (tags.size() > 1) {
+      throw invalid(
+          document, DOCUMENT, "it has " + tags.size() + " tags, not one tag 18 (COSE_Sign1)");
     }
-    byteString(document, DOCUMENT, "the protected header");
+    if (tags.size() == 1 && tags.getFirstTag() != COSE_SIGN1_TAG) {
+      throw invalid(
+          document, DOCUMENT, "it has tag " + tags.getFirstTag() + ", not 18 (COSE_Sign1)");
+    }
+    byteString(document, DOCUMENT, "the protected header", false);
     if (document.nextToken() != JsonToken.START_OBJECT) {
       throw invalid(document, DOCUMENT, "the unprotected header is not a map");
     }
+    requireUntagged(document, DOCUMENT, "the unprotected header");
     document.skipChildren();
-    final byte[] payload = byteString(document, DOCUMENT, "the payload");
-    byteString(document, DOCUMENT, "the signature");
+    final byte[] payload = byteString(document, DOCUMENT, "the payload", false);
+    byteString(document, DOCUMENT, "the signature", false);
     if (document.nextToken() != JsonToken.END_ARRAY) {
       throw invalid(document, DOCUMENT, "the COSE_Sign1 array has more than 4 items");
     }
@@ -105,36 +120,52 @@ final class AttestationDocument {
     if (payload.nextToken() != JsonToken.START_OBJECT) {
       throw invalid(payload, PAYLOAD, "it is not a map");
     }
+    requireUntagged(payload, PAYLOAD, "it");
     byte[] nonce = null;
+    // a key that cannot be read belongs to no field yet: only an error in a value names its field
     while (payload.nextToken() == JsonToken.FIELD_NAME) {
-      if (payload.currentName().equals("nonce")) {
-        nonce = byteStringOrNull(payload, "nonce");
-      } else {
-        payload.nextToken();
-        payload.skipChildren();
+      final String field = payload.currentName();
+      try {
+        if (field.equals("nonce")) {
+          nonce = byteString(payload, PAYLOAD, "nonce", true);
+        } else {
+          payload.nextToken();
+          payload.skipChildren();
+          // the parser reads a string lazily: read it now, while its field is known
+          payload.finishToken();
+        }
+      } catch (final JsonProcessingException e) {
+        throw invalid(PAYLOAD, e, payload, field);
       }
     }
     return nonce;
   }
 
-  private static byte[] byteString(final JsonParser parser, final String part, final String what)
+  /**
+   * The untagged byte string that {@code what} must be; null for CBOR null when {@code nullable}.
+   */
+  private static byte[] byteString(
+      final CBORParser parser, final String part, final String what, final boolean nullable)
       throws IOException {
-    if (parser.nextToken() != JsonToken.VALUE_EMBEDDED_OBJECT) {
+    final JsonToken token = parser.nextToken();
+    final byte[] bytes;
+    if (nullable && token == JsonToken.VALUE_NULL) {
+      bytes = null;
+    } else if (token == JsonToken.VALUE_EMBEDDED_OBJECT
+        && parser.getEmbeddedObject() instanceof byte[] value) {
+      bytes = value;
+    } else {
       throw invalid(parser, part, what + " is not a byte string");
     }
-    return parser.getBinaryValue();
+    requireUntagged(parser, part, what);
+    return bytes;
   }
 
-  private static byte[] byteStringOrNull(final JsonParser payload, final String field)
-      throws IOException {
-    final JsonToken token = payload.nextToken();
-    if (token == JsonToken.VALUE_NULL) {
-      return null;
+  private static void requireUntagged(
+      final CBORParser parser, final String part, final String what) {
+    if (!parser.getCurrentTags().isEmpty()) {
+      throw invalid(parser, part, what + " is tagged");
     }
-    if (token != JsonToken.VALUE_EMBEDDED_OBJECT) {
-      throw invalid(payload, PAYLOAD, field + " is not a byte string");
-    }
-    return payload.getBinaryValue();
   }
 
   @FunctionalInterface
@@ -150,31 +181,18 @@ final class AttestationDocument {
     try (CBORParser parser = CBOR.createParser(bytes)) {
       try {
         final T item = reader.read(parser);
-        if (parser.nextToken() != null) {
-          throw invalid(parser, part, "trailing bytes");
+        // by offset: asking for another token would read a lone tag at the end as no token
+        final long end = parser.currentLocation().getByteOffset();
+        if (end < bytes.length) {
+          throw invalid(part, end, null, "trailing bytes");
         }
         return item;
       } catch (final JsonProcessingException e) {
-        // the parser's own refusals; some, such as too deep a nesting, carry no location
-        final JsonLocation at =
-            e.getLocation() != null ? e.getLocation() : parser.currentLocation();
-        throw invalid(part, at.getByteOffset(), fieldOf(parser), e.getOriginalMessage());
+        throw invalid(part, e, parser, null);
       }
     } catch (final IOException e) {
-      throw invalid(part, -1, null, e.getMessage());
+      throw invalid(part, -1, null, String.valueOf(e.getMessage()));
     }
-  }
-
-  /** The innermost field the parser is in, or null outside any. */
-  private static String fieldOf(final JsonParser parser) {
-    for (JsonStreamContext context = parser.getParsingContext();
-        context != null;
-        context = context.getParent()) {
-      if (context.getCurrentName() != null) {
-        return context.getCurrentName();
-      }
-    }
-    return null;
   }
 
   private static IllegalArgumentException invalid(
@@ -182,14 +200,25 @@ final class AttestationDocument {
     return invalid(part, parser.currentTokenLocation().getByteOffset(), null, reason);
   }
 
+  /** The parser's own refusal; some, such as too deep a nesting, carry no location. */
+  private static IllegalArgumentException invalid(
+      final String part,
+      final JsonProcessingException e,
+      final JsonParser parser,
+      final String field) {
+    final JsonLocation at = e.getLocation() != null ? e.getLocation() : parser.currentLocation();
+    return invalid(part, at.getByteOffset(), field, String.valueOf(e.getOriginalMessage()));
+  }
+
+  /** Escapes what the document supplied: field names and the parser's quotes of them. */
   private static IllegalArgumentException invalid(
       final String part, final long byteOffset, final String field, final String reason) {
     return new IllegalArgumentException(
         "Cannot read "
             + part
             + (byteOffset < 0 ? "" : " at byte " + byteOffset)
-            + (field == null ? "" : ", in field " + field)
+            + (field == null ? "" : ", in field " + KeyBundle.shown(field))
             + ": "
-            + reason);
+            + KeyBundle.shown(reason, MAX_REASON_LENGTH));
   }
 }

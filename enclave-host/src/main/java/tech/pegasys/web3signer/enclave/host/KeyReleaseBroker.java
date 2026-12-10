@@ -109,14 +109,16 @@ public interface KeyReleaseBroker extends AutoCloseable {
 
   /**
    * Asks the provider to release the data key to the release key that {@code evidence} binds, after
-   * checking that the evidence carries {@code nonce}, where the provider's evidence can carry one:
-   * the dev broker accepts any nonce. The check comes first, so evidence from an earlier request
-   * never gets a data key released. The provider then validates the evidence itself.
+   * checking that the evidence carries {@code nonce}, where the provider's evidence can carry one.
+   * For such a provider, given a fresh nonce, the check comes first, so evidence from an earlier
+   * request never gets a data key released; the provider then validates the evidence itself. The
+   * dev broker accepts any nonce: its evidence proves nothing.
    *
    * @return the release blob, in format {@link Protocol#BLOB_FORMAT_CMS}
    * @throws IllegalArgumentException when {@code dek} or {@code evidence} is for another provider,
    *     or the evidence cannot be read
-   * @throws EnclaveHostException when the evidence does not carry the nonce
+   * @throws EnclaveHostException when the provider checks the nonce and the evidence does not carry
+   *     it
    */
   byte[] release(KeyBundle.Dek dek, Evidence evidence, byte[] nonce);
 

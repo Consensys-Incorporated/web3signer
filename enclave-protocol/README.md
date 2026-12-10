@@ -437,7 +437,9 @@ Starts [provisioning](#provisioning). The signer generates a fresh RSA release k
 DER SubjectPublicKeyInfo as `release_key`, with the platform's evidence that binds it and the nonce,
 which is the whole request. Evidence is the platform's proof of what runs in the enclave (the IETF
 RATS term). Evidence types: `0` dev, `1` an AWS Nitro attestation document whose public key is the
-release key. A platform that produces no evidence answers `EVIDENCE_FAILED`.
+release key. A platform that produces no evidence answers `EVIDENCE_FAILED`. The host asks for a
+release only for evidence that carries the nonce it sent, so evidence from an earlier request gets
+no data key; dev evidence proves nothing and is not checked.
 
 The release key travels beside the evidence because some platforms only have room for a hash of it
 inside: SEV-SNP and TDX reports carry 64 bytes of our data. The key release service must encrypt to
@@ -542,6 +544,7 @@ sequenceDiagram
   H->>E: GET_EVIDENCE(nonce)
   Note over E: new RSA-2048 release key
   E-->>H: evidence type, release key, evidence (PCRs, release key, nonce)
+  Note over H: the evidence carries this nonce, or stop
   H->>K: Decrypt(wrapped data key, Recipient = evidence)
   K-->>H: CiphertextForRecipient (CMS, encrypted to the release key)
   H->>E: UNWRAP_DEK(format 1, blob)

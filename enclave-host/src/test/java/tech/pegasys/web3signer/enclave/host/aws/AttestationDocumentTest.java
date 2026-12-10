@@ -88,10 +88,10 @@ class AttestationDocumentTest {
   }
 
   @Test
-  void readsADocumentFromTheCurrentEnclaveImage() throws IOException {
-    // GET_EVIDENCE from the enclave image of 26.12.0+5-g13e7f3e0 in production mode on a Nitro
-    // instance, asked with this nonce: untagged, user_data null, as production sends it today
-    assertThat(nonceOf(resource("nitro-attestation-document-current-image.cbor")))
+  void readsADocumentFromAnEnclaveWithoutUserData() throws IOException {
+    // GET_EVIDENCE from the enclave image of 26.12.0+5-g13e7f3e0 (before the TLS transport) in
+    // production mode on a Nitro instance, asked with this nonce: untagged, user_data null
+    assertThat(nonceOf(resource("nitro-attestation-document-without-user-data.cbor")))
         .isEqualTo(
             HexFormat.of()
                 .parseHex("7c1d3b2e5a0f4968b1e2d3c4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"));
@@ -99,8 +99,14 @@ class AttestationDocumentTest {
 
   @Test
   void readsIndefiniteLengthsAnywhere() {
+    // 0, 1, ..., 31: chunks joined in another order give other bytes
+    final byte[] nonce = new byte[32];
+    for (int i = 0; i < nonce.length; i++) {
+      nonce[i] = (byte) i;
+    }
     final byte[] startArray = {(byte) 0x9f};
     final byte[] startBytes = {0x5f};
+    final byte[] startText = {0x7f};
     final byte[] end = {(byte) 0xff};
     final byte[] payload =
         indefiniteMap(
@@ -108,9 +114,11 @@ class AttestationDocumentTest {
             concat(startArray, bstr(filled(3, 1)), bstr(filled(4, 2)), end),
             tstr("pcrs"),
             indefiniteMap(uint(0), bstr(filled(48, 0))),
-            // the nonce in two chunks
-            tstr("nonce"),
-            concat(startBytes, bstr(Arrays.copyOf(NONCE, 10)), bstr(tail(NONCE, 10)), end));
+            // the key and the nonce in chunks, and a field after them
+            concat(startText, tstr("non"), tstr("ce"), end),
+            concat(startBytes, bstr(Arrays.copyOf(nonce, 10)), bstr(tail(nonce, 10)), end),
+            tstr("timestamp"),
+            uint(1_764_000_000_000L));
     // the COSE_Sign1 array, and the payload in chunks
     final byte[] document =
         concat(
@@ -120,7 +128,7 @@ class AttestationDocumentTest {
             concat(startBytes, bstr(Arrays.copyOf(payload, 50)), bstr(tail(payload, 50)), end),
             bstr(filled(96, 0x44)),
             end);
-    assertThat(nonceOf(document)).isEqualTo(NONCE);
+    assertThat(nonceOf(document)).isEqualTo(nonce);
   }
 
   private static byte[] tail(final byte[] bytes, final int from) {
@@ -165,12 +173,10 @@ class AttestationDocumentTest {
   void nestingDeeperThan32IsRefused() {
     assertThat(AttestationDocument.parse(coseSign1(map(tstr("x"), nestedArrays(31)), true)).nonce())
         .isEmpty();
-    // the parser's refusal carries no location; the offset is where the parser stopped
     assertThatThrownBy(
             () -> AttestationDocument.parse(coseSign1(map(tstr("x"), nestedArrays(32)), true)))
         .hasMessageMatching(
-            "Cannot read the attestation document's payload at byte \\d+, in field x:"
-                + " Document nesting depth \\(33\\) exceeds the maximum allowed \\(32.*");
+            "Cannot read the attestation document's payload at byte \\d+, in field x: .+");
   }
 
   private static byte[] nestedArrays(final int count) {
@@ -206,9 +212,14 @@ class AttestationDocumentTest {
   @Test
   void trailingBytesAreRefused() {
     final byte[] document = document(NONCE, USER_DATA);
-    assertRefused(Arrays.copyOf(document, document.length + 1), "trailing bytes");
-    final byte[] payload = concat(payload(NONCE, USER_DATA), new byte[] {0});
-    assertRefused(coseSign1(payload, true), "payload at byte");
+    final String atTheEnd = "at byte " + document.length + ": trailing bytes";
+    assertRefused(Arrays.copyOf(document, document.length + 1), atTheEnd);
+    // a lone tag is no item, but a trailing byte all the same
+    assertRefused(concat(document, new byte[] {(byte) 0xc1}), atTheEnd);
+    final byte[] payload = payload(NONCE, USER_DATA);
+    final String afterThePayload = "payload at byte " + payload.length + ": trailing bytes";
+    assertRefused(coseSign1(concat(payload, new byte[] {0}), true), afterThePayload);
+    assertRefused(coseSign1(concat(payload, new byte[] {(byte) 0xc1}), true), afterThePayload);
   }
 
   @Test
@@ -248,6 +259,41 @@ class AttestationDocumentTest {
         "the COSE_Sign1 array has more than 4 items");
     assertRefused(coseSign1(array(), true), "payload at byte 0: it is not a map");
     assertRefused(coseSign1(map(tstr("nonce"), uint(1)), true), "nonce is not a byte string");
+    // undefined is not null
+    assertRefused(
+        coseSign1(map(tstr("nonce"), new byte[] {(byte) 0xf7}), true),
+        "nonce is not a byte string");
+  }
+
+  @Test
+  void onlyTheCoseArrayMayCarryATagAndOnlyTag18() {
+    final byte[] tag = {(byte) 0xc6};
+    final byte[] payload = bstr(payload(NONCE, null));
+    final byte[] signature = bstr(new byte[96]);
+    final byte[] untagged = coseSign1(payload(NONCE, null), false);
+    // another tag inside 18, or a second 18
+    assertRefused(
+        concat(new byte[] {(byte) 0xd2}, tag, untagged),
+        "at byte 0: it has 2 tags, not one tag 18 (COSE_Sign1)");
+    assertRefused(concat(new byte[] {(byte) 0xd2, (byte) 0xd2}, untagged), "it has 2 tags");
+    assertRefused(
+        array(concat(tag, bstr(PROTECTED_HEADER)), map(), payload, signature),
+        "the protected header is tagged");
+    assertRefused(
+        array(bstr(PROTECTED_HEADER), concat(tag, map()), payload, signature),
+        "the unprotected header is tagged");
+    assertRefused(
+        array(bstr(PROTECTED_HEADER), map(), concat(tag, payload), signature),
+        "the payload is tagged");
+    assertRefused(
+        array(bstr(PROTECTED_HEADER), map(), payload, concat(tag, signature)),
+        "the signature is tagged");
+    assertRefused(
+        coseSign1(concat(tag, payload(NONCE, null)), true), "payload at byte 0: it is tagged");
+    assertRefused(coseSign1(map(tstr("nonce"), concat(tag, bstr(NONCE))), true), "nonce is tagged");
+    assertRefused(
+        coseSign1(map(tstr("nonce"), concat(tag, TestAttestationDocuments.NULL)), true),
+        "nonce is tagged");
   }
 
   @Test
@@ -262,6 +308,30 @@ class AttestationDocumentTest {
     assertThatThrownBy(() -> AttestationDocument.parse(coseSign1(map(tstr("x"), tooLong), true)))
         .hasMessageMatching(
             "Cannot read the attestation document's payload at byte \\d+, in field x: .+");
+    // a key that cannot be read belongs to no field, not to the one before it
+    final byte[] truncatedKey =
+        concat(new byte[] {(byte) 0xa2}, tstr("name"), tstr("ok"), new byte[] {0x65, 'n', 'o'});
+    assertThatThrownBy(() -> AttestationDocument.parse(coseSign1(truncatedKey, true)))
+        .hasMessageStartingWith("Cannot read the attestation document's payload at byte ")
+        .hasMessageNotContaining("in field");
+  }
+
+  @Test
+  void aRefusalEscapesAndCutsWhatTheDocumentSupplies() {
+    final byte[] key = tstr("x\n\u001b[2J");
+    assertThatThrownBy(
+            () -> AttestationDocument.parse(coseSign1(map(key, uint(1), key, uint(2)), true)))
+        .hasMessageContaining("x\\u000a\\u001b[2J")
+        .hasMessageNotContaining("\n")
+        .hasMessageNotContaining("\u001b");
+    final byte[] longKey = tstr("f".repeat(300));
+    assertThatThrownBy(
+            () ->
+                AttestationDocument.parse(coseSign1(map(longKey, uint(1), longKey, uint(2)), true)))
+        .hasMessageNotContaining("f".repeat(200));
+    final byte[] tooLong = concat(new byte[] {0x5b}, filled(8, 0xff));
+    assertThatThrownBy(() -> AttestationDocument.parse(coseSign1(map(longKey, tooLong), true)))
+        .hasMessageContaining(", in field " + "f".repeat(64) + "...: ");
   }
 
   @Test

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+### Security
+- Enclave signer: `web3signer enclave provision` sends a fresh nonce with each request for the enclave's evidence and refuses, before it asks AWS KMS for the data key, an attestation document that does not carry it. Evidence from an earlier enclave can no longer be replayed to obtain the data key. [#1359][PR_1359]
+
+[PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
+
+---
 ## 26.12.1
 ### Features Added
 - Experimental enclave signer for eth2 on AWS Nitro Enclaves, which keeps BLS keys in plaintext only inside the enclave. Enabled with the hidden `--Xenclave-signer-*` options, and keys are managed with the `web3signer enclave` subcommands. Enclave keys can't be used with the signing extension endpoint. See `deployments/aws-nitro/README.md`. [#1301][issue_1301]
