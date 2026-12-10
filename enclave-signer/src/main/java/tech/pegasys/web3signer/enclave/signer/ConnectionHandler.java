@@ -58,7 +58,7 @@ final class ConnectionHandler {
   private static final Reply UNWRAP_FAILED =
       Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
   private static final Reply NOT_INITIALIZED =
-      Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
+      Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS has run since the start");
 
   @SuppressWarnings("ArrayRecordComponent")
   private record Reply(int result, byte[] body) {
@@ -229,26 +229,31 @@ final class ConnectionHandler {
       return Reply.refused(Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
     }
     final List<SealedKey> entries = Messages.decodeSealedKeys(body);
-    final KeyLoadCounts counts;
+    final KeyLoader.Result result;
     try {
-      counts = new KeyLoader(context.blst(), context.keys(), dek).load(entries);
+      result = new KeyLoader(context.blst(), context.keys(), dek).load(entries);
     } catch (final KeyTable.LimitReachedException e) {
       // nothing was added; the connection stays in DekHeld
       Log.warn("load keys refused: the signer would hold more than " + Protocol.MAX_KEYS);
       return Reply.refused(Protocol.KEY_LIMIT_REACHED, "the signer cannot hold that many keys");
     }
-    Log.info(
-        "load keys: "
-            + counts.loaded()
+    final KeyLoadCounts counts = result.counts();
+    final String summary =
+        counts.loaded()
             + " loaded, "
             + counts.duplicates()
             + " duplicates, "
-            + counts.rejected()
-            + " rejected, "
-            + context.keys().size()
-            + " in total");
-    // before the answer goes out: a host that sees OK must find the signer initialized
+            + result.rejected()
+            + " rejected of "
+            + entries.size();
+    // before the answer goes out: the load ran, so a host that sees the answer must find the signer
+    // initialized, even when it rejected entries
     context.initialized().set(true);
+    if (result.rejected() > 0) {
+      Log.warn("load keys: " + summary + ", " + context.keys().size() + " in total");
+      return Reply.refused(Protocol.KEYS_REJECTED, summary);
+    }
+    Log.info("load keys: " + summary + ", " + context.keys().size() + " in total");
     return Reply.ok(Messages.encodeKeyLoadCounts(counts));
   }
 }

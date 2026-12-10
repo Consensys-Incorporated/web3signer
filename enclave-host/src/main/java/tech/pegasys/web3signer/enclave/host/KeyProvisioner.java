@@ -114,11 +114,20 @@ public final class KeyProvisioner {
       dumpReleaseBlob(blob);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
-      checkCounts(counts, bundle.keys().size());
       return new Result(counts, keyCount(session));
     } catch (final PartialLoadException e) {
       throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
     } catch (final EnclaveException e) {
+      if (e.result() == Protocol.KEYS_REJECTED) {
+        // entries already held count as duplicates, so a wrong data key can still leave some in
+        throw new EnclaveHostException(
+            "Provisioning incomplete: the enclave rejected keys that did not open or do not match"
+                + " their public key; if it loaded none, the data key most likely does not match"
+                + " this bundle ("
+                + e.detail()
+                + ")",
+            e);
+      }
       throw new EnclaveHostException(e.getMessage(), e);
     } catch (final EnclaveUnavailableException e) {
       throw new EnclaveHostException("Enclave connection failed: " + e.getMessage(), e);
@@ -134,32 +143,6 @@ public final class KeyProvisioner {
     } catch (final EnclaveException | EnclaveUnavailableException e) {
       return OptionalLong.empty();
     }
-  }
-
-  private void checkCounts(final KeyLoadCounts counts, final int expected) {
-    // entries already held count as duplicates, so a wrong data key can still leave some in
-    if (counts.loaded() == 0 && counts.rejected() > 0) {
-      throw new EnclaveHostException(
-          "The enclave loaded no key and rejected "
-              + counts.rejected()
-              + ": the data key most likely does not match this bundle ("
-              + summary(counts, expected)
-              + ")");
-    }
-    // the client checks that each answer's counts add up, so only rejections leave keys out
-    if (counts.rejected() > 0) {
-      throw new EnclaveHostException("Provisioning incomplete: " + summary(counts, expected));
-    }
-  }
-
-  private String summary(final KeyLoadCounts counts, final int expected) {
-    return counts.loaded()
-        + " loaded, "
-        + counts.duplicates()
-        + " duplicates, "
-        + counts.rejected()
-        + " rejected of "
-        + expected;
   }
 
   private void dumpReleaseBlob(final byte[] blob) {

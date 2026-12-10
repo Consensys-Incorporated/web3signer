@@ -263,8 +263,19 @@ public final class FakeEnclaveSigner implements AutoCloseable {
           }
         }
       }
-      return ok(
-          request, Messages.encodeKeyLoadCounts(new KeyLoadCounts(loaded, duplicates, rejected)));
+      if (rejected > 0) {
+        return error(
+            request,
+            Protocol.KEYS_REJECTED,
+            loaded
+                + " loaded, "
+                + duplicates
+                + " duplicates, "
+                + rejected
+                + " rejected of "
+                + (loaded + duplicates + rejected));
+      }
+      return ok(request, Messages.encodeKeyLoadCounts(new KeyLoadCounts(loaded, duplicates)));
     }
 
     /** The secret, or null when the entry does not open or does not match its public key. */

@@ -80,8 +80,9 @@ public final class ProvisioningSession implements Closeable {
    * counts.
    *
    * @throws PartialLoadException when a request fails after earlier ones succeeded; their keys stay
-   *     in the enclave, and the exception carries their counts. A request that failed other than by
-   *     a refusal may have loaded its keys as well
+   *     in the enclave, and the exception carries their counts. A request answered {@code
+   *     KEYS_REJECTED} added its valid entries, and one that failed other than by a refusal may
+   *     have loaded its keys as well
    */
   public KeyLoadCounts loadKeys(final List<SealedKey> keys) {
     KeyLoadCounts total = KeyLoadCounts.EMPTY;

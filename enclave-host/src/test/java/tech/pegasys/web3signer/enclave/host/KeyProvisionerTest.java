@@ -90,7 +90,7 @@ class KeyProvisionerTest {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
     final KeyProvisioner.Result result = provision(seal(keys), dev);
     assertThat(result)
-        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(3, 0, 0), OptionalLong.of(3)));
+        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(3, 0), OptionalLong.of(3)));
     assertThat(keys).allMatch(enclave::holds);
   }
 
@@ -99,7 +99,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(5));
     provision(bundle, dev);
     assertThat(provision(bundle, dev))
-        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(0, 5, 0), OptionalLong.of(5)));
+        .isEqualTo(new KeyProvisioner.Result(new KeyLoadCounts(0, 5), OptionalLong.of(5)));
   }
 
   @Test
@@ -112,7 +112,7 @@ class KeyProvisionerTest {
   void loadsABundleLargerThanOneLoadRequest() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(Protocol.MAX_LOAD_KEYS + 1);
     assertThat(provision(seal(keys), dev).counts())
-        .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS + 1, 0, 0));
+        .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS + 1, 0));
   }
 
   @Test
@@ -124,7 +124,7 @@ class KeyProvisionerTest {
         .hasMessageStartingWith(
             "Provisioning incomplete: Loading keys failed after "
                 + Protocol.MAX_LOAD_KEYS
-                + " loaded, 0 duplicates and 0 rejected: ")
+                + " loaded and 0 duplicates: ")
         .hasMessageContaining("KEY_LIMIT_REACHED");
     assertThat(enclave.keyCount()).isEqualTo(Protocol.MAX_LOAD_KEYS);
   }
@@ -134,7 +134,7 @@ class KeyProvisionerTest {
     enclave.dropConnectionAfterLoadKeys();
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
     final KeyProvisioner.Result result = provision(seal(keys), dev);
-    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(2, 0, 0));
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(2, 0));
     assertThat(result.enclaveKeyCount()).isEmpty();
     assertThat(keys).allMatch(enclave::holds);
   }
@@ -158,7 +158,8 @@ class KeyProvisionerTest {
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
-              "The enclave loaded no key and rejected 3: the data key most likely does not match"
+              "Provisioning incomplete: the enclave rejected keys that did not open or do not match"
+                  + " their public key; if it loaded none, the data key most likely does not match"
                   + " this bundle (0 loaded, 0 duplicates, 3 rejected of 3)");
     }
     assertThat(enclave.keyCount()).isZero();
@@ -176,7 +177,8 @@ class KeyProvisionerTest {
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
-              "The enclave loaded no key and rejected 3: the data key most likely does not match"
+              "Provisioning incomplete: the enclave rejected keys that did not open or do not match"
+                  + " their public key; if it loaded none, the data key most likely does not match"
                   + " this bundle (0 loaded, 2 duplicates, 3 rejected of 5)");
     }
     assertThat(enclave.keyCount()).isEqualTo(2);
@@ -197,7 +199,8 @@ class KeyProvisionerTest {
                 sealed.keys().get(2)));
     assertThatThrownBy(() -> provision(bundle, dev))
         .isInstanceOf(EnclaveHostException.class)
-        .hasMessage("Provisioning incomplete: 2 loaded, 0 duplicates, 1 rejected of 3");
+        .hasMessageStartingWith("Provisioning incomplete: the enclave rejected keys")
+        .hasMessageEndingWith("(2 loaded, 0 duplicates, 1 rejected of 3)");
     assertThat(enclave.keyCount()).isEqualTo(2);
   }
 
@@ -247,7 +250,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     try (TestBroker broker = new TestBroker(dev)) {
       assertThat(new KeyProvisioner(broker, client, options(true, null)).provision(bundle).counts())
-          .isEqualTo(new KeyLoadCounts(1, 0, 0));
+          .isEqualTo(new KeyLoadCounts(1, 0));
       assertThat(broker.policyChecks).isOne();
     }
   }
@@ -418,7 +421,7 @@ class KeyProvisionerTest {
                     false,
                     null))
             .provision(seal(keys));
-    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(1, 0, 0));
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(1, 0));
     assertThat(keys).allMatch(enclave::holds);
   }
 

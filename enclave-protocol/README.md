@@ -374,19 +374,21 @@ Response Content:
 (
   loaded: Uint32
   duplicates: Uint32
-  rejected: Uint32
 )
 ```
 
 Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. The data key from `UNWRAP_DEK`
 encrypts each 32-byte secret with AES-256-GCM, with the public key as additional data; `ciphertext`
-is the encrypted secret followed by the tag. `loaded` counts the keys added, `duplicates` the
-entries whose public key was already loaded, by an earlier request or an earlier entry of this one,
-and `rejected` the entries that did not open or whose secret does not match its public key. Without
-a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer past
-`MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
-`loaded + duplicates + rejected` always equals the number of entries, and the client treats any
-other answer as malformed.
+is the encrypted secret followed by the tag. `loaded` counts the keys added and `duplicates` the
+entries whose public key was already loaded, by an earlier request or an earlier entry of this one.
+`loaded + duplicates` always equals the number of entries, and the client treats any other answer as
+malformed.
+
+An entry that does not open, or whose secret does not match its public key, is rejected. The signer
+still adds the request's valid entries, then answers `KEYS_REJECTED` with the counts in its error
+message, such as `2 loaded, 0 duplicates, 1 rejected of 3`. Without a data key the answer is
+`INVALID_STATE`. A request whose new keys would take the signer past `MAX_KEYS` adds nothing and is
+answered with `KEY_LIMIT_REACHED`; duplicates do not count.
 
 ### Result codes
 
@@ -405,15 +407,18 @@ start at 128.
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |
 | 132 | `KEY_LIMIT_REACHED` | A `LOAD_KEYS` would take the signer past `MAX_KEYS` |
 | 133 | `NOT_INITIALIZED` | A `SIGN` or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
+| 134 | | Reserved |
+| 135 | | Reserved |
+| 136 | `KEYS_REJECTED` | A `LOAD_KEYS` rejected some entries; its valid entries were added |
 
-The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, `SIGN`
-and `GET_PUBLIC_KEYS` answer `NOT_INITIALIZED`, so that a host can tell a restarted signer, which
-has lost its keys, from one that does not hold a key: a host listing keys right after a restart must
-not take the empty set as the signer's keys. Initialization depends on a load answered `OK`, not on
-the key count: once initialized, a key the signer does not hold answers `RESOURCE_UNAVAILABLE`, even
-if every entry was rejected, and so does a key that a later `LOAD_KEYS` of the same run has yet to
-load. A refused `LOAD_KEYS` (`BAD_REQUEST`, `KEY_LIMIT_REACHED`, `INVALID_STATE`) does not
-initialize the signer.
+The first `LOAD_KEYS` answered `OK` or `KEYS_REJECTED` initializes the signer until it restarts.
+Before that, `SIGN` and `GET_PUBLIC_KEYS` answer `NOT_INITIALIZED`, so that a host can tell a
+restarted signer, which has lost its keys, from one that does not hold a key: a host listing keys
+right after a restart must not take the empty set as the signer's keys. Initialization says that a
+load ran, not that it loaded keys: once initialized, a key the signer does not hold answers
+`RESOURCE_UNAVAILABLE`, even if every entry was rejected, and so does a key that a later `LOAD_KEYS`
+of the same run has yet to load. A `LOAD_KEYS` refused before it loads (`BAD_REQUEST`,
+`KEY_LIMIT_REACHED`, `INVALID_STATE`) does not initialize the signer.
 
 ## Provisioning
 
@@ -436,7 +441,7 @@ sequenceDiagram
   Note over E: release key used once, then discarded
   E-->>H: OK
   H->>E: LOAD_KEYS(sealed keys), repeated
-  E-->>H: loaded, duplicates, rejected
+  E-->>H: loaded, duplicates
 ```
 
 | State | `GET_EVIDENCE` | `UNWRAP_DEK` | `LOAD_KEYS` |
@@ -452,7 +457,8 @@ Failures:
   malformed request (`BAD_REQUEST`) changes nothing.
 - **`UNWRAP_DEK` refused** (`UNWRAP_FAILED`, `UNSUPPORTED`, `BAD_REQUEST`) in KeyPending: → Idle. The
   release key is used up whatever the outcome.
-- **`LOAD_KEYS` refused** (`BAD_REQUEST`, `KEY_LIMIT_REACHED`) in DekHeld: stays DekHeld.
+- **`LOAD_KEYS` refused** (`BAD_REQUEST`, `KEY_LIMIT_REACHED`, `KEYS_REJECTED`) in DekHeld: stays
+  DekHeld.
 
 Invariants:
 
@@ -464,8 +470,8 @@ Invariants:
 - **`LOAD_KEYS` only adds keys.** An entry is accepted only if GCM authenticates it, the secret is a
   valid BLS scalar, and its public key equals the entry's. Already loaded keys count as duplicates.
   Removing keys means restarting the enclave.
-- **The first `LOAD_KEYS` answered `OK` initializes the signer** until it restarts, whatever its
-  counts (see [Result codes](#result-codes)).
+- **The first `LOAD_KEYS` answered `OK` or `KEYS_REJECTED` initializes the signer** until it
+  restarts, whatever it loaded (see [Result codes](#result-codes)).
 - **Loading is not limited to the operator's keys.** GCM proves only that an entry was sealed under
   the unwrapped data key, not where that data key came from. The release key is public in the
   `GET_EVIDENCE` answer, so any process that can reach the signer can wrap a data key of its own and
@@ -509,8 +515,9 @@ Invariants:
   enclave's message when it refuses; `UnsupportedProtocolVersionException` from `STATUS` when the
   signer speaks another protocol version, which no retry can fix. `ProvisioningSession.loadKeys`
   throws `PartialLoadException`, with the counts of the requests that succeeded, when a later
-  request fails: those keys stay loaded. A request that failed other than by a refusal (a timeout,
-  a lost connection) may have loaded its keys as well, since the signer loads before it answers.
+  request fails: those keys stay loaded. A request answered `KEYS_REJECTED` added its valid
+  entries, and one that failed other than by a refusal (a timeout, a lost connection) may have
+  loaded its keys as well, since the signer loads before it answers.
   Loading again is safe: keys already held count as duplicates.
 
 ## Versioning

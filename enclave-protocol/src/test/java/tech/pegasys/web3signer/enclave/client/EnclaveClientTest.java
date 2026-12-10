@@ -958,13 +958,13 @@ class EnclaveClientTest {
                     connection,
                     request,
                     Protocol.OK,
-                    Messages.encodeKeyLoadCounts(new KeyLoadCounts(keys.size() - 1, 1, 0)));
+                    Messages.encodeKeyLoadCounts(new KeyLoadCounts(keys.size() - 1, 1)));
               }
             });
     final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
     try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
       assertThat(session.loadKeys(sealedKeys(Protocol.MAX_LOAD_KEYS + 1)))
-          .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 2, 0));
+          .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 2));
     }
     assertThat(requestSizes).containsExactly(Protocol.MAX_LOAD_KEYS, 1);
   }
@@ -997,8 +997,7 @@ class EnclaveClientTest {
                   connection,
                   first,
                   Protocol.OK,
-                  Messages.encodeKeyLoadCounts(
-                      new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 2, 1, 1)));
+                  Messages.encodeKeyLoadCounts(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 1)));
               self.read(connection); // the second request gets no answer
             });
     final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
@@ -1008,9 +1007,9 @@ class EnclaveClientTest {
               PartialLoadException.class,
               e -> {
                 assertThat(e.loadedBefore())
-                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 2, 1, 1));
+                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 1));
                 assertThat(e).hasCauseInstanceOf(EnclaveUnavailableException.class);
-                assertThat(e).hasMessageStartingWith("Loading keys failed after 4094 loaded");
+                assertThat(e).hasMessageStartingWith("Loading keys failed after 4095 loaded");
               });
     }
   }
@@ -1058,8 +1057,7 @@ class EnclaveClientTest {
                       connection,
                       request,
                       Protocol.OK,
-                      Messages.encodeKeyLoadCounts(
-                          new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0, 0)));
+                      Messages.encodeKeyLoadCounts(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0)));
                 } else {
                   ScriptedTcpServer.respond(
                       connection, request, Protocol.OK, ScriptedTcpServer.status(1));
@@ -1073,7 +1071,7 @@ class EnclaveClientTest {
               PartialLoadException.class,
               e -> {
                 assertThat(e.loadedBefore())
-                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0, 0));
+                    .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS, 0));
                 assertThat(e.getCause())
                     .isInstanceOfSatisfying(
                         EnclaveException.class,

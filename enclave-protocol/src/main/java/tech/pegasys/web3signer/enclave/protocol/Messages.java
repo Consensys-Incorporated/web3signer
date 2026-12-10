@@ -148,18 +148,17 @@ public final class Messages {
   }
 
   /**
-   * Answer to {@code LOAD_KEYS}.
+   * Answer to {@code LOAD_KEYS}. A request with a rejected entry is answered {@code KEYS_REJECTED}
+   * instead.
    *
    * @param loaded entries added to the key set
    * @param duplicates entries whose public key was already loaded
-   * @param rejected entries that failed authentication or the key checks
    */
-  public record KeyLoadCounts(long loaded, long duplicates, long rejected) {
-    public static final KeyLoadCounts EMPTY = new KeyLoadCounts(0, 0, 0);
+  public record KeyLoadCounts(long loaded, long duplicates) {
+    public static final KeyLoadCounts EMPTY = new KeyLoadCounts(0, 0);
 
     public KeyLoadCounts plus(final KeyLoadCounts other) {
-      return new KeyLoadCounts(
-          loaded + other.loaded, duplicates + other.duplicates, rejected + other.rejected);
+      return new KeyLoadCounts(loaded + other.loaded, duplicates + other.duplicates);
     }
   }
 
@@ -364,11 +363,7 @@ public final class Messages {
   }
 
   public static byte[] encodeKeyLoadCounts(final KeyLoadCounts counts) {
-    return Ssz.writeContainer()
-        .uint32(counts.loaded())
-        .uint32(counts.duplicates())
-        .uint32(counts.rejected())
-        .toBytes();
+    return Ssz.writeContainer().uint32(counts.loaded()).uint32(counts.duplicates()).toBytes();
   }
 
   /** Decodes the answer to a request of {@code entries} sealed keys, which it must account for. */
@@ -376,10 +371,8 @@ public final class Messages {
       throws IOException {
     final KeyLoadCounts counts =
         Ssz.readContainer(
-            body,
-            "LOAD_KEYS response",
-            in -> new KeyLoadCounts(in.uint32(), in.uint32(), in.uint32()));
-    final long sum = counts.loaded() + counts.duplicates() + counts.rejected();
+            body, "LOAD_KEYS response", in -> new KeyLoadCounts(in.uint32(), in.uint32()));
+    final long sum = counts.loaded() + counts.duplicates();
     Ssz.checkBody(
         sum == entries, "LOAD_KEYS response", "counts add up to " + sum + ", expected " + entries);
     return counts;

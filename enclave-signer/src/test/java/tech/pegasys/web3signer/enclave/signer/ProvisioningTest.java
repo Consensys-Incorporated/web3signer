@@ -114,14 +114,26 @@ class ProvisioningTest {
     }
   }
 
+  /** Loads {@code entries}, which the signer must answer with {@code KEYS_REJECTED}. */
+  private static String rejectedLoad(
+      final ProvisioningSession session, final List<SealedKey> entries) {
+    try {
+      session.loadKeys(entries);
+    } catch (final EnclaveException e) {
+      assertThat(e.result()).isEqualTo(Protocol.KEYS_REJECTED);
+      return e.detail();
+    }
+    throw new AssertionError("LOAD_KEYS was answered OK");
+  }
+
   @Test
   void provisionsKeysThatSign() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
     final List<BLSKeyPair> keys = TestKeys.random(5);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(session.loadKeys(seal(dek, keys))).isEqualTo(new KeyLoadCounts(5, 0, 0));
-      assertThat(session.loadKeys(seal(dek, keys))).isEqualTo(new KeyLoadCounts(0, 5, 0));
+      assertThat(session.loadKeys(seal(dek, keys))).isEqualTo(new KeyLoadCounts(5, 0));
+      assertThat(session.loadKeys(seal(dek, keys))).isEqualTo(new KeyLoadCounts(0, 5));
       assertThat(session.status().keyCount()).isEqualTo(5);
     }
     final Bytes root = Bytes.random(32);
@@ -361,7 +373,7 @@ class ProvisioningTest {
           .isEqualTo(Protocol.NOT_INITIALIZED);
       // the refusal leaves the data key in place: one key fits, then the limit is reached
       assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
-          .isEqualTo(new KeyLoadCounts(1, 0, 0));
+          .isEqualTo(new KeyLoadCounts(1, 0));
       // an OK load initializes the signer
       assertThat(result(() -> client.sign(new byte[48], new byte[32])))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
@@ -369,12 +381,12 @@ class ProvisioningTest {
           .isEqualTo(Protocol.KEY_LIMIT_REACHED);
       // a key that is already loaded is a duplicate, also at the limit
       assertThat(session.loadKeys(seal(dek, keys.subList(0, 1))))
-          .isEqualTo(new KeyLoadCounts(0, 1, 0));
+          .isEqualTo(new KeyLoadCounts(0, 1));
     }
   }
 
   @Test
-  void anOkLoadInitializesTheSignerWhateverItsCounts() {
+  void aLoadThatRejectsEveryEntryStillInitializesTheSigner() {
     final byte[] dek = TestEnvelopes.randomBytes(32);
     assertThat(result(() -> client.sign(new byte[48], new byte[32])))
         .isEqualTo(Protocol.NOT_INITIALIZED);
@@ -382,8 +394,8 @@ class ProvisioningTest {
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
       // every entry is sealed under another data key, so every one is rejected
-      assertThat(session.loadKeys(seal(TestEnvelopes.randomBytes(32), TestKeys.random(2))))
-          .isEqualTo(new KeyLoadCounts(0, 0, 2));
+      assertThat(rejectedLoad(session, seal(TestEnvelopes.randomBytes(32), TestKeys.random(2))))
+          .isEqualTo("0 loaded, 0 duplicates, 2 rejected of 2");
     }
     assertThat(result(() -> client.sign(new byte[48], new byte[32])))
         .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
@@ -412,9 +424,14 @@ class ProvisioningTest {
             TestEnvelopes.seal(dek, publicKey(keys.get(4)), new byte[32]));
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(1, 1, 3));
+      assertThat(rejectedLoad(session, entries))
+          .isEqualTo("1 loaded, 1 duplicates, 3 rejected of 5");
+      // the valid entry was added, and the data key stays for the next load
+      assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)));
+      assertThat(session.loadKeys(seal(dek, keys.subList(3, 4))))
+          .isEqualTo(new KeyLoadCounts(1, 0));
     }
-    assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)));
+    assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)), publicKey(keys.get(3)));
   }
 
   /**
@@ -435,7 +452,8 @@ class ProvisioningTest {
             TestEnvelopes.seal(dek, infinity, groupOrder));
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(session.loadKeys(entries)).isEqualTo(new KeyLoadCounts(0, 0, 2));
+      assertThat(rejectedLoad(session, entries))
+          .isEqualTo("0 loaded, 0 duplicates, 2 rejected of 2");
     }
     assertThat(client.publicKeys()).isEmpty();
   }
@@ -450,7 +468,8 @@ class ProvisioningTest {
     final SealedKey bad = new SealedKey(good.pubKey(), good.nonce(), badTag);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(session.loadKeys(List.of(bad, good))).isEqualTo(new KeyLoadCounts(1, 0, 1));
+      assertThat(rejectedLoad(session, List.of(bad, good)))
+          .isEqualTo("1 loaded, 0 duplicates, 1 rejected of 2");
     }
     final Bytes root = Bytes.random(32);
     assertThat(Bytes.wrap(client.sign(publicKey(key), root.toArrayUnsafe())))
@@ -481,7 +500,6 @@ class ProvisioningTest {
       long loaded = 0;
       for (final Future<KeyLoadCounts> load : loads) {
         final KeyLoadCounts counts = load.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
-        assertThat(counts.rejected()).isZero();
         assertThat(counts.loaded() + counts.duplicates()).isEqualTo(n);
         loaded += counts.loaded();
       }
@@ -520,8 +538,7 @@ class ProvisioningTest {
           .isEqualTo(Protocol.NOT_INITIALIZED);
       // the data key survives a malformed request
       final Frame loaded = exchange(connection, 5, Protocol.LOAD_KEYS, request);
-      assertThat(Messages.decodeKeyLoadCounts(loaded.body(), 1))
-          .isEqualTo(new KeyLoadCounts(1, 0, 0));
+      assertThat(Messages.decodeKeyLoadCounts(loaded.body(), 1)).isEqualTo(new KeyLoadCounts(1, 0));
       // an OK load initializes the signer
       assertThat(result(() -> client.sign(new byte[48], new byte[32])))
           .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
@@ -541,7 +558,7 @@ class ProvisioningTest {
         release(session, dek);
         session.loadKeys(seal(dek, keys));
         session.loadKeys(seal(dek, keys));
-        session.loadKeys(seal(TestEnvelopes.randomBytes(32), TestKeys.random(3)));
+        rejectedLoad(session, seal(TestEnvelopes.randomBytes(32), TestKeys.random(3)));
         assertThat(result(() -> session.unwrapDek(1, new byte[3])))
             .isEqualTo(Protocol.INVALID_STATE);
         releaseKey(session);

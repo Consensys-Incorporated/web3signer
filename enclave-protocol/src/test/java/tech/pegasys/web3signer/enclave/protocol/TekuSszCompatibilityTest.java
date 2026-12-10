@@ -320,11 +320,10 @@ class TekuSszCompatibilityTest {
 
   @Test
   void loadKeysResponse() throws Exception {
-    final KeyLoadCounts result = new KeyLoadCounts(5, 2, 1);
+    final KeyLoadCounts result = new KeyLoadCounts(5, 2);
     final byte[] response = Messages.encodeKeyLoadCounts(result);
-    assertSameEncoding(
-        response, container(UINT32, UINT32, UINT32), uint32(5), uint32(2), uint32(1));
-    assertThat(Messages.decodeKeyLoadCounts(response, 8)).isEqualTo(result);
+    assertSameEncoding(response, container(UINT32, UINT32), uint32(5), uint32(2));
+    assertThat(Messages.decodeKeyLoadCounts(response, 7)).isEqualTo(result);
   }
 
   @Test
