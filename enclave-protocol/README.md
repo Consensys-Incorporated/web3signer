@@ -6,7 +6,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 
 | Package | Contents |
 |---|---|
-| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException` |
+| `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The typed signing requests: `SignRequests`, `SignType`, `Containers` |
 | `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them |
 | `enclave.client` | `EnclaveClient`, `ProvisioningSession`, `EnclaveException`, `EnclaveUnavailableException`, `PartialLoadException` |
 
@@ -16,9 +16,9 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   The protocol needs a byte stream and nothing else.
 - **SSZ bodies.** Every message body is [SSZ](https://github.com/ethereum/ssz-specs), as in the
   consensus layer. The module carries its own codec for the small part of SSZ it needs (containers
-  of `Uint8`, `Uint16`, `Uint32`, byte vectors and byte lists, with the byte lists last, and lists
-  of fixed-size containers as a whole body). An encoder and its decoder list the fields in the same
-  order as the SSZ type, and tests check every message against Teku's SSZ implementation.
+  of `Uint8`, `Uint16`, `Uint32`, `Uint64`, byte vectors and byte lists, with the byte lists last,
+  and lists of fixed-size containers as a whole body). An encoder and its decoder list the fields in
+  the same order as the SSZ type, and tests check every message against Teku's SSZ implementation.
 - **The enclave image stays minimal.** The signer runs on a jlink `java.base` runtime. This module
   depends on the JDK only, and `enclave-signer` fails its build if anything else reaches its runtime
   classpath.
@@ -26,10 +26,15 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
-- **No secret travels in plaintext.** Requests carry signing roots and public keys. Provisioning
-  carries public evidence, a blob that KMS encrypted to a key generated inside the enclave, and BLS
-  keys sealed with AES-GCM. vsock does not leave the host, so the link has no TLS. A process on the
-  parent that can reach the socket can ask for signatures: slashing protection stays in Web3Signer.
+- **No secret travels in plaintext.** Requests carry public keys, signing roots and, for typed
+  requests, the message. Provisioning carries public evidence, a blob that KMS encrypted to a key
+  generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
+  the link has no TLS. A process on the parent that can reach the socket can ask for signatures:
+  slashing protection stays in Web3Signer.
+- **The enclave can compute the signing root.** A typed signing request carries the message, or for
+  other message types its object root and type. The enclave builds the domain itself, computes the
+  signing root, and signs only when it equals the signing root in the request ([Signing
+  checks](#signing-checks)).
 
 ## Transports and addresses
 
@@ -100,6 +105,9 @@ class FrameHeader(Container):
   | `STATUS` | 0 |
   | `GET_PUBLIC_KEYS` | 8 |
   | `SIGN` | 80 |
+  | `SIGN_BLOCK` | 228 |
+  | `SIGN_ATTESTATION` | 244 |
+  | `SIGN_OBJECT_ROOT` | 149 |
   | `GET_EVIDENCE` | 64 |
   | `UNWRAP_DEK` | 65,541 |
   | `LOAD_KEYS` | 442,368 |
@@ -215,6 +223,36 @@ class SignerVersion(List[Byte]):
 
 ### Containers
 
+#### `BeaconBlockHeader`
+
+```python
+class BeaconBlockHeader(Container):  # 112 bytes
+    slot: Uint64
+    proposer_index: Uint64
+    parent_root: Bytes32
+    state_root: Bytes32
+    body_root: Bytes32
+```
+
+#### `Checkpoint`
+
+```python
+class Checkpoint(Container):  # 40 bytes
+    epoch: Uint64
+    root: Bytes32
+```
+
+#### `AttestationData`
+
+```python
+class AttestationData(Container):  # 128 bytes
+    slot: Uint64
+    index: Uint64
+    beacon_block_root: Bytes32
+    source: Checkpoint
+    target: Checkpoint
+```
+
 #### `SealedKey`
 
 ```python
@@ -298,8 +336,80 @@ Response Content:
 ```
 
 Signs the 32-byte signing root with the key whose compressed public key is `pubkey`, and returns the
-compressed signature. Web3Signer's signing extension endpoint, which signs other payloads, is not
-available for enclave keys.
+compressed signature. The enclave signs the root as given. Web3Signer's signing extension endpoint,
+which signs other payloads, is not available for enclave keys.
+
+### Typed signing requests
+
+Three more opcodes sign. They answer like `SIGN`, with the compressed signature. Every typed request
+has the same body: the key, the fork fields of the network, the part that is signed and the signing
+root the caller expects. Only the payload differs by opcode. `SIGN_OBJECT_ROOT` also has a `type`
+before its payload.
+
+```
+pubkey: Bytes48
+fork_version: Bytes4
+genesis_validators_root: Bytes32
+type: Uint8                  # SIGN_OBJECT_ROOT only
+payload                      # by opcode, below
+signing_root: Bytes32
+```
+
+The enclave computes the signing root itself ([Signing checks](#signing-checks)). As in the
+consensus spec, the signing root is `hash_tree_root(SigningData(object_root, domain))`, with:
+
+```
+domain         = domain_type ‖ fork_data_root[:28]
+fork_data_root = hash_tree_root(ForkData(fork_version, genesis_validators_root))
+```
+
+| Opcode | Name | Payload | Domain type | Fork version and root |
+|---|---|---|---|---|
+| `0x04` | `SIGN_BLOCK` | `header: BeaconBlockHeader` | `0x00000000` BEACON_PROPOSER | request |
+| `0x05` | `SIGN_ATTESTATION` | `data: AttestationData` | `0x01000000` BEACON_ATTESTER | request |
+| `0x06` | `SIGN_OBJECT_ROOT` | `object_root: Bytes32` | by `type`, below | by `type`, below |
+
+For `SIGN_BLOCK` and `SIGN_ATTESTATION` the object root is the hash tree root of the payload.
+
+`SIGN_OBJECT_ROOT` signs a 32-byte `object_root` that the caller already computed, for the message
+types whose containers the enclave does not parse. `type` picks the domain:
+
+| Code | Type | Domain type | Fork version and root |
+|---|---|---|---|
+| 1 | `AGGREGATION_SLOT` | `0x05000000` SELECTION_PROOF | request |
+| 2 | `AGGREGATE_AND_PROOF` | `0x06000000` | request |
+| 3 | `RANDAO_REVEAL` | `0x02000000` RANDAO | request |
+| 4 | `SYNC_COMMITTEE_MESSAGE` | `0x07000000` SYNC_COMMITTEE | request |
+| 5 | `SYNC_COMMITTEE_SELECTION_PROOF` | `0x08000000` | request |
+| 6 | `SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF` | `0x09000000` CONTRIBUTION_AND_PROOF | request |
+| 7 | `PAYLOAD_ATTESTATION_MESSAGE` | `0x0C000000` PTC_ATTESTER | request |
+| 8 | `VOLUNTARY_EXIT` | `0x04000000` | request |
+| 9 | `DEPOSIT` | `0x03000000` | request's fork version, zero root |
+| 10 | `BUILDER_REQUEST_AUTH` | `0x0B000001` | request's fork version, zero root |
+| 11 | `VALIDATOR_REGISTRATION` | `0x00000001` APPLICATION_BUILDER | request's fork version, zero root |
+| 12 | `PROPOSER_PREFERENCES` | `0x0D000000` | request |
+| 13 | `BEACON_BUILDER` | `0x0B000000` | request |
+
+`BEACON_BUILDER` signs an execution payload bid or envelope, which share the domain.
+
+A `type` that is not in the table is `UNSUPPORTED`, so a newer client can tell an older signer from
+a malformed request. For `DEPOSIT`, `BUILDER_REQUEST_AUTH` and `VALIDATOR_REGISTRATION` the domain
+uses a zero genesis validators root, whatever the request carries.
+
+The enclave does not know the network, so it signs with the `fork_version` it is given. The caller
+must pass the fork version the spec's domain uses for the message.
+
+### Signing checks
+
+The signer answers a signing request in this order, and stops at the first check that fails:
+
+1. The signer is initialized, or `NOT_INITIALIZED`.
+2. The body decodes, or `BAD_REQUEST`, or `UNSUPPORTED` for a `type` that is not in the table.
+3. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
+4. For a typed request, the signing root the enclave computed equals `signing_root`, or
+   `SIGNING_ROOT_MISMATCH`.
+
+The enclave logs a `SIGNING_ROOT_MISMATCH` at warn.
 
 ### GET_EVIDENCE
 
@@ -398,22 +508,24 @@ start at 128.
 | 0 | `OK` | Success |
 | 1 | `BAD_REQUEST` | Malformed body (req/resp `InvalidRequest`) |
 | 2 | `INTERNAL_ERROR` | The signer failed (req/resp `ServerError`) |
-| 3 | `RESOURCE_UNAVAILABLE` | The signer is initialized but does not hold the key a `SIGN` asks for (req/resp `ResourceUnavailable`); see below |
-| 128 | `UNSUPPORTED` | Unknown opcode or blob format |
+| 3 | `RESOURCE_UNAVAILABLE` | The signer is initialized but does not hold the key a signing request asks for (req/resp `ResourceUnavailable`); see below |
+| 128 | `UNSUPPORTED` | Unknown opcode, blob format or sign type |
 | 129 | `INVALID_STATE` | Provisioning step out of order |
 | 130 | `UNWRAP_FAILED` | The release blob did not open |
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |
 | 132 | `KEY_LIMIT_REACHED` | A `LOAD_KEYS` would take the signer past `MAX_KEYS` |
-| 133 | `NOT_INITIALIZED` | A `SIGN` or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
+| 133 | `NOT_INITIALIZED` | A signing request or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
+| 136 | | Reserved |
+| 137 | `SIGNING_ROOT_MISMATCH` | The signing root in the request differs from the one the enclave computed |
 
-The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, `SIGN`
-and `GET_PUBLIC_KEYS` answer `NOT_INITIALIZED`, so that a host can tell a restarted signer, which
-has lost its keys, from one that does not hold a key: a host listing keys right after a restart must
-not take the empty set as the signer's keys. Initialization depends on a load answered `OK`, not on
-the key count: once initialized, a key the signer does not hold answers `RESOURCE_UNAVAILABLE`, even
-if every entry was rejected, and so does a key that a later `LOAD_KEYS` of the same run has yet to
-load. A refused `LOAD_KEYS` (`BAD_REQUEST`, `KEY_LIMIT_REACHED`, `INVALID_STATE`) does not
-initialize the signer.
+The first `LOAD_KEYS` answered `OK` initializes the signer until it restarts. Before that, signing
+requests and `GET_PUBLIC_KEYS` answer `NOT_INITIALIZED`, so that a host can tell a restarted signer,
+which has lost its keys, from one that does not hold a key: a host listing keys right after a
+restart must not take the empty set as the signer's keys. Initialization depends on a load answered
+`OK`, not on the key count: once initialized, a key the signer does not hold answers
+`RESOURCE_UNAVAILABLE`, even if every entry was rejected, and so does a key that a later `LOAD_KEYS`
+of the same run has yet to load. A refused `LOAD_KEYS` (`BAD_REQUEST`, `KEY_LIMIT_REACHED`,
+`INVALID_STATE`) does not initialize the signer.
 
 ## Provisioning
 
@@ -456,7 +568,8 @@ Failures:
 
 Invariants:
 
-- **No operation returns secret material.** `SIGN` returns signatures, `GET_PUBLIC_KEYS` public keys.
+- **No operation returns secret material.** The signing requests return signatures,
+  `GET_PUBLIC_KEYS` public keys.
 - **Each release key serves one unwrap**, whatever its outcome. A failed unwrap needs a new
   `GET_EVIDENCE`.
 - **Every unwrap failure looks the same** (`UNWRAP_FAILED`, the same error message, no padding
@@ -476,10 +589,11 @@ Invariants:
 
 `EnclaveClient` is shared by everything that signs through the enclave.
 
-- **Connection pool:** `SIGN`, `STATUS` and `GET_PUBLIC_KEYS` borrow a connection from a pool of at
-  most `connections` (default 32), send one request on the caller's thread, read the answer and give
-  the connection back. Connections are opened on demand and kept while they work. The signer accepts
-  64 connections, so the default leaves room for provisioning and for other clients.
+- **Connection pool:** signing requests, `STATUS` and `GET_PUBLIC_KEYS` borrow a connection from a
+  pool of at most `connections` (default 32), send one request on the caller's thread, read the
+  answer and give the connection back. Connections are opened on demand and kept while they work.
+  The signer accepts 64 connections, so the default leaves room for provisioning and for other
+  clients.
 - **Retries:** a request that fails on a pooled connection is sent once more on a new connection,
   because after an enclave restart every pooled connection is stale. A failure on a new connection,
   a timeout and a refusal are not retried. A failed connection is closed and leaves the pool.

@@ -25,9 +25,12 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyLoader;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -59,6 +62,10 @@ final class ConnectionHandler {
       Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
   private static final Reply NOT_INITIALIZED =
       Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
+  private static final String ROOT_MISMATCH_MESSAGE =
+      "the signing root differs from the one the enclave computed";
+  private static final Reply ROOT_MISMATCH =
+      Reply.refused(Protocol.SIGNING_ROOT_MISMATCH, ROOT_MISMATCH_MESSAGE);
 
   @SuppressWarnings("ArrayRecordComponent")
   private record Reply(int result, byte[] body) {
@@ -123,6 +130,8 @@ final class ConnectionHandler {
     try {
       return switch (opcode) {
         case Protocol.SIGN -> sign(body);
+        case Protocol.SIGN_OBJECT_ROOT, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION ->
+            signTyped(opcode, body);
         case Protocol.STATUS -> status(body);
         case Protocol.GET_PUBLIC_KEYS -> publicKeys(body);
         case Protocol.GET_EVIDENCE -> evidence(body);
@@ -130,6 +139,8 @@ final class ConnectionHandler {
         case Protocol.LOAD_KEYS -> loadKeys(body);
         default -> Reply.refused(UNSUPPORTED, "unknown opcode 0x" + Integer.toHexString(opcode));
       };
+    } catch (final UnsupportedSignTypeException e) {
+      return Reply.refused(UNSUPPORTED, e.getMessage());
     } catch (final IOException malformed) {
       return Reply.refused(BAD_REQUEST, malformed.getMessage());
     } catch (final RuntimeException e) {
@@ -142,12 +153,37 @@ final class ConnectionHandler {
     if (!context.initialized().get()) {
       return NOT_INITIALIZED;
     }
-    final SignRequest request = Messages.decodeSignRequest(body);
+    final Messages.SignRequest request = Messages.decodeSignRequest(body);
     final MemorySegment secret = context.keys().lookup(request.pubKey());
     if (secret == null) {
       return UNKNOWN_KEY;
     }
     return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, request.signingRoot())));
+  }
+
+  private Reply signTyped(final int opcode, final byte[] body) throws IOException {
+    if (!context.initialized().get()) {
+      return NOT_INITIALIZED;
+    }
+    final SignRequest request = SignRequests.decode(opcode, body);
+    final MemorySegment secret = context.keys().lookup(request.pubKey());
+    if (secret == null) {
+      return UNKNOWN_KEY;
+    }
+    final byte[] signingRoot = SignRequests.computeSigningRoot(request);
+    if (!Arrays.equals(signingRoot, request.signingRoot())) {
+      Log.warn(describe(request) + " refused: " + ROOT_MISMATCH_MESSAGE);
+      return ROOT_MISMATCH;
+    }
+    return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, signingRoot)));
+  }
+
+  /** The opcode, and for an object root its sign type, which names the domain. */
+  private String describe(final SignRequest request) {
+    final String opcode = Protocol.opcodeName(request.opcode());
+    return request.payload() instanceof ObjectRoot objectRoot
+        ? opcode + " " + objectRoot.type()
+        : opcode;
   }
 
   private Reply status(final byte[] body) throws IOException {

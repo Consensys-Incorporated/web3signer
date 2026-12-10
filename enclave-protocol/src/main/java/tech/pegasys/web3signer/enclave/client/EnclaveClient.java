@@ -16,9 +16,10 @@ import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
@@ -58,8 +59,9 @@ public final class EnclaveClient implements Closeable {
    * @param connections largest number of pooled connections, and so of requests in flight; the
    *     signer accepts {@link Protocol#MAX_CONNECTIONS}, so the default of 32 leaves room for
    *     provisioning
-   * @param requestTimeout how long a request waits for a free connection, and the timeout of read
-   *     and write; 1 ms to {@link Integer#MAX_VALUE} ms
+   * @param requestTimeout how long a request waits for a free connection, and the timeout of each
+   *     read and write, not of the whole request: a retry on a new connection adds a connect, a
+   *     write and a read; 1 ms to {@link Integer#MAX_VALUE} ms
    * @param connectTimeout the timeout of connect, for pooled and provisioning connections; 1 ms to
    *     {@link Integer#MAX_VALUE} ms
    */
@@ -135,12 +137,30 @@ public final class EnclaveClient implements Closeable {
    * @return the 96-byte compressed signature
    * @throws IllegalArgumentException when the key is not 48 bytes or the root not 32
    * @throws EnclaveException when the enclave refuses, for example {@link
-   *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold
+   *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, or {@link
+   *     Protocol#NOT_INITIALIZED} when no {@code LOAD_KEYS} has been answered {@code OK} since it
+   *     started
    * @throws EnclaveUnavailableException on a timeout or a connection failure
    */
   public byte[] sign(final byte[] pubKey, final byte[] signingRoot) {
-    final byte[] request = Messages.encodeSignRequest(new SignRequest(pubKey, signingRoot));
+    final byte[] request =
+        Messages.encodeSignRequest(new Messages.SignRequest(pubKey, signingRoot));
     return sendPooled(Protocol.SIGN, request, Messages::decodeSignature);
+  }
+
+  /**
+   * Signs a typed request with the key it names. The enclave computes the signing root itself and
+   * refuses the request when it differs from the request's own.
+   *
+   * @return the 96-byte compressed signature
+   * @throws EnclaveException when the enclave refuses, for example {@link
+   *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, {@link Protocol#NOT_INITIALIZED}
+   *     when no {@code LOAD_KEYS} has been answered {@code OK} since it started, or {@link
+   *     Protocol#SIGNING_ROOT_MISMATCH}
+   * @throws EnclaveUnavailableException on a timeout or a connection failure
+   */
+  public byte[] sign(final SignRequest request) {
+    return sendPooled(request.opcode(), SignRequests.encode(request), Messages::decodeSignature);
   }
 
   /**
@@ -148,6 +168,7 @@ public final class EnclaveClient implements Closeable {
    *
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version;
    *     retrying cannot help
+   * @throws EnclaveUnavailableException on a timeout or a connection failure
    */
   public Status status() {
     return sendPooled(Protocol.STATUS, Messages.encodeStatusRequest(), Messages::decodeStatus);
@@ -159,8 +180,9 @@ public final class EnclaveClient implements Closeable {
    * @throws EnclaveUnavailableException also when the enclave restarted while the keys were listed,
    *     since the pages then come from two different key sets, listed more than {@link
    *     Protocol#MAX_KEYS} keys, or listed a number of keys its key counts rule out
-   * @throws EnclaveException with {@link Protocol#NOT_INITIALIZED} when the signer has loaded no
-   *     keys since it started, so that a restarted signer is not taken to hold none
+   * @throws EnclaveException with {@link Protocol#NOT_INITIALIZED} when no {@code LOAD_KEYS} has
+   *     been answered {@code OK} since the signer started, so that a restarted signer is not taken
+   *     to hold none
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version
    */
   public List<byte[]> publicKeys() {
