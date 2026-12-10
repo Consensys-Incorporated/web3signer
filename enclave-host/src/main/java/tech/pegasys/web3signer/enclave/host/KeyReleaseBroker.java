@@ -110,9 +110,9 @@ public interface KeyReleaseBroker extends AutoCloseable {
   /**
    * Asks the provider to release the data key to the release key that {@code evidence} binds, after
    * checking that the evidence carries {@code nonce}, where the provider's evidence can carry one.
-   * For such a provider, given a fresh nonce, the check comes first, so evidence from an earlier
-   * request never gets a data key released; the provider then validates the evidence itself. The
-   * dev broker accepts any nonce: its evidence proves nothing.
+   * For such a provider, given a fresh nonce, the check comes first: the broker does not ask for
+   * the data key with evidence from an earlier request. The provider then validates the evidence
+   * itself. The dev broker accepts any nonce: its evidence proves nothing.
    *
    * @return the release blob, in format {@link Protocol#BLOB_FORMAT_CMS}
    * @throws IllegalArgumentException when {@code dek} or {@code evidence} is for another provider,

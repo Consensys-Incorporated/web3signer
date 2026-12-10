@@ -34,10 +34,15 @@ import com.fasterxml.jackson.dataformat.cbor.CBORParser;
  *
  * <p>Jackson's CBOR parser reads the structure in any encoding the specification allows: the Nitro
  * hypervisor, for one, writes the payload map with an indefinite length. Other fields, including
- * any that AWS adds, are skipped unread. Only the COSE_Sign1 array may carry a tag, 18. The nonce
- * must be a byte string; null, which the hypervisor writes for an empty field although the
- * specification forbids it, counts as absent, like a missing field. A map with a duplicate key is
- * refused, and items may nest at most {@value #MAX_DEPTH} levels deep.
+ * any that AWS adds, are skipped unread, tags in them included; on everything read, only the
+ * COSE_Sign1 array may carry a tag, 18. The nonce must be a byte string; null, which the hypervisor
+ * writes for an empty field although the specification forbids it, counts as absent, like a missing
+ * field. A map with a duplicate key is refused, and items may nest at most {@value #MAX_DEPTH}
+ * levels deep.
+ *
+ * <p>The tag rule follows the specification's CDDL, in which a tagged byte string is not a {@code
+ * bstr}. It is conformance, not a defence: inside the signed payload only AWS writes tags, and a
+ * tag outside it does not change the bytes read.
  *
  * <p>Two leniencies of the parser remain: it compares map keys by their text, so a byte-string key
  * "nonce" counts as the nonce and the keys 7 and "7" as duplicates, and it reads a definite length
@@ -112,6 +117,7 @@ final class AttestationDocument {
     if (document.nextToken() != JsonToken.END_ARRAY) {
       throw invalid(document, DOCUMENT, "the COSE_Sign1 array has more than 4 items");
     }
+    requireNoTagBeforeEnd(document, DOCUMENT, "the COSE_Sign1 array");
     return payload;
   }
 
@@ -125,6 +131,7 @@ final class AttestationDocument {
     // a key that cannot be read belongs to no field yet: only an error in a value names its field
     while (payload.nextToken() == JsonToken.FIELD_NAME) {
       final String field = payload.currentName();
+      requireUntagged(payload, PAYLOAD, "the key " + field);
       try {
         if (field.equals("nonce")) {
           nonce = byteString(payload, PAYLOAD, "nonce", true);
@@ -138,6 +145,7 @@ final class AttestationDocument {
         throw invalid(PAYLOAD, e, payload, field);
       }
     }
+    requireNoTagBeforeEnd(payload, PAYLOAD, "the map");
     return nonce;
   }
 
@@ -161,10 +169,19 @@ final class AttestationDocument {
     return bytes;
   }
 
+  /** Tags are refused on what is read; within a field that is skipped, they pass unread. */
   private static void requireUntagged(
       final CBORParser parser, final String part, final String what) {
     if (!parser.getCurrentTags().isEmpty()) {
       throw invalid(parser, part, what + " is tagged");
+    }
+  }
+
+  /** A tag just before the break that ends an indefinite-length map or array tags nothing. */
+  private static void requireNoTagBeforeEnd(
+      final CBORParser parser, final String part, final String what) {
+    if (!parser.getCurrentTags().isEmpty()) {
+      throw invalid(parser, part, "a tag before the end of " + what);
     }
   }
 

@@ -294,6 +294,34 @@ class AttestationDocumentTest {
     assertRefused(
         coseSign1(map(tstr("nonce"), concat(tag, TestAttestationDocuments.NULL)), true),
         "nonce is tagged");
+    // every key is read, the nonce's and the others'
+    assertRefused(
+        coseSign1(map(concat(tag, tstr("nonce")), bstr(NONCE)), true), "the key nonce is tagged");
+    assertRefused(
+        coseSign1(map(concat(tag, tstr("x")), uint(1), tstr("nonce"), bstr(NONCE)), true),
+        "the key x is tagged");
+    // a tag before the break of the payload map and of the COSE_Sign1 array; in the payload, bf,
+    // the key in 6 bytes and the nonce in 34 put the tag at byte 41
+    final byte[] start = {(byte) 0xbf};
+    final byte[] end = {(byte) 0xff};
+    assertRefused(
+        coseSign1(concat(start, tstr("nonce"), bstr(NONCE), tag, end), true),
+        "payload at byte 41: a tag before the end of the map");
+    assertRefused(
+        concat(
+            new byte[] {(byte) 0x9f}, bstr(PROTECTED_HEADER), map(), payload, signature, tag, end),
+        "a tag before the end of the COSE_Sign1 array");
+  }
+
+  @Test
+  void tagsInWhatIsSkippedPassUnread() {
+    final byte[] tagBeforeBreak = {(byte) 0x9f, 0x01, (byte) 0xc6, (byte) 0xff};
+    final byte[] payload = map(tstr("x"), tagBeforeBreak, tstr("nonce"), bstr(NONCE));
+    assertThat(nonceOf(coseSign1(payload, true))).isEqualTo(NONCE);
+    final byte[] header = {(byte) 0xbf, (byte) 0xc6, (byte) 0xff};
+    final byte[] document =
+        array(bstr(PROTECTED_HEADER), header, bstr(payload(NONCE, null)), bstr(new byte[96]));
+    assertThat(nonceOf(document)).isEqualTo(NONCE);
   }
 
   @Test

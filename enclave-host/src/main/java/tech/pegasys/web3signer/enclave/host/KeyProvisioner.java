@@ -46,9 +46,11 @@ public final class KeyProvisioner {
   // the shortest wait for the first STATUS of a session, whatever is left of connectWait
   private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
 
-  // A fresh nonce per provisioning, checked in the evidence before the data key is released.
-  // Without it, someone holding the release key of an earlier enclave could replay that enclave's
-  // evidence and get a release blob their key opens: the data key, and with it every sealed key.
+  // A fresh nonce per provisioning, checked in the evidence before the broker asks for the data
+  // key. Without it, whatever answers at the enclave's address, holding the release key of an
+  // earlier enclave, could replay that enclave's evidence: provision would ask for a release blob
+  // that key opens, the data key and with it every sealed key, and send it there. It does not stop
+  // someone with the instance role's credentials from asking KMS directly.
   private static final int NONCE_SIZE = 32;
   private static final SecureRandom RANDOM = new SecureRandom();
 

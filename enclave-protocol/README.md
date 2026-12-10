@@ -438,8 +438,10 @@ DER SubjectPublicKeyInfo as `release_key`, with the platform's evidence that bin
 which is the whole request. Evidence is the platform's proof of what runs in the enclave (the IETF
 RATS term). Evidence types: `0` dev, `1` an AWS Nitro attestation document whose public key is the
 release key. A platform that produces no evidence answers `EVIDENCE_FAILED`. The host asks for a
-release only for evidence that carries the nonce it sent, so evidence from an earlier request gets
-no data key; dev evidence proves nothing and is not checked.
+release only for evidence that carries the nonce it sent: it does not ask for the data key with
+evidence from an earlier request. The key release service never sees the nonce, so this binds the
+host, not someone who can call that service directly. Dev evidence proves nothing and is not
+checked.
 
 The release key travels beside the evidence because some platforms only have room for a hash of it
 inside: SEV-SNP and TDX reports carry 64 bytes of our data. The key release service must encrypt to
