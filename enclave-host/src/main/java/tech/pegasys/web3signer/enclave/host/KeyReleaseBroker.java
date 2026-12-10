@@ -116,10 +116,12 @@ public interface KeyReleaseBroker extends AutoCloseable {
   byte[] release(KeyBundle.Dek dek, Evidence evidence);
 
   /**
-   * Fails unless {@code evidence} carries {@code nonce}. Called after {@link #release}, once the
-   * provider has validated the evidence, and before the enclave gets the release blob.
+   * Fails unless {@code evidence} carries {@code nonce}, where the provider's evidence can carry
+   * one: the dev broker accepts any nonce. Called after {@link #release}, once the provider has
+   * validated the evidence, and before the enclave gets the release blob.
    *
-   * @throws EnclaveHostException when the evidence does not carry it
+   * @throws EnclaveHostException when the evidence does not carry the nonce
+   * @throws IllegalArgumentException when the evidence cannot be read
    */
   void checkNonce(Evidence evidence, byte[] nonce);
 

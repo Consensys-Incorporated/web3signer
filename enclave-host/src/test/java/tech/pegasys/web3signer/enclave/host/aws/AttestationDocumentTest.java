@@ -45,7 +45,7 @@ class AttestationDocumentTest {
   private static void assertInvalid(final byte[] document, final String reason) {
     assertThatThrownBy(() -> AttestationDocument.parse(document))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Attestation document is not valid CBOR: " + reason);
+        .hasMessage("Cannot read the attestation document: " + reason);
   }
 
   @ParameterizedTest
@@ -168,11 +168,24 @@ class AttestationDocumentTest {
   }
 
   @Test
+  void malformedUtf8IsRefused() {
+    // a text string of two bytes, 0xc3 0x28, which are not UTF-8
+    final byte[] malformed = {0x62, (byte) 0xc3, 0x28};
+    // as a key, and as a value that the reader skips
+    assertInvalid(coseSign1(map(malformed, bstr(NONCE)), true), "malformed UTF-8");
+    assertInvalid(
+        coseSign1(map(tstr("module_id"), malformed, tstr("nonce"), bstr(NONCE)), true),
+        "malformed UTF-8");
+  }
+
+  @Test
   void otherStructuresAreRefused() {
     // a map, not an array
     assertInvalid(map(), "unexpected type");
-    // another tag
-    assertInvalid(concat(new byte[] {(byte) 0xd8, 0x40}, array()), "unexpected type");
+    // another tag, around a document that is valid untagged
+    assertInvalid(
+        concat(new byte[] {(byte) 0xd8, 0x40}, coseSign1(payload(NONCE, USER_DATA), false)),
+        "unexpected type");
     // an array of three
     assertInvalid(array(bstr(new byte[0]), map(), bstr(payload(NONCE, null))), "unexpected type");
     // a payload that is not a map
@@ -185,17 +198,18 @@ class AttestationDocumentTest {
 
   @Test
   void nestingDeeperThanEightIsRefused() {
+    // the payload's values are at depth 1, so 8 arrays inside each other reach depth 8
+    assertThat(AttestationDocument.parse(coseSign1(map(tstr("x"), nestedArrays(8)), true)).nonce())
+        .isEmpty();
+    assertInvalid(coseSign1(map(tstr("x"), nestedArrays(9)), true), "nested deeper than 8");
+  }
+
+  private static byte[] nestedArrays(final int count) {
     byte[] nested = array();
-    for (int i = 0; i < 9; i++) {
+    for (int i = 1; i < count; i++) {
       nested = array(nested);
     }
-    assertInvalid(coseSign1(map(tstr("x"), nested), true), "nested deeper than 8");
-    byte[] shallow = array();
-    for (int i = 0; i < 6; i++) {
-      shallow = array(shallow);
-    }
-    assertThat(AttestationDocument.parse(coseSign1(map(tstr("x"), shallow), true)).nonce())
-        .isEmpty();
+    return nested;
   }
 
   @Test

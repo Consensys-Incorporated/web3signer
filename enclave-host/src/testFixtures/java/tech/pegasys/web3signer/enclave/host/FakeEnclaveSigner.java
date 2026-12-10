@@ -65,6 +65,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
   private final AtomicInteger loadRequests = new AtomicInteger();
   private final List<byte[]> evidenceNonces = new CopyOnWriteArrayList<>();
+  private final AtomicInteger unwrapRequests = new AtomicInteger();
   private volatile int loadRequestLimit = Integer.MAX_VALUE;
   private volatile boolean dropAfterLoadKeys;
   private volatile boolean answering = true;
@@ -102,6 +103,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   /** The nonce of each {@code GET_EVIDENCE} so far, in order. */
   public List<byte[]> evidenceNonces() {
     return evidenceNonces.stream().map(byte[]::clone).toList();
+  }
+
+  /** The number of {@code UNWRAP_DEK} requests so far, whatever their outcome. */
+  public int unwrapRequests() {
+    return unwrapRequests.get();
   }
 
   /** Holds {@code key} as if it had been provisioned. */
@@ -219,6 +225,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
 
     private Frame unwrapDek(final Frame request) throws IOException {
+      unwrapRequests.incrementAndGet();
       if (releaseKey == null) {
         return error(request, Protocol.INVALID_STATE, "no release key: GET_EVIDENCE first");
       }

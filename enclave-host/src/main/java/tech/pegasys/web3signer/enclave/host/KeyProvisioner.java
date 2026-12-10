@@ -116,9 +116,9 @@ public final class KeyProvisioner {
       RANDOM.nextBytes(nonce);
       final Evidence evidence = session.evidence(nonce);
       final byte[] blob = broker.release(bundle.dek(), evidence);
-      dumpReleaseBlob(blob);
       // only now has the provider validated the evidence, and the enclave has no data key yet
       broker.checkNonce(evidence, nonce);
+      dumpReleaseBlob(blob);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
       checkCounts(counts, bundle.keys().size());

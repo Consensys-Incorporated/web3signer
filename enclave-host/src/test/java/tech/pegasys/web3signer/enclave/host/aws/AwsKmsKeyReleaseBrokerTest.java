@@ -796,6 +796,8 @@ class AwsKmsKeyReleaseBrokerTest {
   @Test
   void theNonceCheckPassesWhenTheDocumentCarriesTheNonce() {
     broker.checkNonce(evidence(TestAttestationDocuments.document(NONCE, USER_DATA)), NONCE);
+    // the enclave signer sends no user_data
+    broker.checkNonce(evidence(TestAttestationDocuments.document(NONCE, null)), NONCE);
     verifyNoInteractions(kms);
   }
 
@@ -804,7 +806,9 @@ class AwsKmsKeyReleaseBrokerTest {
     final String message =
         "The enclave's attestation document does not carry this provisioning's nonce";
     final Evidence evidence = evidence(TestAttestationDocuments.document(NONCE, USER_DATA));
-    final byte[] otherNonce = TestAttestationDocuments.filled(32, 0x12);
+    // differs in the last byte only, so that a comparison of a prefix does not pass
+    final byte[] otherNonce = NONCE.clone();
+    otherNonce[otherNonce.length - 1] ^= 1;
     assertThatThrownBy(() -> broker.checkNonce(evidence, otherNonce))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage(message);
@@ -818,6 +822,6 @@ class AwsKmsKeyReleaseBrokerTest {
   void theNonceCheckRefusesADocumentThatDoesNotParse() {
     assertThatThrownBy(() -> broker.checkNonce(evidence(new byte[] {1, 2}), NONCE))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Attestation document is not valid CBOR: ");
+        .hasMessageStartingWith("Cannot read the attestation document: ");
   }
 }

@@ -12,6 +12,8 @@
  */
 package tech.pegasys.web3signer.enclave.host.aws;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Optional;
@@ -25,10 +27,10 @@ import java.util.Set;
  *
  * <p>The signature and the certificate chain are not checked: these are the bytes that AWS KMS
  * verified before it released the data key ("AWS KMS verifies that the attestation document came
- * from a valid source"). Supports the CBOR that such documents use: unsigned integers, byte and
- * text strings, arrays, maps, tags and the simple values false, true, null and undefined, at most 8
- * levels of nesting, and definite lengths except for the payload map, which the Nitro hypervisor
- * writes with an indefinite length.
+ * from a valid source"). Supports the CBOR that such documents use: unsigned integers, byte
+ * strings, text strings in valid UTF-8, arrays, maps, tags and the simple values false, true, null
+ * and undefined, at most 8 levels of nesting, and definite lengths except for the payload map,
+ * which the Nitro hypervisor writes with an indefinite length.
  */
 final class AttestationDocument {
   private static final int MAX_DEPTH = 8;
@@ -124,8 +126,9 @@ final class AttestationDocument {
     return Optional.ofNullable(userData).map(byte[]::clone);
   }
 
+  /** Also for valid CBOR that this reader does not support, such as an indefinite length. */
   private static IllegalArgumentException invalid(final String reason) {
-    return new IllegalArgumentException("Attestation document is not valid CBOR: " + reason);
+    return new IllegalArgumentException("Cannot read the attestation document: " + reason);
   }
 
   /** The initial byte of an item, with its argument: a value, a length or a count. */
@@ -197,7 +200,16 @@ final class AttestationDocument {
       if (head.major() != TEXT) {
         throw invalid("unexpected type");
       }
-      return new String(take(head.value()), StandardCharsets.UTF_8);
+      return utf8(take(head.value()));
+    }
+
+    private static String utf8(final byte[] bytes) {
+      try {
+        // the decoder of a charset reports malformed input, where new String replaces it
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+      } catch (final CharacterCodingException e) {
+        throw invalid("malformed UTF-8");
+      }
     }
 
     /** Skips one item at nesting {@code depth}. */
@@ -212,7 +224,8 @@ final class AttestationDocument {
       }
       switch (head.major()) {
         case UNSIGNED -> {}
-        case BYTES, TEXT -> take(head.value());
+        case BYTES -> take(head.value());
+        case TEXT -> utf8(take(head.value()));
         case ARRAY -> {
           // each item takes at least a byte, so a huge count runs out of input
           for (long i = 0; i != head.value(); i++) {
