@@ -20,6 +20,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 
@@ -161,7 +162,8 @@ class MessagesTest {
     Protocol.SIGN,
     Protocol.GET_EVIDENCE,
     Protocol.UNWRAP_DEK,
-    Protocol.LOAD_KEYS
+    Protocol.LOAD_KEYS,
+    Protocol.LOAD_TRUST
   };
 
   @Test
@@ -183,6 +185,11 @@ class MessagesTest {
         .hasSize(Protocol.maxRequestBodySize(Protocol.UNWRAP_DEK));
     assertThat(Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey())))
         .hasSize(Protocol.maxRequestBodySize(Protocol.LOAD_KEYS));
+    assertThat(
+            Messages.encodeLoadTrustRequest(
+                new SealedTrust(
+                    new byte[12], new byte[16], new byte[Protocol.MAX_CERTIFICATE_SIZE])))
+        .hasSize(Protocol.maxRequestBodySize(Protocol.LOAD_TRUST));
   }
 
   @Test
@@ -228,6 +235,9 @@ class MessagesTest {
     assertThat(Protocol.resultName(Protocol.KEY_LIMIT_REACHED)).isEqualTo("KEY_LIMIT_REACHED");
     assertThat(Protocol.resultName(Protocol.NOT_INITIALIZED)).isEqualTo("NOT_INITIALIZED");
     assertThat(Protocol.resultName(Protocol.EVIDENCE_FAILED)).isEqualTo("EVIDENCE_FAILED");
+    assertThat(Protocol.resultName(Protocol.TRUST_REJECTED)).isEqualTo("TRUST_REJECTED");
+    assertThat(Protocol.resultName(Protocol.UNAUTHORIZED)).isEqualTo("UNAUTHORIZED");
+    assertThat(Protocol.opcodeName(Protocol.LOAD_TRUST)).isEqualTo("LOAD_TRUST");
     assertThat(Protocol.resultName(200)).isEqualTo("RESULT_200");
   }
 
@@ -297,7 +307,8 @@ class MessagesTest {
   void bodyShorterThanTheFixedPartIsMalformed() {
     assertThatThrownBy(() -> Messages.decodeEvidence(new byte[4]))
         .hasMessageContaining("shorter than its fixed part");
-    assertThatThrownBy(() -> Messages.decodeStatus(new byte[] {1, 0, 0, 0, 0, 0, 0}))
+    assertThatThrownBy(
+            () -> Messages.decodeStatus(new byte[] {(byte) Protocol.VERSION, 0, 0, 0, 0, 0, 0}))
         .hasMessageContaining("shorter than its fixed part");
   }
 
@@ -527,11 +538,11 @@ class MessagesTest {
 
   @Test
   void anotherProtocolVersionIsReportedBeforeTheRestOfTheStatusIsRead() {
-    // a v2 STATUS may have another layout: only the version must be readable
-    final byte[] body = new byte[] {2};
+    // a v3 STATUS may have another layout: only the version must be readable
+    final byte[] body = new byte[] {3};
     assertThatThrownBy(() -> Messages.decodeStatus(body))
         .isInstanceOfSatisfying(
-            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
+            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(3));
   }
 
   @Test
@@ -576,5 +587,95 @@ class MessagesTest {
     assertThatThrownBy(() -> new SealedKey(new byte[48], new byte[12], null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("ciphertext");
+  }
+
+  private static SealedTrust sealedTrust() {
+    return new SealedTrust(new byte[12], new byte[16], new byte[] {1, 2, 3});
+  }
+
+  @Test
+  void loadTrustRequestRoundTrips() throws IOException {
+    final byte[] nonce = new byte[12];
+    nonce[0] = 5;
+    final byte[] tag = new byte[16];
+    tag[15] = 6;
+    final SealedTrust trust = new SealedTrust(nonce, tag, new byte[] {0x30, 0x03, 1, 2, 3});
+    final SealedTrust decoded =
+        Messages.decodeLoadTrustRequest(Messages.encodeLoadTrustRequest(trust));
+    assertThat(decoded).isEqualTo(trust);
+    assertThat(decoded.nonce()).isEqualTo(nonce);
+    assertThat(decoded.tag()).isEqualTo(tag);
+    assertThat(decoded.certificate()).containsExactly(0x30, 0x03, 1, 2, 3);
+    assertThat(Messages.encodeLoadTrustResponse()).isEmpty();
+    Messages.decodeLoadTrustResponse(new byte[0]);
+    assertThatThrownBy(() -> Messages.decodeLoadTrustResponse(new byte[1]))
+        .isInstanceOf(IOException.class)
+        .hasMessageContaining("LOAD_TRUST response");
+  }
+
+  @Test
+  void theTrustTagCoversAFixedLabelThenTheCertificate() {
+    // the format of sealed bundles: the sealer and every enclave version must agree on it
+    assertThat(SealedTrust.additionalData(new byte[] {0x30, 0x03, 1, 2, 3}))
+        .isEqualTo(
+            HexFormat.of()
+                .parseHex(
+                    "776562337369676e65722d656e636c6176652d74727573742d63657274696669636174652d7631"
+                        + "3003010203"));
+  }
+
+  @Test
+  void loadTrustRequestWithAnEmptyCertificateIsMalformed() {
+    // nonce, tag, then the offset of an empty certificate
+    final byte[] body = new byte[12 + 16 + 4];
+    putUint32(body, 28, 32);
+    assertThatThrownBy(() -> Messages.decodeLoadTrustRequest(body))
+        .isInstanceOf(IOException.class)
+        .hasMessage("Malformed LOAD_TRUST request: empty certificate");
+  }
+
+  @Test
+  void sealedTrustChecksItsFieldSizes() {
+    assertThatThrownBy(() -> new SealedTrust(new byte[11], new byte[16], new byte[1]))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SealedTrust(new byte[12], new byte[15], new byte[1]))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SealedTrust(new byte[12], new byte[16], new byte[0]))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(
+            () ->
+                new SealedTrust(
+                    new byte[12], new byte[16], new byte[Protocol.MAX_CERTIFICATE_SIZE + 1]))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new SealedTrust(null, new byte[16], new byte[1]))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("nonce");
+    assertThatThrownBy(() -> new SealedTrust(new byte[12], null, new byte[1]))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("tag");
+    assertThatThrownBy(() -> new SealedTrust(new byte[12], new byte[16], null))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("certificate");
+  }
+
+  @Test
+  void sealedTrustEqualityComparesByContentAndCopiesItsArrays() {
+    assertThat(sealedTrust()).isEqualTo(sealedTrust()).hasSameHashCodeAs(sealedTrust());
+    assertThat(new SealedTrust(new byte[12], new byte[16], new byte[] {1, 2, 4}))
+        .isNotEqualTo(sealedTrust());
+    final byte[] tag = new byte[16];
+    tag[0] = 1;
+    assertThat(new SealedTrust(new byte[12], tag, new byte[] {1, 2, 3}))
+        .isNotEqualTo(sealedTrust());
+    final byte[] nonce = new byte[12];
+    nonce[0] = 1;
+    assertThat(new SealedTrust(nonce, new byte[16], new byte[] {1, 2, 3}))
+        .isNotEqualTo(sealedTrust());
+
+    final byte[] certificate = {1, 2, 3};
+    final SealedTrust trust = new SealedTrust(new byte[12], new byte[16], certificate);
+    certificate[0] = 9;
+    trust.certificate()[1] = 9;
+    assertThat(trust).isEqualTo(sealedTrust());
   }
 }

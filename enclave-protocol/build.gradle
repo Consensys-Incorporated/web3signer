@@ -12,6 +12,7 @@
  */
 
 apply plugin: 'java-library'
+apply plugin: 'java-test-fixtures'
 
 jar {
   archiveBaseName = 'web3signer-enclave-protocol'
@@ -26,7 +27,7 @@ jar {
 }
 
 // JDK only: this module runs inside the enclave (see enclave-signer). Teku's SSZ is a test-only
-// reference for the encodings.
+// reference for the encodings; BouncyCastle builds the test PKI of the test fixtures.
 dependencies {
   testImplementation 'io.consensys.tuweni:tuweni-bytes'
   testImplementation 'org.assertj:assertj-core'
@@ -35,6 +36,9 @@ dependencies {
   testImplementation 'tech.pegasys.teku.internal:ssz'
   testRuntimeOnly 'org.junit.jupiter:junit-jupiter-engine'
   testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+  testFixturesImplementation 'org.bouncycastle:bcpkix-jdk18on'
+  testFixturesImplementation 'org.bouncycastle:bcprov-jdk18on'
 }
 
 // This jar runs in the enclave too, on a jlink'ed java.base: code that needs another JDK module

@@ -24,9 +24,13 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -1233,5 +1237,74 @@ class EnclaveClientTest {
         .isInstanceOf(EnclaveUnavailableException.class)
         .hasMessage("Enclave signer unavailable")
         .hasRootCauseMessage("connection refused");
+  }
+
+  @Test
+  void loadTrustSendsTheSealedCertificateAndReportsARefusal() throws IOException {
+    final SealedTrust trust =
+        new SealedTrust(new byte[12], new byte[16], new byte[] {0x30, 0x03, 1, 2, 3});
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              final Frame first = self.read(connection);
+              ScriptedTcpServer.respond(
+                  connection, first, Protocol.OK, Messages.encodeLoadTrustResponse());
+              final Frame second = self.read(connection);
+              ScriptedTcpServer.respond(
+                  connection,
+                  second,
+                  Protocol.TRUST_REJECTED,
+                  Messages.encodeErrorMessage("another trust certificate is installed"));
+              self.read(connection);
+            });
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
+      session.loadTrust(trust);
+      assertThat(server.received.get(0).kind()).isEqualTo(Protocol.LOAD_TRUST);
+      assertThat(Messages.decodeLoadTrustRequest(server.received.get(0).body())).isEqualTo(trust);
+      assertThatThrownBy(() -> session.loadTrust(trust))
+          .isInstanceOfSatisfying(
+              EnclaveException.class,
+              e -> {
+                assertThat(e.result()).isEqualTo(Protocol.TRUST_REJECTED);
+                assertThat(e.detail()).isEqualTo("another trust certificate is installed");
+              });
+    }
+  }
+
+  @Test
+  void theEnclavePublicKeyIsTheKeyOfTheTlsPeerAndEmptyWithoutTls() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    // the first connection is TLS, the second plain
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              if (index == 0) {
+                try (TlsConnection tls =
+                    TlsConnection.handshake(connection, Tls.serverEngine(pki.enclaveContext()))) {
+                  self.read(tls);
+                }
+              } else {
+                self.read(connection);
+              }
+            });
+    final EnclaveClient overTls =
+        client(
+            (connectTimeout, ioTimeout) ->
+                TlsConnection.handshake(
+                    server.address().connect(connectTimeout, ioTimeout),
+                    Tls.clientEngine(pki.clientContext())),
+            EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session = overTls.openProvisioningSession(PROVISIONING_TIMEOUT)) {
+      assertThat(session.enclavePublicKey())
+          .hasValueSatisfying(
+              key ->
+                  assertThat(key)
+                      .isEqualTo(pki.enclave().certificate().getPublicKey().getEncoded()));
+    }
+    final EnclaveClient plain = client(server, EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session = plain.openProvisioningSession(PROVISIONING_TIMEOUT)) {
+      assertThat(session.enclavePublicKey()).isEmpty();
+    }
   }
 }

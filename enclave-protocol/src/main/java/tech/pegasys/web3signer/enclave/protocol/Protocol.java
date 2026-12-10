@@ -23,6 +23,7 @@ public final class Protocol {
   public static final int GET_EVIDENCE = 0x10;
   public static final int UNWRAP_DEK = 0x11;
   public static final int LOAD_KEYS = 0x12;
+  public static final int LOAD_TRUST = 0x13;
 
   // Result codes: the kind of a response frame. 0 to 3 keep their meaning from the consensus
   // req/resp protocol (Success, InvalidRequest, ServerError, ResourceUnavailable); our own codes
@@ -44,6 +45,15 @@ public final class Protocol {
 
   /** A {@code SIGN} or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}. */
   public static final int NOT_INITIALIZED = 133;
+
+  /** A {@code LOAD_TRUST} whose trust certificate the signer does not install. */
+  public static final int TRUST_REJECTED = 134;
+
+  /**
+   * A request on a connection without a client certificate that the installed trust certificate
+   * accepts.
+   */
+  public static final int UNAUTHORIZED = 135;
 
   // Platforms reported by STATUS
   public static final int PLATFORM_DEV = 0;
@@ -94,6 +104,12 @@ public final class Protocol {
   public static final int SEALED_KEY_SIZE =
       PUBLIC_KEY_SIZE + SEALED_NONCE_SIZE + SEALED_CIPHERTEXT_SIZE;
 
+  /** Largest DER trust certificate of {@code LOAD_TRUST}. */
+  public static final int MAX_CERTIFICATE_SIZE = 4096;
+
+  /** The AES-256-GCM tag that seals a trust certificate under the data key. */
+  public static final int TRUST_TAG_SIZE = 16;
+
   private Protocol() {}
 
   public static String opcodeName(final int opcode) {
@@ -104,6 +120,7 @@ public final class Protocol {
       case GET_EVIDENCE -> "GET_EVIDENCE";
       case UNWRAP_DEK -> "UNWRAP_DEK";
       case LOAD_KEYS -> "LOAD_KEYS";
+      case LOAD_TRUST -> "LOAD_TRUST";
       default -> "OPCODE_0x" + Integer.toHexString(opcode);
     };
   }
@@ -120,6 +137,8 @@ public final class Protocol {
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob
       case LOAD_KEYS -> MAX_LOAD_KEYS * SEALED_KEY_SIZE;
+      // nonce, tag, certificate offset, certificate
+      case LOAD_TRUST -> SEALED_NONCE_SIZE + TRUST_TAG_SIZE + 4 + MAX_CERTIFICATE_SIZE;
       default -> -1;
     };
   }
@@ -136,6 +155,8 @@ public final class Protocol {
       case EVIDENCE_FAILED -> "EVIDENCE_FAILED";
       case KEY_LIMIT_REACHED -> "KEY_LIMIT_REACHED";
       case NOT_INITIALIZED -> "NOT_INITIALIZED";
+      case TRUST_REJECTED -> "TRUST_REJECTED";
+      case UNAUTHORIZED -> "UNAUTHORIZED";
       default -> "RESULT_" + result;
     };
   }

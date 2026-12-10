@@ -17,20 +17,23 @@ import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.Tls;
 
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Loads sealed BLS keys into the enclave signer. The enclave gives evidence for a fresh release
- * key, a key broker releases the data key to that release key, the enclave unwraps it, and then
- * opens the sealed keys with it.
+ * key, a key broker releases the data key to that release key, the enclave unwraps it, checks the
+ * trust certificate sealed under it, and then opens the sealed keys with it.
  *
  * <p>Every step runs on one connection: the enclave keeps the release key and the data key only for
  * that connection, so nothing is retried. An I/O error, a malformed answer or a signer of another
@@ -73,6 +76,31 @@ public final class ProvisioningSession implements Closeable {
           Messages.decodeUnwrapDekResponse(body);
           return null;
         });
+  }
+
+  /**
+   * Hands the bundle's trust certificate, sealed under the data key of the last {@code UNWRAP_DEK},
+   * to the enclave. {@code LOAD_KEYS} needs it first.
+   */
+  public void loadTrust(final SealedTrust trust) {
+    send(
+        Protocol.LOAD_TRUST,
+        Messages.encodeLoadTrustRequest(trust),
+        body -> {
+          Messages.decodeLoadTrustResponse(body);
+          return null;
+        });
+  }
+
+  /**
+   * The DER SubjectPublicKeyInfo of the enclave's TLS key on this connection, or empty when the
+   * connection is not TLS.
+   */
+  public Optional<byte[]> enclavePublicKey() {
+    return connection
+        .tlsSession()
+        .flatMap(Tls::peerCertificate)
+        .map(certificate -> certificate.getPublicKey().getEncoded());
   }
 
   /**
