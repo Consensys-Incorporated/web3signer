@@ -88,6 +88,16 @@ class AttestationDocumentTest {
   }
 
   @Test
+  void readsADocumentFromTheCurrentEnclaveImage() throws IOException {
+    // GET_EVIDENCE from the enclave image of 26.12.0+5-g13e7f3e0 in production mode on a Nitro
+    // instance, asked with this nonce: untagged, user_data null, as production sends it today
+    assertThat(nonceOf(resource("nitro-attestation-document-current-image.cbor")))
+        .isEqualTo(
+            HexFormat.of()
+                .parseHex("7c1d3b2e5a0f4968b1e2d3c4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"));
+  }
+
+  @Test
   void readsIndefiniteLengthsAnywhere() {
     final byte[] startArray = {(byte) 0x9f};
     final byte[] startBytes = {0x5f};
