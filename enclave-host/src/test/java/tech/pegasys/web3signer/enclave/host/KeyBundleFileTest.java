@@ -202,7 +202,7 @@ class KeyBundleFileTest {
     final String json = KeyBundleFile.toJson(BUNDLE).replace("0x" + "05".repeat(12), "0x0505");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Key bundle is not valid at `keys.1`: Sealed key has wrong field sizes");
+        .hasMessage("Key bundle is not valid at `keys.1`: nonce is 2 bytes, expected 12");
   }
 
   @ParameterizedTest

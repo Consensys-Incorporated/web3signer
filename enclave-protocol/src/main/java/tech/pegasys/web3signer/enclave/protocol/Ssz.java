@@ -18,11 +18,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The part of <a href="https://github.com/ethereum/ssz-specs">SSZ</a> that the protocol uses:
- * containers of {@code Uint8}, {@code Uint16}, {@code Uint32}, byte vectors and byte lists, with
- * the byte lists after the fixed fields, and lists of fixed-size containers as a whole body.
+ * containers of {@code Uint8}, {@code Uint16}, {@code Uint32}, {@code Uint64}, byte vectors and
+ * byte lists, with the byte lists after the fixed fields, and lists of fixed-size containers as a
+ * whole body.
  */
 final class Ssz {
   static final int BYTES_PER_LENGTH_OFFSET = 4;
@@ -104,6 +106,19 @@ final class Ssz {
     }
   }
 
+  /**
+   * Returns {@code value} when it is {@code size} bytes, for the checks of record constructors.
+   *
+   * @param name the field, for the exception message
+   */
+  static byte[] checkSize(final byte[] value, final int size, final String name) {
+    Objects.requireNonNull(value, name);
+    if (value.length != size) {
+      throw new IllegalArgumentException(name + " is " + value.length + " bytes, expected " + size);
+    }
+    return value;
+  }
+
   /** Throws the {@link IOException} of a malformed body. */
   static void checkBody(final boolean valid, final String what, final String reason)
       throws IOException {
@@ -132,6 +147,11 @@ final class Ssz {
       return uint(value, 4);
     }
 
+    /** Any {@code long} is a valid value: it is read as unsigned. */
+    Writer uint64(final long value) {
+      return uint(value, 8);
+    }
+
     /** A byte vector of exactly {@code size} bytes. */
     Writer vector(final byte[] value, final int size) {
       if (value.length != size) {
@@ -154,7 +174,8 @@ final class Ssz {
     }
 
     private Writer uint(final long value, final int size) {
-      if (value < 0 || value >= 1L << (8 * size)) {
+      // every long is a valid uint64, and 1L << 64 is not 2^64 but 1
+      if (size < 8 && (value < 0 || value >= 1L << (8 * size))) {
         throw new IllegalArgumentException("uint" + 8 * size + " out of range: " + value);
       }
       requireFixed();
@@ -223,6 +244,11 @@ final class Ssz {
       return Integer.toUnsignedLong(fixed(4).getInt());
     }
 
+    /** Returned as a {@code long}: values from 2^63 are negative. */
+    long uint64() throws IOException {
+      return fixed(8).getLong();
+    }
+
     byte[] vector(final int size) throws IOException {
       final byte[] value = new byte[size];
       fixed(size).get(value);
@@ -269,9 +295,8 @@ final class Ssz {
       bounds = new int[count + 1];
       bounds[0] = (int) fixedSize;
       for (int i = 1; i <= count; i++) {
-        // read signed: an offset of 2^31 or more is negative, so the order check refuses it; the
-        // end
-        // of the body closes the last byte list
+        // read signed, so an offset of 2^31 or more fails the order check; the end of the body
+        // closes the last byte list
         bounds[i] = i < count ? in.getInt() : in.limit();
         checkBody(bounds[i] >= bounds[i - 1], "offsets decrease or point past the end");
       }
