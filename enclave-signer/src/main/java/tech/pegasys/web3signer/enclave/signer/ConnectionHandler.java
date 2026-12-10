@@ -23,6 +23,7 @@ import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
@@ -238,20 +239,14 @@ final class ConnectionHandler {
       return Reply.refused(Protocol.KEY_LIMIT_REACHED, "the signer cannot hold that many keys");
     }
     final KeyLoadCounts counts = result.counts();
-    final String summary =
-        counts.loaded()
-            + " loaded, "
-            + counts.duplicates()
-            + " duplicates, "
-            + result.rejected()
-            + " rejected of "
-            + entries.size();
+    final KeysRejected summary =
+        new KeysRejected(counts.loaded(), counts.duplicates(), result.rejected());
     // before the answer goes out: the load ran, so a host that sees the answer must find the signer
     // initialized, even when it rejected entries
     context.initialized().set(true);
     if (result.rejected() > 0) {
       Log.warn("load keys: " + summary + ", " + context.keys().size() + " in total");
-      return Reply.refused(Protocol.KEYS_REJECTED, summary);
+      return new Reply(Protocol.KEYS_REJECTED, Messages.encodeKeysRejected(summary));
     }
     Log.info("load keys: " + summary + ", " + context.keys().size() + " in total");
     return Reply.ok(Messages.encodeKeyLoadCounts(counts));

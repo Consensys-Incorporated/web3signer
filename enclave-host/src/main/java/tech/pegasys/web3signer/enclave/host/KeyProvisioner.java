@@ -15,10 +15,12 @@ package tech.pegasys.web3signer.enclave.host;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
+import tech.pegasys.web3signer.enclave.client.KeysRejectedException;
 import tech.pegasys.web3signer.enclave.client.PartialLoadException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
@@ -117,23 +119,30 @@ public final class KeyProvisioner {
       return new Result(counts, keyCount(session));
     } catch (final PartialLoadException e) {
       throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
+    } catch (final KeysRejectedException e) {
+      throw rejected(e.counts(), e);
     } catch (final EnclaveException e) {
-      if (e.result() == Protocol.KEYS_REJECTED) {
-        // entries already held count as duplicates, so a wrong data key can still leave some in
-        throw new EnclaveHostException(
-            "Provisioning incomplete: the enclave rejected keys that did not open or do not match"
-                + " their public key; if it loaded none, the data key most likely does not match"
-                + " this bundle ("
-                + e.detail()
-                + ")",
-            e);
-      }
       throw new EnclaveHostException(e.getMessage(), e);
     } catch (final EnclaveUnavailableException e) {
       throw new EnclaveHostException("Enclave connection failed: " + e.getMessage(), e);
     } catch (final UnsupportedProtocolVersionException e) {
       throw new EnclaveHostException(e.getMessage(), e);
     }
+  }
+
+  private EnclaveHostException rejected(
+      final KeysRejected counts, final KeysRejectedException cause) {
+    // entries already held count as duplicates, so a wrong data key can still leave some in
+    if (counts.loaded() == 0) {
+      return new EnclaveHostException(
+          "The enclave loaded no key and rejected "
+              + counts.rejected()
+              + ": the data key most likely does not match this bundle ("
+              + counts
+              + ")",
+          cause);
+    }
+    return new EnclaveHostException("Provisioning incomplete: " + counts, cause);
   }
 
   /** Every key is in by now, so a failure here only costs the count. */

@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
@@ -310,6 +311,20 @@ class MessagesTest {
         .hasMessage("Malformed LOAD_KEYS response: counts add up to 3, expected 4");
     assertThatThrownBy(() -> Messages.decodeKeyLoadCounts(result, 2))
         .hasMessageContaining("counts add up to 3, expected 2");
+  }
+
+  @Test
+  void keysRejectedRoundTripsAndReadsAsItsCounts() throws IOException {
+    final KeysRejected rejected = new KeysRejected(1, 2, 3);
+    final byte[] body = Messages.encodeKeysRejected(rejected);
+    assertThat(body).hasSize(12);
+    assertThat(Messages.decodeKeysRejected(body)).isEqualTo(rejected);
+    assertThat(rejected.entries()).isEqualTo(6);
+    assertThat(rejected).hasToString("1 loaded, 2 duplicates, 3 rejected of 6");
+    assertThatThrownBy(() -> Messages.decodeKeysRejected(Arrays.copyOf(body, 13)))
+        .hasMessageContaining("trailing bytes");
+    assertThatThrownBy(() -> Messages.decodeKeysRejected(Arrays.copyOf(body, 11)))
+        .isInstanceOf(IOException.class);
   }
 
   @Test

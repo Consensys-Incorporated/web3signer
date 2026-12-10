@@ -116,7 +116,8 @@ answer to request 7 carries the error message `no key`:
 
 Protocol version 1. A request is a frame whose `kind` is the opcode, and its body is the request
 content below. The response is a frame whose `kind` is the result code. With `OK` its body is the
-response content below; with any other result it is an `ErrorMessage`.
+response content below; with any other result it is an `ErrorMessage`, except for `KEYS_REJECTED`
+([LOAD_KEYS](#load_keys)).
 
 A body that is a single list or value is that type on its own, not a container around it, as in the
 consensus req/resp protocol (`BeaconBlocksByRoot`, `Ping`). A message with no content has an empty
@@ -385,10 +386,21 @@ entries whose public key was already loaded, by an earlier request or an earlier
 malformed.
 
 An entry that does not open, or whose secret does not match its public key, is rejected. The signer
-still adds the request's valid entries, then answers `KEYS_REJECTED` with the counts in its error
-message, such as `2 loaded, 0 duplicates, 1 rejected of 3`. Without a data key the answer is
-`INVALID_STATE`. A request whose new keys would take the signer past `MAX_KEYS` adds nothing and is
-answered with `KEY_LIMIT_REACHED`; duplicates do not count.
+still adds the request's valid entries, then answers `KEYS_REJECTED`. Unlike other refusals, its
+body is not an `ErrorMessage` but the counts, where `rejected` counts the rejected entries:
+
+```
+(
+  loaded: Uint32
+  duplicates: Uint32
+  rejected: Uint32
+)
+```
+
+`loaded + duplicates + rejected` always equals the number of entries.
+
+Without a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer past
+`MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
 
 ### Result codes
 

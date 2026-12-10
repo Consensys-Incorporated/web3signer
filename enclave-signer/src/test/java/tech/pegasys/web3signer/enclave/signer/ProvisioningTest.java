@@ -19,12 +19,14 @@ import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
+import tech.pegasys.web3signer.enclave.client.KeysRejectedException;
 import tech.pegasys.web3signer.enclave.client.ProvisioningSession;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeysRejected;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
@@ -115,13 +117,13 @@ class ProvisioningTest {
   }
 
   /** Loads {@code entries}, which the signer must answer with {@code KEYS_REJECTED}. */
-  private static String rejectedLoad(
+  private static KeysRejected rejectedLoad(
       final ProvisioningSession session, final List<SealedKey> entries) {
     try {
       session.loadKeys(entries);
-    } catch (final EnclaveException e) {
+    } catch (final KeysRejectedException e) {
       assertThat(e.result()).isEqualTo(Protocol.KEYS_REJECTED);
-      return e.detail();
+      return e.counts();
     }
     throw new AssertionError("LOAD_KEYS was answered OK");
   }
@@ -395,7 +397,7 @@ class ProvisioningTest {
       release(session, dek);
       // every entry is sealed under another data key, so every one is rejected
       assertThat(rejectedLoad(session, seal(TestEnvelopes.randomBytes(32), TestKeys.random(2))))
-          .isEqualTo("0 loaded, 0 duplicates, 2 rejected of 2");
+          .isEqualTo(new KeysRejected(0, 0, 2));
     }
     assertThat(result(() -> client.sign(new byte[48], new byte[32])))
         .isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
@@ -424,8 +426,7 @@ class ProvisioningTest {
             TestEnvelopes.seal(dek, publicKey(keys.get(4)), new byte[32]));
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(rejectedLoad(session, entries))
-          .isEqualTo("1 loaded, 1 duplicates, 3 rejected of 5");
+      assertThat(rejectedLoad(session, entries)).isEqualTo(new KeysRejected(1, 1, 3));
       // the valid entry was added, and the data key stays for the next load
       assertThat(client.publicKeys()).containsExactly(publicKey(keys.get(0)));
       assertThat(session.loadKeys(seal(dek, keys.subList(3, 4))))
@@ -452,8 +453,7 @@ class ProvisioningTest {
             TestEnvelopes.seal(dek, infinity, groupOrder));
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(rejectedLoad(session, entries))
-          .isEqualTo("0 loaded, 0 duplicates, 2 rejected of 2");
+      assertThat(rejectedLoad(session, entries)).isEqualTo(new KeysRejected(0, 0, 2));
     }
     assertThat(client.publicKeys()).isEmpty();
   }
@@ -468,8 +468,7 @@ class ProvisioningTest {
     final SealedKey bad = new SealedKey(good.pubKey(), good.nonce(), badTag);
     try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
       release(session, dek);
-      assertThat(rejectedLoad(session, List.of(bad, good)))
-          .isEqualTo("1 loaded, 0 duplicates, 1 rejected of 2");
+      assertThat(rejectedLoad(session, List.of(bad, good))).isEqualTo(new KeysRejected(1, 0, 1));
     }
     final Bytes root = Bytes.random(32);
     assertThat(Bytes.wrap(client.sign(publicKey(key), root.toArrayUnsafe())))

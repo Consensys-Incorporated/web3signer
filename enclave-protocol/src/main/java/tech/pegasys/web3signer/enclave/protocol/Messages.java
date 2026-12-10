@@ -162,6 +162,33 @@ public final class Messages {
     }
   }
 
+  /**
+   * Body of the {@code KEYS_REJECTED} answer to {@code LOAD_KEYS}, the one refusal that carries
+   * data rather than an {@code ErrorMessage}.
+   *
+   * @param loaded entries added to the key set
+   * @param duplicates entries whose public key was already loaded
+   * @param rejected entries that did not open or whose secret does not match its public key
+   */
+  public record KeysRejected(long loaded, long duplicates, long rejected) {
+
+    /** The number of entries the counts account for. */
+    public long entries() {
+      return loaded + duplicates + rejected;
+    }
+
+    @Override
+    public String toString() {
+      return loaded
+          + " loaded, "
+          + duplicates
+          + " duplicates, "
+          + rejected
+          + " rejected of "
+          + entries();
+    }
+  }
+
   // ------------------------------------------------------------------ STATUS
 
   /** The empty body of a {@code STATUS} request. */
@@ -378,11 +405,28 @@ public final class Messages {
     return counts;
   }
 
+  public static byte[] encodeKeysRejected(final KeysRejected rejected) {
+    return Ssz.writeContainer()
+        .uint32(rejected.loaded())
+        .uint32(rejected.duplicates())
+        .uint32(rejected.rejected())
+        .toBytes();
+  }
+
+  /** Callers check that the counts account for the entries of their request. */
+  public static KeysRejected decodeKeysRejected(final byte[] body) throws IOException {
+    return Ssz.readContainer(
+        body,
+        "KEYS_REJECTED response",
+        in -> new KeysRejected(in.uint32(), in.uint32(), in.uint32()));
+  }
+
   // ------------------------------------------------------------------ errors
 
   /**
    * {@code ErrorMessage}, a {@code List[Byte, 256]}, the body of every response other than {@code
-   * OK}. Reduced to printable ASCII. Keep it free of anything that depends on secret data.
+   * OK} and {@code KEYS_REJECTED}. Reduced to printable ASCII. Keep it free of anything that
+   * depends on secret data.
    */
   public static byte[] encodeErrorMessage(final String message) {
     return printableAscii(message, MAX_ERROR_MESSAGE_SIZE);

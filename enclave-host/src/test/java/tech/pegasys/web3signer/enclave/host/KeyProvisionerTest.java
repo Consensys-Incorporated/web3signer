@@ -158,8 +158,7 @@ class KeyProvisionerTest {
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
-              "Provisioning incomplete: the enclave rejected keys that did not open or do not match"
-                  + " their public key; if it loaded none, the data key most likely does not match"
+              "The enclave loaded no key and rejected 3: the data key most likely does not match"
                   + " this bundle (0 loaded, 0 duplicates, 3 rejected of 3)");
     }
     assertThat(enclave.keyCount()).isZero();
@@ -177,8 +176,7 @@ class KeyProvisionerTest {
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
-              "Provisioning incomplete: the enclave rejected keys that did not open or do not match"
-                  + " their public key; if it loaded none, the data key most likely does not match"
+              "The enclave loaded no key and rejected 3: the data key most likely does not match"
                   + " this bundle (0 loaded, 2 duplicates, 3 rejected of 5)");
     }
     assertThat(enclave.keyCount()).isEqualTo(2);
@@ -199,8 +197,7 @@ class KeyProvisionerTest {
                 sealed.keys().get(2)));
     assertThatThrownBy(() -> provision(bundle, dev))
         .isInstanceOf(EnclaveHostException.class)
-        .hasMessageStartingWith("Provisioning incomplete: the enclave rejected keys")
-        .hasMessageEndingWith("(2 loaded, 0 duplicates, 1 rejected of 3)");
+        .hasMessage("Provisioning incomplete: 2 loaded, 0 duplicates, 1 rejected of 3");
     assertThat(enclave.keyCount()).isEqualTo(2);
   }
 
