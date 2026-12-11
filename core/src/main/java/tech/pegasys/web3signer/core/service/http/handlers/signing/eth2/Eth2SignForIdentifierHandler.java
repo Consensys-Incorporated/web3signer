@@ -130,11 +130,9 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
           signerForIdentifier.signEth2(
               normalisedIdentifier,
               signingRoot,
-              () ->
+              publicKey ->
                   enclaveSignRequestMapper.map(
-                      eth2SigningRequestBody,
-                      Bytes.fromHexString(normalisedIdentifier),
-                      signingRoot));
+                      eth2SigningRequestBody, Bytes.wrap(publicKey), signingRoot));
     } catch (final SignerUnavailableException e) {
       httpMetrics.getSignerUnavailableCounter().inc();
       throw e;

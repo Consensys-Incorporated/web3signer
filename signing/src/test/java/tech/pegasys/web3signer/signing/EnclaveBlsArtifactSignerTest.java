@@ -30,6 +30,7 @@ import tech.pegasys.web3signer.signing.config.metadata.SignerOrigin;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -49,12 +50,12 @@ class EnclaveBlsArtifactSignerTest {
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-      assertThat(signer.sign(request).getSignatureData())
+      assertThat(signer.sign(signerKey -> request).getSignatureData())
           .isEqualTo(BLS.sign(key.getSecretKey(), root));
 
       enclave.close();
 
-      assertThatThrownBy(() -> signer.sign(request))
+      assertThatThrownBy(() -> signer.sign(signerKey -> request))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith("Signer unavailable: ")
           .hasCauseInstanceOf(EnclaveUnavailableException.class);
@@ -69,7 +70,7 @@ class EnclaveBlsArtifactSignerTest {
             client(EnclaveAddress.tcp("127.0.0.1", silent.getLocalPort()), 200)) {
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(request))
+      assertThatThrownBy(() -> signer.sign(signerKey -> request))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith("Signer unavailable: Enclave signer did not answer within 200 ms")
           .hasCauseInstanceOf(EnclaveUnavailableException.class);
@@ -83,7 +84,7 @@ class EnclaveBlsArtifactSignerTest {
       enclave.load(FakeEnclaveSigner.randomKeys(1));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(request))
+      assertThatThrownBy(() -> signer.sign(signerKey -> request))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith(
               "Signer unavailable: Enclave signer refused SIGN_OBJECT_ROOT: RESOURCE_UNAVAILABLE")
@@ -98,7 +99,7 @@ class EnclaveBlsArtifactSignerTest {
         EnclaveClient client = client(enclave.address(), 2000)) {
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(request))
+      assertThatThrownBy(() -> signer.sign(signerKey -> request))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith(
               "Signer unavailable: Enclave signer refused SIGN_OBJECT_ROOT: NOT_INITIALIZED")
@@ -116,7 +117,7 @@ class EnclaveBlsArtifactSignerTest {
       enclave.refuse(Protocol.SIGN_OBJECT_ROOT, result);
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(request))
+      assertThatThrownBy(() -> signer.sign(signerKey -> request))
           .isExactlyInstanceOf(EnclaveException.class)
           .hasMessageStartingWith(
               "Enclave signer refused SIGN_OBJECT_ROOT: " + Protocol.resultName(result));
@@ -186,7 +187,7 @@ class EnclaveBlsArtifactSignerTest {
               new ObjectRoot(SignType.DEPOSIT, Bytes.random(32).toArray()),
               Bytes.random(32).toArray());
 
-      assertThatThrownBy(() -> signer.sign(deposit))
+      assertThatThrownBy(() -> signer.sign(signerKey -> deposit))
           .isExactlyInstanceOf(EnclaveException.class)
           .satisfies(
               e ->
@@ -197,14 +198,23 @@ class EnclaveBlsArtifactSignerTest {
   }
 
   @Test
-  void refusesARequestForAnotherKey() {
-    try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
+  void buildsTheRequestForItsOwnKey() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        EnclaveClient client = client(enclave.address(), 2000)) {
+      enclave.load(List.of(key));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-      final byte[] otherKey =
-          FakeEnclaveSigner.randomKeys(1).get(0).getPublicKey().toBytesCompressed().toArray();
 
-      assertThatThrownBy(() -> signer.sign(FakeEnclaveSigner.signRequest(otherKey)))
-          .isInstanceOf(IllegalArgumentException.class);
+      final List<SignRequest> built = new ArrayList<>();
+      final BlsArtifactSignature signature =
+          signer.sign(
+              signerKey -> {
+                built.add(FakeEnclaveSigner.signRequest(signerKey));
+                return built.get(0);
+              });
+
+      assertThat(built.get(0).pubKey()).isEqualTo(publicKey);
+      assertThat(signature.getSignatureData())
+          .isEqualTo(BLS.sign(key.getSecretKey(), Bytes.wrap(built.get(0).signingRoot())));
     }
   }
 

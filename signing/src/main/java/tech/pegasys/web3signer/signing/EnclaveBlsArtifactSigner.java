@@ -21,7 +21,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 
-import java.util.Arrays;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -72,21 +72,18 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   }
 
   /**
-   * Signs a typed request. The enclave computes the signing root itself and refuses a request whose
-   * root differs.
+   * Signs the typed request that {@code request} builds for this signer's public key. The enclave
+   * computes the signing root itself and refuses a request whose root differs.
    *
-   * @throws IllegalArgumentException when the request names another key than this signer's
    * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
    *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
    * @throws EnclaveException when the enclave signer refuses for any other reason, for example
    *     {@code SIGNING_ROOT_MISMATCH} or {@code BAD_REQUEST}
    */
-  public BlsArtifactSignature sign(final SignRequest request) {
-    checkArgument(
-        Arrays.equals(publicKey, request.pubKey()), "The request is for another key than this one");
+  public BlsArtifactSignature sign(final Function<byte[], SignRequest> request) {
     final byte[] signature;
     try {
-      signature = client.sign(request);
+      signature = client.sign(request.apply(publicKey.clone()));
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {

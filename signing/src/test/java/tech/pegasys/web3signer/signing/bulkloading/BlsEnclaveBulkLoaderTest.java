@@ -56,8 +56,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 class BlsEnclaveBulkLoaderTest {
   private BlsArtifactSignature signRequestThrough(final ArtifactSigner signer) {
-    final byte[] publicKey = Bytes.fromHexString(signer.getIdentifier()).toArrayUnsafe();
-    return ((EnclaveBlsArtifactSigner) signer).sign(FakeEnclaveSigner.signRequest(publicKey));
+    return ((EnclaveBlsArtifactSigner) signer).sign(FakeEnclaveSigner::signRequest);
   }
 
   @RegisterExtension
@@ -86,7 +85,8 @@ class BlsEnclaveBulkLoaderTest {
         final SignRequest request =
             FakeEnclaveSigner.signRequest(key.getPublicKey().toBytesCompressed().toArray());
         final Bytes root = Bytes.wrap(request.signingRoot());
-        final BlsArtifactSignature signature = ((EnclaveBlsArtifactSigner) signer).sign(request);
+        final BlsArtifactSignature signature =
+            ((EnclaveBlsArtifactSigner) signer).sign(signerKey -> request);
         assertThat(signature.getSignatureData()).isEqualTo(BLS.sign(key.getSecretKey(), root));
         assertThat(signature.asHex())
             .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed().toHexString());

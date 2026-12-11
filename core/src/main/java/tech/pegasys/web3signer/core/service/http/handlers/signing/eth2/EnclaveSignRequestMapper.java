@@ -34,8 +34,6 @@ import org.apache.tuweni.bytes.Bytes;
  * the signing root from it, so the objects and fork versions match what Teku signs for the handler.
  */
 public class EnclaveSignRequestMapper {
-  private static final byte[] ZERO_ROOT = new byte[32];
-
   private final Spec spec;
 
   public EnclaveSignRequestMapper(final Spec spec) {
@@ -52,7 +50,7 @@ public class EnclaveSignRequestMapper {
     // a genesis domain request may have no fork info, and the enclave ignores its root
     final byte[] genesisValidatorsRoot =
         mapped.payload instanceof ObjectRoot objectRoot && objectRoot.type().genesisDomain()
-            ? ZERO_ROOT
+            ? new byte[32]
             : forkInfo.getGenesisValidatorsRoot().toArray();
     return new SignRequest(
         pubKey.toArray(),

@@ -18,7 +18,7 @@ import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
 import tech.pegasys.web3signer.signing.EthSecpArtifactSigner;
 
 import java.util.Optional;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -78,20 +78,21 @@ public class SignerForIdentifier {
    *
    * @param identifier The identifier for which to sign data.
    * @param signingRoot The signing root that every other signer signs.
-   * @param enclaveRequest Builds the typed request; called only for an enclave key.
+   * @param enclaveRequest Builds the typed request for the enclave key's public key; called only
+   *     for an enclave key.
    * @return Optional String of signature (in hex format). Empty if no signer available for given
    *     identifier
    */
   public Optional<String> signEth2(
       final String identifier,
       final Bytes signingRoot,
-      final Supplier<SignRequests.SignRequest> enclaveRequest) {
+      final Function<byte[], SignRequests.SignRequest> enclaveRequest) {
     return signerProvider
         .getSigner(identifier)
         .map(
             signer ->
                 signer instanceof EnclaveBlsArtifactSigner enclaveSigner
-                    ? enclaveSigner.sign(enclaveRequest.get()).asHex()
+                    ? enclaveSigner.sign(enclaveRequest).asHex()
                     : signer.sign(signingRoot).asHex());
   }
 

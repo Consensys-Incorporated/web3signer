@@ -30,7 +30,7 @@ import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 
 import java.util.Optional;
-import java.util.function.Supplier;
+import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -52,10 +52,11 @@ class SignerForIdentifierTest {
   void enclaveSignerUsesTheTypedRequest() {
     final EnclaveBlsArtifactSigner signer = mock(EnclaveBlsArtifactSigner.class);
     final SignRequest request = FakeEnclaveSigner.signRequest(PUBLIC_KEY.toArray());
+    final Function<byte[], SignRequest> enclaveRequest = signerKey -> request;
     when(signerProvider.getSigner(IDENTIFIER)).thenReturn(Optional.of(signer));
-    when(signer.sign(request)).thenReturn(SIGNATURE);
+    when(signer.sign(enclaveRequest)).thenReturn(SIGNATURE);
 
-    assertThat(signerForIdentifier.signEth2(IDENTIFIER, SIGNING_ROOT, () -> request))
+    assertThat(signerForIdentifier.signEth2(IDENTIFIER, SIGNING_ROOT, enclaveRequest))
         .contains(SIGNATURE.asHex());
     verify(signer, never()).sign(any(Bytes.class));
   }
@@ -64,7 +65,7 @@ class SignerForIdentifierTest {
   @SuppressWarnings("unchecked")
   void otherSignersNeverBuildTheTypedRequest() {
     final ArtifactSigner signer = mock(ArtifactSigner.class);
-    final Supplier<SignRequest> enclaveRequest = mock(Supplier.class);
+    final Function<byte[], SignRequest> enclaveRequest = mock(Function.class);
     when(signerProvider.getSigner(IDENTIFIER)).thenReturn(Optional.of(signer));
     doReturn(SIGNATURE).when(signer).sign(SIGNING_ROOT);
 
@@ -76,7 +77,7 @@ class SignerForIdentifierTest {
   @Test
   @SuppressWarnings("unchecked")
   void missingSignerNeverBuildsTheTypedRequest() {
-    final Supplier<SignRequest> enclaveRequest = mock(Supplier.class);
+    final Function<byte[], SignRequest> enclaveRequest = mock(Function.class);
     when(signerProvider.getSigner(IDENTIFIER)).thenReturn(Optional.empty());
 
     assertThat(signerForIdentifier.signEth2(IDENTIFIER, SIGNING_ROOT, enclaveRequest)).isEmpty();
