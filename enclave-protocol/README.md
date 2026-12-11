@@ -30,7 +30,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   and a signing root. Provisioning carries public evidence, a blob that KMS encrypted to a key
   generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
   the link has no TLS. A process on the parent that can reach the socket can ask for signatures, but
-  only for eth2 messages. The enclave does not support Web3Signer's signing extension endpoint or
+  only under eth2 domains. The enclave does not support Web3Signer's signing extension endpoint or
   commit-boost. Slashing protection stays in Web3Signer.
 - **The enclave computes the signing root.** A signing request carries the block header or
   attestation data, or for other message types its object root and type, not a root to sign

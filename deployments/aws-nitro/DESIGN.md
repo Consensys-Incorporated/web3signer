@@ -17,8 +17,10 @@ What you get:
 What you do not get:
 
 - **Slashing protection still rests on Web3Signer.** Any process on the instance can ask the
-  enclave to sign eth2 messages, slashable blocks and attestations included. The enclave does not
-  sign anything else. Protect the instance as you protect a Web3Signer host today.
+  enclave for signatures under eth2 domains, slashable blocks and attestations included. The
+  enclave does not sign under any other domain. For message types other than blocks and
+  attestations it signs the object root it is sent, so it fixes the domain but not what the root
+  stands for. Protect the instance as you protect a Web3Signer host today.
 - **Whoever can change the key policy can release the keys to another image.** Choose who holds
   `ADMIN_ARN` with that in mind.
 - **The approved image is only as trustworthy as whoever built it.** Images are not reproducible
@@ -61,8 +63,9 @@ flowchart LR
 Sealing runs once, on your own machine. Provisioning runs after every enclave start: the enclave
 proves its image to KMS through the instance, receives the data key and loads the bundle.
 Web3Signer then asks the enclave for its public keys and sends it a typed signing request per
-message, checking slashing protection as today. The enclave computes the signing root from the
-message and checks it against the one Web3Signer sent. It signs only when they match.
+message, checking slashing protection as today. The enclave computes the signing root itself, from
+the block header or attestation data, or for other message types from the object root and type,
+and checks it against the one Web3Signer sent. It signs only when they match.
 
 Where each secret exists:
 

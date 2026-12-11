@@ -9,7 +9,7 @@
 - Enclave signer: commit-boost no longer offers enclave keys. They are left out of its key listing, and a signature or proxy key request for one answers 404. Proxy keys already generated for an enclave key still sign when asked for directly, but are no longer listed. [#1327][issue_1327]
 
 ### Features Added
-- Enclave signer: the enclave signs only eth2 message types and computes the signing root itself, refusing a request whose root differs. A process on the instance can no longer get an arbitrary root signed, such as one for another domain. [#1327][issue_1327]
+- Enclave signer: the enclave signs only under eth2 domains and computes the signing root itself, refusing a request whose root differs. It hashes blocks and attestations itself, and for other message types computes the root from the object root and type it is sent. A process on the instance can no longer get a root signed under another domain. [#1327][issue_1327]
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 [issue_1327]: https://github.com/Consensys-Incorporated/web3signer/issues/1327

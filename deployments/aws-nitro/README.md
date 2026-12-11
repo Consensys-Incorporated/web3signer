@@ -15,8 +15,10 @@ Web3Signer. It is written for someone who already runs Web3Signer.
   bundle that AWS KMS opens only for the enclave image you approved, on the instance you named.
 - Web3Signer runs as before, with your slashing protection database, and asks the enclave for each
   signature.
-- Any process on the instance can ask the enclave to sign eth2 messages, and nothing else. Slashing
-  protection still rests on Web3Signer, so protect the instance as you do today.
+- Any process on the instance can ask the enclave for signatures under eth2 domains, and nothing
+  else. The enclave reads blocks and attestations itself, but for the other message types it signs
+  the object root it is sent. Slashing protection still rests on Web3Signer, so protect the instance
+  as you do today.
 - Every rebuild of the enclave image changes its measurement (PCR0), and the KMS key policy must be
   updated before the new image can load keys.
 - `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400. Commit-boost does not
@@ -477,11 +479,14 @@ UPDATE validators SET enabled = true WHERE public_key = decode('<public key with
 
 ### What enclave keys refuse
 
-The enclave computes the signing root of every request itself, from the message, and compares it
-with the one Web3Signer sent. It refuses a request whose root differs. Web3Signer reports that as
-500, and it means Web3Signer and the enclave disagree about the message. Web3Signer answers 400
-with the reason for the signing extension, which an enclave key can never sign. Commit-boost does
-not support enclave keys.
+The enclave computes the signing root of every request itself and compares it with the one
+Web3Signer sent. For blocks and attestations Web3Signer sends the block header or attestation data,
+and the enclave hashes it. For the other message types it sends the message's object root and type,
+so the enclave fixes the domain but not what the root stands for. The enclave refuses a request
+whose root differs. Web3Signer then answers 500 and logs `SIGNING_ROOT_MISMATCH`, which means
+Web3Signer and the enclave disagree about the message. Web3Signer answers 400 with the reason for
+the signing extension, which an enclave key can never sign. Commit-boost does not offer enclave
+keys.
 
 Web3Signer sends validator registrations and builder authorisations with the network's genesis
 fork version, and deposits with the genesis fork version in the deposit itself. All three use a
@@ -571,9 +576,9 @@ enclave: switch to the same release's enclave image, as above.
 The release that adds typed signing requests changes how Web3Signer talks to the enclave, and needs
 more than a restart:
 
-1. Pull the release's enclave image by its digest, or build it from the tag. Run
-   `nitro-cli build-enclave` on it, and put the new PCR0 in the key policy, as in
-   [Switch to a new enclave image](#switch-to-a-new-enclave-image).
+1. Follow all of [Switch to a new enclave image](#switch-to-a-new-enclave-image) with the release's
+   enclave image: allow its PCR0, install it and restart `web3signer-enclave`, then allow only the
+   new PCR0.
 2. Upgrade Web3Signer as above.
 
 Signing stops between the two steps, so do them together. Web3Signer still loads the keys and
@@ -609,7 +614,7 @@ reports the enclave up, but every signature with an enclave key answers 500 and 
 | `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`; `Flags` `DEBUG_MODE` means KMS saw zeros, whatever PCR0 it shows. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
 | `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
-| Signing answers 500 with a signing root mismatch | Web3Signer and the enclave computed different signing roots | Check the request. If it is correct, report it |
+| Signing answers 500 and Web3Signer logs `SIGNING_ROOT_MISMATCH` | Web3Signer and the enclave computed different signing roots | Check the request. If it is correct, report it |
 | Every entry rejected | The entries do not match the bundle's data key, for example entries copied in from another bundle | Seal the keys again into one bundle |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
 | Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |
