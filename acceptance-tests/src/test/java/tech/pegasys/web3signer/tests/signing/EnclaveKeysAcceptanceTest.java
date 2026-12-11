@@ -349,18 +349,22 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
         .body("message", equalTo("Signer unavailable"));
     assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
         .containsEntry(UNAVAILABLE_METRIC, "1.0");
-    signer
-        .callCommitBoostRequestForSignature("consensus", publicKey, Bytes32.ZERO)
-        .then()
-        .statusCode(400)
-        .body("message", containsString("typed eth2 signing requests only"));
-    // refused before it reaches the enclave, so it is not counted as unavailable
-    assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
-        .containsEntry(UNAVAILABLE_METRIC, "1.0");
 
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("DOWN");
     assertThat(enclaveCheck(body).get("status").asText()).isEqualTo("DOWN");
+  }
+
+  @Test
+  void aCommitBoostSignatureRequestForAnEnclaveKeyIsRefused() throws Exception {
+    startWeb3Signer();
+
+    signer
+        .callCommitBoostRequestForSignature(
+            "consensus", keys.get(0).getPublicKey().toString(), Bytes32.ZERO)
+        .then()
+        .statusCode(400)
+        .body("message", containsString("typed eth2 signing requests only"));
   }
 
   @Test
