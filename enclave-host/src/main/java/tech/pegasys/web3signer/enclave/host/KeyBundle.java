@@ -77,11 +77,16 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
    * {@code value} made safe to put in an error message: escaped to printable ASCII so it can't
    * break a log line, and cut short so a large file can't make a large message.
    */
-  static String shown(final String value) {
+  public static String shown(final String value) {
+    return shown(value, SHOWN_LENGTH);
+  }
+
+  /** {@link #shown(String)}, cut after {@code maxLength} code points. */
+  public static String shown(final String value, final int maxLength) {
     final StringBuilder shown = new StringBuilder();
     value
         .codePoints()
-        .limit(SHOWN_LENGTH)
+        .limit(maxLength)
         .forEach(
             c -> {
               if (c >= 0x20 && c < 0x7f) {
@@ -90,9 +95,7 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
                 shown.append(String.format("\\u%04x", c));
               }
             });
-    return value.codePointCount(0, value.length()) > SHOWN_LENGTH
-        ? shown + "..."
-        : shown.toString();
+    return value.codePointCount(0, value.length()) > maxLength ? shown + "..." : shown.toString();
   }
 
   /**
