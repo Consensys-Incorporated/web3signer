@@ -171,29 +171,30 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
         Protocol.SIGNING_ROOT_MISMATCH,
         "the signing root differs from the one the enclave computed");
 
-    signer
-        .eth2Sign(
+    final Response response =
+        signer.eth2Sign(
             keys.get(0).getPublicKey().toString(),
             Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK),
-            JSON)
-        .then()
-        .statusCode(500);
+            JSON);
+
+    response.then().statusCode(500);
+    assertThat(response.body().asString()).doesNotContain("signature");
   }
 
-  @Test
-  void builderBidIsRefusedForEnclaveKeys() throws Exception {
+  @ParameterizedTest
+  @EnumSource(
+      value = ArtifactType.class,
+      names = {"EXECUTION_PAYLOAD_BID", "EXECUTION_PAYLOAD_ENVELOPE"})
+  void builderTypesAreRefusedForEnclaveKeys(final ArtifactType type) throws Exception {
     startWeb3Signer(UnaryOperator.identity(), SpecMilestone.GLOAS);
 
     final Response response =
         signer.eth2Sign(
             keys.get(0).getPublicKey().toString(),
-            Eth2RequestUtils.createCannedRequest(ArtifactType.EXECUTION_PAYLOAD_BID),
+            Eth2RequestUtils.createCannedRequest(type),
             JSON);
 
-    response
-        .then()
-        .statusCode(400)
-        .body("message", equalTo("Enclave keys do not sign EXECUTION_PAYLOAD_BID"));
+    response.then().statusCode(400).body("message", equalTo("Enclave keys do not sign " + type));
     assertThat(response.body().asString()).doesNotContain("signature");
   }
 
