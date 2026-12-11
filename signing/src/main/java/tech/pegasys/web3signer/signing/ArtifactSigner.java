@@ -29,4 +29,12 @@ public interface ArtifactSigner {
   default boolean isDeletable() {
     return false;
   }
+
+  /**
+   * Whether {@link #sign(Bytes)} signs any message. False for a signer that signs only typed
+   * requests, so callers that sign raw data, such as commit-boost, leave it out.
+   */
+  default boolean signsAnyMessage() {
+    return true;
+  }
 }

@@ -16,7 +16,6 @@ import static io.restassured.http.ContentType.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 
 import tech.pegasys.teku.bls.BLS;
@@ -32,6 +31,7 @@ import tech.pegasys.web3signer.dsl.signer.SignerConfigurationBuilder;
 import tech.pegasys.web3signer.dsl.utils.Eth2RequestUtils;
 import tech.pegasys.web3signer.dsl.utils.HealthCheckResultUtil;
 import tech.pegasys.web3signer.dsl.utils.MetadataFileHelpers;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 
@@ -55,6 +55,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /** Web3Signer with enclave keys, against the fake enclave signer. */
 public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
@@ -62,6 +64,20 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   private static final String ENCLAVE_CHECK = HealthCheckNames.ENCLAVE_SIGNER;
   private static final String UNAVAILABLE_METRIC = "signing_bls_signer_unavailable_count_total";
   private static final int SLASHING_PROTECTION_ENFORCED = 412;
+
+  private static final Set<ArtifactType> ALTAIR_TYPES =
+      Set.of(
+          ArtifactType.BLOCK_V2,
+          ArtifactType.SYNC_COMMITTEE_MESSAGE,
+          ArtifactType.SYNC_COMMITTEE_SELECTION_PROOF,
+          ArtifactType.SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF);
+  private static final Set<ArtifactType> GLOAS_TYPES =
+      Set.of(
+          ArtifactType.PAYLOAD_ATTESTATION_MESSAGE,
+          ArtifactType.PROPOSER_PREFERENCES,
+          ArtifactType.BUILDER_REQUEST_AUTH,
+          ArtifactType.EXECUTION_PAYLOAD_BID,
+          ArtifactType.EXECUTION_PAYLOAD_ENVELOPE);
 
   private final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
   private final BLSKeyPair fileKey = BLSTestUtil.randomKeyPair(0);
@@ -92,6 +108,12 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
 
   private void startWeb3Signer(final UnaryOperator<SignerConfigurationBuilder> configure)
       throws Exception {
+    startWeb3Signer(configure, SpecMilestone.PHASE0);
+  }
+
+  private void startWeb3Signer(
+      final UnaryOperator<SignerConfigurationBuilder> configure, final SpecMilestone milestone)
+      throws Exception {
     final SignerConfigurationBuilder builder =
         new SignerConfigurationBuilder()
             .withMetricsCategories("SIGNING", "ETH2_SLASHING_PROTECTION")
@@ -105,7 +127,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
                 Pair.of(
                     commitBoostKeystoresPath,
                     Files.writeString(commitBoostPasswordDir.resolve("password.txt"), "password")));
-    setForkEpochsAndStartSigner(configure.apply(builder), SpecMilestone.PHASE0);
+    setForkEpochsAndStartSigner(configure.apply(builder), milestone);
   }
 
   @Test
@@ -122,6 +144,37 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     for (final BLSKeyPair key : allKeys) {
       assertSignsWith(key, request);
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(ArtifactType.class)
+  void everyMessageTypeSignsThroughTheEnclave(final ArtifactType type) throws Exception {
+    // Each type needs its fork scheduled, and the phase 0 requests don't fit once Gloas is.
+    startWeb3Signer(UnaryOperator.identity(), milestoneFor(type));
+
+    assertSignsWith(keys.get(0), Eth2RequestUtils.createCannedRequest(type));
+  }
+
+  private SpecMilestone milestoneFor(final ArtifactType type) {
+    if (GLOAS_TYPES.contains(type)) {
+      return SpecMilestone.GLOAS;
+    }
+    return ALTAIR_TYPES.contains(type) ? SpecMilestone.ALTAIR : SpecMilestone.PHASE0;
+  }
+
+  @Test
+  void signingRootMismatchIs500() throws Exception {
+    startWeb3Signer();
+    enclave.refuse(Protocol.SIGN_BLOCK, Protocol.SIGNING_ROOT_MISMATCH);
+
+    final Response response =
+        signer.eth2Sign(
+            keys.get(0).getPublicKey().toString(),
+            Eth2RequestUtils.createCannedRequest(ArtifactType.BLOCK),
+            JSON);
+
+    response.then().statusCode(500);
+    assertThat(response.body().asString()).doesNotContain("signature");
   }
 
   @Test
@@ -257,7 +310,30 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             JSON)
         .then()
         .statusCode(400)
-        .body("message", containsString("32-byte signing roots"));
+        .body("message", containsString("typed eth2 signing requests only"));
+  }
+
+  @Test
+  void commitBoostLeavesOutEnclaveKeys() throws Exception {
+    startWeb3Signer();
+    final String publicKey = keys.get(0).getPublicKey().toString();
+
+    signer
+        .callCommitBoostGetPubKeys()
+        .then()
+        .statusCode(200)
+        .body("keys.consensus", containsInAnyOrder(fileKey.getPublicKey().toString()));
+    signer
+        .callCommitBoostRequestForSignature("consensus", publicKey, Bytes32.ZERO)
+        .then()
+        .statusCode(404)
+        .body("message", equalTo("Unknown pubkey"));
+    signer
+        .callCommitBoostGenerateProxyKey(publicKey, "ECDSA")
+        .then()
+        .statusCode(404)
+        .body("message", equalTo("Unknown pubkey"));
+    assertThat(commitBoostKeystoresPath.resolve(publicKey)).doesNotExist();
   }
 
   @Test
@@ -276,37 +352,10 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
         .body("message", equalTo("Signer unavailable"));
     assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
         .containsEntry(UNAVAILABLE_METRIC, "1.0");
-    signer
-        .callCommitBoostRequestForSignature("consensus", publicKey, Bytes32.ZERO)
-        .then()
-        .statusCode(503)
-        .body("message", equalTo("Signer unavailable"));
-    assertThat(signer.getMetricsMatching(Set.of(UNAVAILABLE_METRIC)))
-        .containsEntry(UNAVAILABLE_METRIC, "2.0");
 
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("DOWN");
     assertThat(enclaveCheck(body).get("status").asText()).isEqualTo("DOWN");
-  }
-
-  @Test
-  void aProxyKeyRequestWhileTheEnclaveIsStoppedLeavesNoProxyKey() throws Exception {
-    startWeb3Signer();
-    final String publicKey = keys.get(0).getPublicKey().toString();
-    enclave.close();
-
-    signer
-        .callCommitBoostGenerateProxyKey(publicKey, "ECDSA")
-        .then()
-        .statusCode(503)
-        .body("message", equalTo("Signer unavailable"));
-
-    signer
-        .callCommitBoostGetPubKeys()
-        .then()
-        .statusCode(200)
-        .body("keys.find { it.consensus == '" + publicKey + "' }.proxy_ecdsa", empty());
-    assertThat(commitBoostKeystoresPath.resolve(publicKey)).doesNotExist();
   }
 
   @Test

@@ -20,8 +20,7 @@ public final class Protocol {
   public static final int STATUS = 0x01;
   public static final int GET_PUBLIC_KEYS = 0x02;
 
-  /** Signs a 32-byte signing root as given. The typed requests below compute the root instead. */
-  public static final int SIGN = 0x03;
+  // 0x03 was the raw SIGN, which signed any 32-byte root, and is not reused
 
   /** Signs a block header. The enclave computes the signing root. */
   public static final int SIGN_BLOCK = 0x04;
@@ -145,7 +144,6 @@ public final class Protocol {
     return switch (opcode) {
       case STATUS -> "STATUS";
       case GET_PUBLIC_KEYS -> "GET_PUBLIC_KEYS";
-      case SIGN -> "SIGN";
       case SIGN_BLOCK -> "SIGN_BLOCK";
       case SIGN_ATTESTATION -> "SIGN_ATTESTATION";
       case SIGN_OBJECT_ROOT -> "SIGN_OBJECT_ROOT";
@@ -165,7 +163,6 @@ public final class Protocol {
     return switch (opcode) {
       case STATUS -> 0;
       case GET_PUBLIC_KEYS -> 8; // offset and limit, two Uint32
-      case SIGN -> PUBLIC_KEY_SIZE + SIGNING_ROOT_SIZE;
       // slot, proposer index, parent, state and body roots
       case SIGN_BLOCK -> SIGN_REQUEST_COMMON_SIZE + 2 * UINT64_SIZE + 3 * ROOT_SIZE;
       // slot, index, beacon block root, source and target checkpoints

@@ -127,7 +127,7 @@ class SignerServerTest {
     startServer();
     preload(TestKeys.random(1));
     final byte[] other = publicKey(TestKeys.random(1).get(0));
-    assertThatThrownBy(() -> client().sign(other, new byte[32]))
+    assertThatThrownBy(() -> client().sign(TestSignRequests.any(other)))
         .isInstanceOfSatisfying(
             EnclaveException.class,
             e -> {
@@ -174,12 +174,11 @@ class SignerServerTest {
   void signAndListKeysAreRefusedBeforeAnyLoadAnswerOk() throws IOException {
     startServer();
     final Connection connection = connect();
-    final byte[] signRequest =
-        Messages.encodeSignRequest(new Messages.SignRequest(new byte[48], new byte[32]));
-    assertThat(exchange(connection, 1, Protocol.SIGN, signRequest).kind())
+    final byte[] signRequest = SignRequests.encode(TestSignRequests.any(new byte[48]));
+    assertThat(exchange(connection, 1, Protocol.SIGN_OBJECT_ROOT, signRequest).kind())
         .isEqualTo(Protocol.NOT_INITIALIZED);
     // checked before the body is decoded: a body of the wrong layout gets the same answer
-    assertThat(exchange(connection, 2, Protocol.SIGN, new byte[79]).kind())
+    assertThat(exchange(connection, 2, Protocol.SIGN_OBJECT_ROOT, new byte[79]).kind())
         .isEqualTo(Protocol.NOT_INITIALIZED);
     final byte[] listRequest = Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 10));
     assertThat(exchange(connection, 3, Protocol.GET_PUBLIC_KEYS, listRequest).kind())
@@ -488,36 +487,35 @@ class SignerServerTest {
     startServer();
     final List<BLSKeyPair> keys = TestKeys.random(8);
     preload(keys);
-    final Bytes root = Bytes.random(32);
+    final List<SignRequest> requests = new ArrayList<>();
     final Connection connection = connect();
     for (int i = 0; i < 8; i++) {
-      final byte[] body =
-          Messages.encodeSignRequest(
-              new Messages.SignRequest(publicKey(keys.get(i)), root.toArrayUnsafe()));
-      Frames.write(connection, new Frame(100 + i, Protocol.SIGN, body));
+      final SignRequest request = TestSignRequests.any(publicKey(keys.get(i)));
+      requests.add(request);
+      Frames.write(
+          connection, new Frame(100 + i, Protocol.SIGN_OBJECT_ROOT, SignRequests.encode(request)));
     }
     for (int i = 0; i < 8; i++) {
       final Frame response = Frames.readResponse(connection);
       assertThat(response.requestId()).isEqualTo(100 + i);
       assertThat(response.kind()).isEqualTo(Protocol.OK);
       assertThat(Bytes.wrap(Messages.decodeSignature(response.body())))
-          .isEqualTo(BLS.sign(keys.get(i).getSecretKey(), root).toBytesCompressed());
+          .isEqualTo(
+              BLS.sign(keys.get(i).getSecretKey(), Bytes.wrap(requests.get(i).signingRoot()))
+                  .toBytesCompressed());
     }
   }
 
   @Test
   void malformedRequestsAreBadRequestsAndKeepTheConnection() throws IOException {
     startServer();
-    context.initialized().set(true); // otherwise SIGN and GET_PUBLIC_KEYS answer NOT_INITIALIZED
+    context.initialized().set(true); // otherwise signing and GET_PUBLIC_KEYS answer NOT_INITIALIZED
     final Connection connection = connect();
-    // SIGN takes a 48-byte public key and a 32-byte signing root, nothing else
-    assertThat(exchange(connection, 1, Protocol.SIGN, new byte[79]).kind())
-        .isEqualTo(Protocol.BAD_REQUEST);
-    // each typed signing opcode takes a body of exactly its size
+    // every signing opcode takes a body of exactly its size
     for (final int opcode :
         new int[] {Protocol.SIGN_OBJECT_ROOT, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION}) {
       final int size = Protocol.maxRequestBodySize(opcode);
-      assertThat(exchange(connection, 10 + opcode, opcode, new byte[size - 1]).kind())
+      assertThat(exchange(connection, 1, opcode, new byte[size - 1]).kind())
           .isEqualTo(Protocol.BAD_REQUEST);
     }
     // the body of an unknown opcode is discarded unread and the connection stays in step
@@ -533,14 +531,26 @@ class SignerServerTest {
   }
 
   @Test
+  void theRetiredVersion1SignOpcodeIsUnsupported() throws IOException {
+    startServer();
+    context.initialized().set(true);
+    final Connection connection = connect();
+    // the retired SIGN body: a public key and a signing root
+    final Frame retired = exchange(connection, 1, 0x03, new byte[48 + 32]);
+    assertThat(retired.kind()).isEqualTo(Protocol.UNSUPPORTED);
+    assertThat(exchange(connection, 2, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
+  }
+
+  @Test
   void anOversizedRequestClosesTheConnectionWithoutAReply() throws IOException {
     startServer();
     final Connection connection = connect();
     final byte[] header =
         ByteBuffer.allocate(Frames.HEADER_SIZE)
             .order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(0, Protocol.maxRequestBodySize(Protocol.SIGN) + 1)
-            .put(8, (byte) Protocol.SIGN)
+            .putInt(0, Protocol.maxRequestBodySize(Protocol.SIGN_OBJECT_ROOT) + 1)
+            .put(8, (byte) Protocol.SIGN_OBJECT_ROOT)
             .array();
     send(connection, header);
     assertThat(readOrEnd(connection)).isEqualTo(-1);

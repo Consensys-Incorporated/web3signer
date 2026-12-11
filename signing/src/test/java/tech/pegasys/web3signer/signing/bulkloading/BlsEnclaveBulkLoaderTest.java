@@ -19,6 +19,7 @@ import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
 import tech.pegasys.web3signer.signing.ArtifactSignature;
@@ -54,6 +55,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 class BlsEnclaveBulkLoaderTest {
+  private BlsArtifactSignature signRequestThrough(final ArtifactSigner signer) {
+    return ((EnclaveBlsArtifactSigner) signer).sign(FakeEnclaveSigner::signRequest);
+  }
+
   @RegisterExtension
   private final ExpectedLogging logging = ExpectedLogging.forSource(BlsEnclaveBulkLoader.class);
 
@@ -73,12 +78,15 @@ class BlsEnclaveBulkLoaderTest {
       final Map<String, ArtifactSigner> byIdentifier =
           result.getValues().stream()
               .collect(Collectors.toMap(ArtifactSigner::getIdentifier, Function.identity()));
-      final Bytes root = Bytes.random(32);
       for (final BLSKeyPair key : keys) {
         final ArtifactSigner signer = byIdentifier.get(key.getPublicKey().toString());
         assertThat(signer).isNotNull();
         assertThat(signer.getKeyType()).isEqualTo(KeyType.BLS);
-        final BlsArtifactSignature signature = (BlsArtifactSignature) signer.sign(root);
+        final SignRequest request =
+            FakeEnclaveSigner.signRequest(key.getPublicKey().toBytesCompressed().toArray());
+        final Bytes root = Bytes.wrap(request.signingRoot());
+        final BlsArtifactSignature signature =
+            ((EnclaveBlsArtifactSigner) signer).sign(signerKey -> request);
         assertThat(signature.getSignatureData()).isEqualTo(BLS.sign(key.getSecretKey(), root));
         assertThat(signature.asHex())
             .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed().toHexString());
@@ -203,7 +211,7 @@ class BlsEnclaveBulkLoaderTest {
       final MappedResults<ArtifactSigner> unprovisioned = loader.load();
       assertThat(unprovisioned.getErrorCount()).isEqualTo(1);
       assertThat(unprovisioned.getValues()).containsExactlyElementsOf(loaded.getValues());
-      assertThatThrownBy(() -> loaded.getValues().iterator().next().sign(Bytes.random(32)))
+      assertThatThrownBy(() -> signRequestThrough(loaded.getValues().iterator().next()))
           .isInstanceOf(SignerUnavailableException.class);
 
       final List<BLSKeyPair> newKeys = FakeEnclaveSigner.randomKeys(3);
@@ -271,7 +279,7 @@ class BlsEnclaveBulkLoaderTest {
 
       loader.close();
 
-      assertThatThrownBy(() -> signer.sign(Bytes.random(32)))
+      assertThatThrownBy(() -> signRequestThrough(signer))
           .isInstanceOf(SignerUnavailableException.class);
       final MappedResults<ArtifactSigner> reloaded = loader.load();
       assertThat(reloaded.getErrorCount()).isEqualTo(1);
@@ -465,7 +473,7 @@ class BlsEnclaveBulkLoaderTest {
                         executor.submit(
                             () -> {
                               for (int j = 0; j < 20; j++) {
-                                signer.sign(Bytes.random(32));
+                                signRequestThrough(signer);
                                 loader.status();
                               }
                             }))
@@ -494,7 +502,7 @@ class BlsEnclaveBulkLoaderTest {
       final ExecutorService executor = Executors.newSingleThreadExecutor();
       try {
         final Future<ArtifactSignature<?>> signing =
-            executor.submit(() -> signer.sign(Bytes.random(32)));
+            executor.submit(() -> signRequestThrough(signer));
         enclave.awaitHeldSign();
 
         // the only signing connection is busy, but status has one of its own
@@ -542,7 +550,7 @@ class BlsEnclaveBulkLoaderTest {
       try {
         final List<Future<?>> signing =
             IntStream.range(0, signingConnections)
-                .<Future<?>>mapToObj(i -> executor.submit(() -> signer.sign(Bytes.random(32))))
+                .<Future<?>>mapToObj(i -> executor.submit(() -> signRequestThrough(signer)))
                 .toList();
         for (int i = 0; i < signingConnections; i++) {
           enclave.awaitHeldSign();

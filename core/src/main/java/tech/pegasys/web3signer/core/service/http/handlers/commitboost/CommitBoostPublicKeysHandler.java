@@ -54,9 +54,10 @@ public class CommitBoostPublicKeysHandler implements Handler<RoutingContext> {
 
   private PublicKeysResponse toPublicKeysResponse(final ArtifactSignerProvider provider) {
     return new PublicKeysResponse(
-        provider.availableIdentifiers().stream()
-            .map(consensusPubKey -> toPublicKeyMappings(provider, consensusPubKey))
-            .collect(Collectors.toList()));
+        new CommitBoostSignerProvider(provider)
+            .consensusIdentifiers().stream()
+                .map(consensusPubKey -> toPublicKeyMappings(provider, consensusPubKey))
+                .collect(Collectors.toList()));
   }
 
   private static PublicKeyMappings toPublicKeyMappings(

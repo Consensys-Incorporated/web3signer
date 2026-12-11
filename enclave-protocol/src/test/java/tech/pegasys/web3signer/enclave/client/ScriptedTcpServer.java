@@ -103,10 +103,7 @@ final class ScriptedTcpServer implements AutoCloseable {
   }
 
   static void respondToSign(final Connection connection, final Frame request) throws IOException {
-    final byte[] signingRoot =
-        request.kind() == Protocol.SIGN
-            ? Messages.decodeSignRequest(request.body()).signingRoot()
-            : SignRequests.decode(request.kind(), request.body()).signingRoot();
+    final byte[] signingRoot = SignRequests.decode(request.kind(), request.body()).signingRoot();
     respond(connection, request, Protocol.OK, Messages.encodeSignature(fakeSignature(signingRoot)));
   }
 
