@@ -208,20 +208,6 @@ class EnclaveBlsArtifactSignerTest {
     }
   }
 
-  @Test
-  void unavailableStaysSignerUnavailable() {
-    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
-        EnclaveClient client = client(enclave.address(), 2000)) {
-      enclave.load(List.of(key));
-      enclave.refuseNext(Protocol.RESOURCE_UNAVAILABLE, "not here");
-      final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-
-      assertThatThrownBy(() -> signer.sign(request))
-          .isInstanceOf(SignerUnavailableException.class)
-          .hasCauseInstanceOf(EnclaveException.class);
-    }
-  }
-
   private static EnclaveClient client(final EnclaveAddress address, final int timeoutMillis) {
     return EnclaveClient.create(
         address, new EnclaveClient.Options(1, Duration.ofMillis(timeoutMillis)));

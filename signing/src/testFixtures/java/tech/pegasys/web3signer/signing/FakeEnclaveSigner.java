@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
@@ -66,7 +67,6 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final AtomicInteger peakConnections = new AtomicInteger();
   private final List<BLSKeyPair> keys = new CopyOnWriteArrayList<>();
   private final Map<Bytes, BLSKeyPair> byPublicKey = new ConcurrentHashMap<>();
-  private final AtomicReference<Refusal> nextRefusal = new AtomicReference<>();
   private volatile byte[] bootId = newBootId();
   private volatile boolean initialized;
   private final Map<Integer, Integer> refusals = new ConcurrentHashMap<>();
@@ -84,8 +84,6 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
     acceptThread = Thread.ofPlatform().daemon(true).start(this::acceptLoop);
   }
-
-  private record Refusal(int result, String message) {}
 
   private static byte[] newBootId() {
     final byte[] id = new byte[16];
@@ -120,14 +118,6 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     } else {
       refusals.put(kind, result);
     }
-  }
-
-  /**
-   * Answers the next request for a key the fake holds with {@code result} and {@code message},
-   * once.
-   */
-  public void refuseNext(final int result, final String message) {
-    nextRefusal.set(new Refusal(result, message));
   }
 
   /** The most connections that were open at once. */
@@ -308,6 +298,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         final SignRequest sign;
         try {
           sign = SignRequests.decode(request.kind(), request.body());
+        } catch (final UnsupportedSignTypeException e) {
+          yield error(request, Protocol.UNSUPPORTED, e.getMessage());
         } catch (final IOException e) {
           yield error(request, Protocol.BAD_REQUEST, "malformed request");
         }
@@ -315,10 +307,6 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         final BLSKeyPair key = byPublicKey.get(publicKey);
         if (key == null) {
           yield error(request, Protocol.RESOURCE_UNAVAILABLE, "the enclave does not hold this key");
-        }
-        final Refusal canned = nextRefusal.getAndSet(null);
-        if (canned != null) {
-          yield error(request, canned.result(), canned.message());
         }
         final byte[] computed = SignRequests.computeSigningRoot(sign);
         if (!Arrays.equals(computed, sign.signingRoot())) {
@@ -328,7 +316,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
               "the signing root differs from the one the enclave computed");
         }
         final Bytes signature =
-            BLS.sign(key.getSecretKey(), Bytes.wrap(sign.signingRoot())).toBytesCompressed();
+            BLS.sign(key.getSecretKey(), Bytes.wrap(computed)).toBytesCompressed();
         yield ok(request, Messages.encodeSignature(signature.toArray()));
       }
       default -> error(request, Protocol.UNSUPPORTED, "not supported by the fake");

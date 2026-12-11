@@ -13,7 +13,6 @@
 package tech.pegasys.web3signer.core.service.http.handlers.signing.eth2;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.AGGREGATE_AND_PROOF;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.AGGREGATE_AND_PROOF_V2;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.AGGREGATION_SLOT;
@@ -22,6 +21,8 @@ import static tech.pegasys.web3signer.core.service.http.ArtifactType.BLOCK;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.BLOCK_V2;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.BUILDER_REQUEST_AUTH;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.DEPOSIT;
+import static tech.pegasys.web3signer.core.service.http.ArtifactType.EXECUTION_PAYLOAD_BID;
+import static tech.pegasys.web3signer.core.service.http.ArtifactType.EXECUTION_PAYLOAD_ENVELOPE;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.PAYLOAD_ATTESTATION_MESSAGE;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.PROPOSER_PREFERENCES;
 import static tech.pegasys.web3signer.core.service.http.ArtifactType.RANDAO_REVEAL;
@@ -49,10 +50,15 @@ import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.Be
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.BeaconBlockHeader;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.Checkpoint;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.Fork;
+import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.KZGCommitment;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.VoluntaryExit;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.BeaconBlockAltair;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.ContributionAndProof;
+import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.electra.ExecutionRequests;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.BuilderRequestAuth;
+import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ExecutionPayloadBid;
+import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ExecutionPayloadEnvelope;
+import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ExecutionPayloadGloas;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.PayloadAttestationData;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.gloas.ProposerPreferences;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.phase0.BeaconBlockPhase0;
@@ -69,7 +75,6 @@ import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 class EnclaveSignRequestMapperTest {
@@ -133,7 +138,12 @@ class EnclaveSignRequestMapperTest {
     }
     if (milestone == SpecMilestone.GLOAS) {
       types.addAll(
-          List.of(PAYLOAD_ATTESTATION_MESSAGE, PROPOSER_PREFERENCES, BUILDER_REQUEST_AUTH));
+          List.of(
+              PAYLOAD_ATTESTATION_MESSAGE,
+              PROPOSER_PREFERENCES,
+              BUILDER_REQUEST_AUTH,
+              EXECUTION_PAYLOAD_BID,
+              EXECUTION_PAYLOAD_ENVELOPE));
     }
     return types;
   }
@@ -271,18 +281,6 @@ class EnclaveSignRequestMapperTest {
     }
   }
 
-  @ParameterizedTest
-  @EnumSource(names = {"EXECUTION_PAYLOAD_BID", "EXECUTION_PAYLOAD_ENVELOPE"})
-  void builderTypesAreUnsupported(final ArtifactType type) {
-    final EnclaveSignRequestMapper mapper =
-        new EnclaveSignRequestMapper(TestSpecFactory.createMinimalGloas());
-    final Eth2SigningRequestBody body = body(type, null, null);
-
-    assertThatThrownBy(() -> mapper.map(body, PUB_KEY, Bytes32.ZERO))
-        .isInstanceOf(UnsupportedOperationException.class)
-        .hasMessage("Enclave keys do not sign " + type);
-  }
-
   private Bytes32 domain(final Spec spec, final Bytes4 domainType, final Bytes4 forkVersion) {
     return spec.getGenesisSpec().miscHelpers().computeDomain(domainType, forkVersion, GVR);
   }
@@ -407,6 +405,48 @@ class EnclaveSignRequestMapperTest {
                   milestone,
                   new BuilderRequestAuth(random.getData().getBytes(), random.getSlot())));
         }
+        case EXECUTION_PAYLOAD_BID -> {
+          // the one-argument overload picks its own slot
+          final var random =
+              data.randomExecutionPayloadBid(
+                  data.randomBytes32(),
+                  slot,
+                  data.randomUInt64(),
+                  data.randomUInt64(),
+                  data.randomUInt64());
+          yield withFork(
+              type,
+              new VersionedRequest<>(
+                  milestone,
+                  new ExecutionPayloadBid(
+                      random.getParentBlockHash(),
+                      random.getParentBlockRoot(),
+                      random.getBlockHash(),
+                      random.getPrevRandao(),
+                      new Bytes20(random.getFeeRecipient().getWrappedBytes()),
+                      random.getGasLimit(),
+                      random.getBuilderIndex(),
+                      random.getSlot(),
+                      random.getValue(),
+                      random.getExecutionPayment(),
+                      random.getBlobKzgCommitments().stream()
+                          .map(c -> new KZGCommitment(c.getKZGCommitment()))
+                          .toList(),
+                      random.getExecutionRequestsRoot())));
+        }
+        case EXECUTION_PAYLOAD_ENVELOPE -> {
+          final var random = data.randomExecutionPayloadEnvelope(slot);
+          yield withFork(
+              type,
+              new VersionedRequest<>(
+                  milestone,
+                  new ExecutionPayloadEnvelope(
+                      new ExecutionPayloadGloas(random.getPayload()),
+                      new ExecutionRequests(random.getExecutionRequests()),
+                      random.getBuilderIndex(),
+                      random.getBeaconBlockRoot(),
+                      random.getParentBeaconBlockRoot())));
+        }
         default -> throw new IllegalArgumentException("Unsupported type " + type);
       };
     }
@@ -437,8 +477,10 @@ class EnclaveSignRequestMapperTest {
         type == SYNC_COMMITTEE_SELECTION_PROOF ? (SyncAggregatorSelectionData) payload : null,
         type == SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF ? (ContributionAndProof) payload : null,
         type == VALIDATOR_REGISTRATION ? (ValidatorRegistration) payload : null,
-        null,
-        null,
+        type == EXECUTION_PAYLOAD_BID ? (VersionedRequest<ExecutionPayloadBid>) payload : null,
+        type == EXECUTION_PAYLOAD_ENVELOPE
+            ? (VersionedRequest<ExecutionPayloadEnvelope>) payload
+            : null,
         type == PAYLOAD_ATTESTATION_MESSAGE
             ? (VersionedRequest<PayloadAttestationData>) payload
             : null,

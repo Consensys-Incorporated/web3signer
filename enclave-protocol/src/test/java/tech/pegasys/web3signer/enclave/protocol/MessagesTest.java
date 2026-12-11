@@ -160,6 +160,8 @@ class MessagesTest {
   private static final int[] OPCODES = {
     Protocol.STATUS,
     Protocol.GET_PUBLIC_KEYS,
+    Protocol.SIGN_BLOCK,
+    Protocol.SIGN_ATTESTATION,
     Protocol.SIGN_OBJECT_ROOT,
     Protocol.GET_EVIDENCE,
     Protocol.UNWRAP_DEK,
@@ -186,6 +188,15 @@ class MessagesTest {
                 new SealedTrust(
                     new byte[12], new byte[16], new byte[Protocol.MAX_CERTIFICATE_SIZE])))
         .hasSize(Protocol.maxRequestBodySize(Protocol.LOAD_TRUST));
+  }
+
+  @Test
+  void everyRequestLimitFitsAFrame() {
+    for (final int opcode : OPCODES) {
+      assertThat(Protocol.maxRequestBodySize(opcode))
+          .describedAs(Protocol.opcodeName(opcode))
+          .isLessThanOrEqualTo(Protocol.MAX_BODY_SIZE);
+    }
   }
 
   @Test
@@ -550,14 +561,6 @@ class MessagesTest {
     assertThatThrownBy(() -> Messages.decodeStatus(body))
         .isInstanceOfSatisfying(
             UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(3));
-  }
-
-  @Test
-  void loadKeysAtLimitFitsAFrame() {
-    final byte[] body =
-        Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey()));
-
-    assertThat(body).hasSize(442_368).hasSizeLessThanOrEqualTo(Protocol.MAX_BODY_SIZE);
   }
 
   @Test

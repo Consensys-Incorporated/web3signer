@@ -19,8 +19,8 @@ Web3Signer. It is written for someone who already runs Web3Signer.
   protection still rests on Web3Signer, so protect the instance as you do today.
 - Every rebuild of the enclave image changes its measurement (PCR0), and the KMS key policy must be
   updated before the new image can load keys.
-- `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400. So do commit-boost
-  requests and the builder bid and envelope types.
+- `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400. Commit-boost does not
+  support enclave keys.
 
 [DESIGN.md](DESIGN.md) explains how it works, what it protects and how to split the set-up between
 people in production. You do not need it to follow this guide.
@@ -475,18 +475,19 @@ again in the database:
 UPDATE validators SET enabled = true WHERE public_key = decode('<public key without 0x>', 'hex');
 ```
 
-### What the enclave refuses
+### What enclave keys refuse
 
 The enclave computes the signing root of every request itself, from the message, and compares it
-with the one Web3Signer sent. It refuses a request whose root differs, which Web3Signer reports as
-500, and means Web3Signer and the enclave disagree about the message. Web3Signer answers 400 with
-the reason for requests an enclave key can never sign: commit-boost proxy keys and signatures, the
-builder bid and envelope types, and the signing extension.
+with the one Web3Signer sent. It refuses a request whose root differs. Web3Signer reports that as
+500, and it means Web3Signer and the enclave disagree about the message. Web3Signer answers 400
+with the reason for the signing extension, which an enclave key can never sign. Commit-boost does
+not support enclave keys.
 
-The enclave signs validator registrations and builder authorisations with the network's genesis fork
-version, and deposits with the genesis fork version in the deposit itself, so it also signs a deposit
-for another network. All three use a zero genesis validators root. It does not check the fee
-recipients in validator registrations and proposer preferences yet.
+Web3Signer sends validator registrations and builder authorisations with the network's genesis
+fork version, and deposits with the genesis fork version in the deposit itself. All three use a
+zero genesis validators root. The enclave signs with the fork version and genesis validators root
+it is sent, and does not check the fee recipients in validator registrations and proposer
+preferences yet.
 
 ### Switch to a new enclave image
 
@@ -567,16 +568,17 @@ into an empty `/opt/web3signer`, apply new database migrations, then
 `Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to the
 enclave: switch to the same release's enclave image, as above.
 
-The release that adds protocol version 2 changes how Web3Signer talks to the enclave, and needs more
-than a restart:
+The release that adds typed signing requests changes how Web3Signer talks to the enclave, and needs
+more than a restart:
 
 1. Pull the release's enclave image by its digest, or build it from the tag. Run
    `nitro-cli build-enclave` on it, and put the new PCR0 in the key policy, as in
    [Switch to a new enclave image](#switch-to-a-new-enclave-image).
 2. Upgrade Web3Signer as above.
 
-Web3Signer refuses a version 1 enclave at `STATUS`. Key bundles keep their format, so the keys do not
-need sealing again.
+Signing stops between the two steps, so do them together. Web3Signer still loads the keys and
+reports the enclave up, but every signature with an enclave key answers 500 and Web3Signer logs
+`UNSUPPORTED`. Key bundles keep their format, so the keys do not need sealing again.
 
 ### Monitor
 

@@ -26,9 +26,9 @@ What you do not get:
   hands out the keys and report its PCR0.
 - **Every rebuild of the enclave image changes its measurement**, so the key policy must be
   updated before the new image can load keys.
-- **The signing extension does not work with enclave keys.** The enclave signs eth2 message types
-  only, so `/api/v1/eth2/ext/sign` answers 400 for an enclave key. So do commit-boost requests and
-  the builder bid and envelope types.
+- **Some requests do not work with enclave keys.** The enclave signs eth2 message types only, so
+  `/api/v1/eth2/ext/sign` answers 400 for an enclave key. Commit-boost does not support enclave
+  keys.
 
 ## How it works
 
@@ -172,10 +172,8 @@ Measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 keys in the e
   compute. That was measured with an earlier client that sent up to 8 requests per write; the
   current client sends one request at a time per connection and has not been measured on Nitro yet.
 - Debug and production mode signed at the same rate.
-- Typed signing requests measured within noise of the version 1 `SIGN` request: about 405 µs mean, on an
-  M1 Pro over loopback.
-- Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The signer
-  left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
+- Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The
+  signer left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
 - The enclave accepted connections about 2.3 s after `nitro-cli run-enclave` started. Provisioning
   10,000 keys took about 2 s; after `systemctl restart web3signer-enclave` the keys were back about
   8 s later.

@@ -30,11 +30,12 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   and a signing root. Provisioning carries public evidence, a blob that KMS encrypted to a key
   generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
   the link has no TLS. A process on the parent that can reach the socket can ask for signatures, but
-  only for eth2 messages. Slashing protection stays in Web3Signer.
-- **The enclave computes the signing root.** A signing request carries the message, or for other
-  message types its object root and type, not a root to sign blindly. The enclave builds the domain
-  itself, computes the signing root, and signs only when it equals the signing root in the request
-  ([Signing checks](#signing-checks)).
+  only for eth2 messages. The enclave does not support Web3Signer's signing extension endpoint or
+  commit-boost. Slashing protection stays in Web3Signer.
+- **The enclave computes the signing root.** A signing request carries the block header or
+  attestation data, or for other message types its object root and type, not a root to sign
+  blindly. The enclave builds the domain itself, computes the signing root, and signs only when it
+  equals the signing root in the request ([Signing checks](#signing-checks)).
 
 ## Transports and addresses
 
@@ -121,7 +122,7 @@ answer to request 7 carries the error message `no key`:
 
 ## Messages
 
-Protocol version 2. A request is a frame whose `kind` is the opcode, and its body is the request
+Protocol version 1. A request is a frame whose `kind` is the opcode, and its body is the request
 content below. The response is a frame whose `kind` is the result code. With `OK` its body is the
 response content below; with any other result it is an `ErrorMessage`.
 
@@ -380,9 +381,6 @@ uses a zero genesis validators root, whatever the request carries.
 The enclave does not know the network, so it signs with the `fork_version` it is given. The caller
 must pass the fork version the spec's domain uses for the message.
 
-Web3Signer's signing extension endpoint and commit-boost requests have no opcode, and Web3Signer
-does not send `BEACON_BUILDER` yet. Web3Signer answers 400 for them for an enclave key.
-
 ### Signing checks
 
 The signer answers a signing request in this order, and stops at the first check that fails:
@@ -617,6 +615,7 @@ the body and refuses a signer that speaks another version without retrying, so a
 layout is reported as a version mismatch rather than as a malformed answer. A signer answers an
 opcode it does not know with `UNSUPPORTED`.
 
-Version 2 replaces the single `SIGN` of version 1 (`0x03`), which signed any 32-byte root, with
-three signing opcodes. `0x03` is not reused, and a signer answers it with `UNSUPPORTED`. A version 1
-signer does not speak to a version 2 client.
+The three signing opcodes replace an earlier `SIGN` (`0x03`), which signed any 32-byte root.
+`0x03` is not reused, and a signer answers it with `UNSUPPORTED`. A client and a signer from
+releases on either side of that change agree on `STATUS`, but every signing request is answered
+with `UNSUPPORTED`.

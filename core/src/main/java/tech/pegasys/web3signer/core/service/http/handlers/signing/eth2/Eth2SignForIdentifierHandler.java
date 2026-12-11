@@ -21,7 +21,6 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
-import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.AttestationData;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
@@ -139,10 +138,6 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
     } catch (final SignerUnavailableException e) {
       httpMetrics.getSignerUnavailableCounter().inc();
       throw e;
-    } catch (final UnsupportedOperationException e) {
-      // the mapper refuses the beacon builder types for enclave keys
-      routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));
-      return;
     }
     signature.ifPresentOrElse(
         signatureConsumer,

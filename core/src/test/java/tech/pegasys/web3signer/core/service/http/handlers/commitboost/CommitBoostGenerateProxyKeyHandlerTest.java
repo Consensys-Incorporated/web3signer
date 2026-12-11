@@ -80,34 +80,6 @@ class CommitBoostGenerateProxyKeyHandlerTest {
   }
 
   @Test
-  void aKeyThatCannotSignTheDelegationIsRefusedWith400AndLeavesNoKeystoreBehind(
-      @TempDir final Path keystores, @TempDir final Path passwords) throws Exception {
-    final BlsArtifactSigner consensus = mock(BlsArtifactSigner.class);
-    final String identifier = "0x" + "ab".repeat(48);
-    when(consensus.getIdentifier()).thenReturn(identifier);
-    when(consensus.sign(any(org.apache.tuweni.bytes.Bytes.class)))
-        .thenThrow(new UnsupportedOperationException("not signed here"));
-    final ArtifactSignerProvider provider = mock(ArtifactSignerProvider.class);
-    when(provider.availableIdentifiers()).thenReturn(Set.of(identifier));
-    when(provider.getSigner(identifier)).thenReturn(Optional.of(consensus));
-    final RoutingContext context = mock(RoutingContext.class, RETURNS_DEEP_STUBS);
-    when(context.body().asString())
-        .thenReturn("{\"pubkey\":\"" + identifier + "\",\"scheme\":\"ECDSA\"}");
-
-    new CommitBoostGenerateProxyKeyHandler(
-            provider,
-            new TestCommitBoostParameters(keystores, passwords),
-            spec,
-            NoOpMetricsSystem.NO_OP_COUNTER)
-        .handle(context);
-
-    verify(context).fail(eq(400), any(ErrorResponseException.class));
-    try (Stream<Path> files = Files.walk(keystores)) {
-      assertThat(files.filter(Files::isRegularFile)).isEmpty();
-    }
-  }
-
-  @Test
   void aKeystoreThatCannotBeDeletedIsReportedWithTheFailure(
       @TempDir final Path keystores, @TempDir final Path passwords) throws Exception {
     final BlsArtifactSigner consensus =

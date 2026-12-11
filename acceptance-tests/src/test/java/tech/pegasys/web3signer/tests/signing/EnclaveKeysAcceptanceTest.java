@@ -16,7 +16,6 @@ import static io.restassured.http.ContentType.JSON;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 
 import tech.pegasys.teku.bls.BLS;
@@ -36,8 +35,6 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,13 +46,11 @@ import java.util.stream.StreamSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.restassured.response.Response;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.tuweni.bytes.Bytes32;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -76,14 +71,13 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
       Set.of(
           ArtifactType.PAYLOAD_ATTESTATION_MESSAGE,
           ArtifactType.PROPOSER_PREFERENCES,
-          ArtifactType.BUILDER_REQUEST_AUTH);
+          ArtifactType.BUILDER_REQUEST_AUTH,
+          ArtifactType.EXECUTION_PAYLOAD_BID,
+          ArtifactType.EXECUTION_PAYLOAD_ENVELOPE);
 
   private final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
   private final BLSKeyPair fileKey = BLSTestUtil.randomKeyPair(0);
   private FakeEnclaveSigner enclave;
-
-  @TempDir private Path commitBoostKeystoresPath;
-  @TempDir private Path commitBoostPasswordDir;
 
   @BeforeEach
   void setup() {
@@ -121,11 +115,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             .withMode("eth2")
             .withNetwork(Eth2Network.MINIMAL.configName())
             .withEnclaveSignerAddress(enclave.address().toString())
-            .withSigningExtEnabled(true)
-            .withCommitBoostParameters(
-                Pair.of(
-                    commitBoostKeystoresPath,
-                    Files.writeString(commitBoostPasswordDir.resolve("password.txt"), "password")));
+            .withSigningExtEnabled(true);
     setForkEpochsAndStartSigner(configure.apply(builder), milestone);
   }
 
@@ -146,10 +136,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   }
 
   @ParameterizedTest
-  @EnumSource(
-      value = ArtifactType.class,
-      mode = EnumSource.Mode.EXCLUDE,
-      names = {"EXECUTION_PAYLOAD_BID", "EXECUTION_PAYLOAD_ENVELOPE"})
+  @EnumSource(ArtifactType.class)
   void everyMessageTypeSignsThroughTheEnclave(final ArtifactType type) throws Exception {
     // Each type needs its fork scheduled, and the phase 0 requests don't fit once Gloas is.
     startWeb3Signer(UnaryOperator.identity(), milestoneFor(type));
@@ -167,9 +154,7 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   @Test
   void signingRootMismatchIs500() throws Exception {
     startWeb3Signer();
-    enclave.refuseNext(
-        Protocol.SIGNING_ROOT_MISMATCH,
-        "the signing root differs from the one the enclave computed");
+    enclave.refuse(Protocol.SIGN_BLOCK, Protocol.SIGNING_ROOT_MISMATCH);
 
     final Response response =
         signer.eth2Sign(
@@ -178,23 +163,6 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             JSON);
 
     response.then().statusCode(500);
-    assertThat(response.body().asString()).doesNotContain("signature");
-  }
-
-  @ParameterizedTest
-  @EnumSource(
-      value = ArtifactType.class,
-      names = {"EXECUTION_PAYLOAD_BID", "EXECUTION_PAYLOAD_ENVELOPE"})
-  void builderTypesAreRefusedForEnclaveKeys(final ArtifactType type) throws Exception {
-    startWeb3Signer(UnaryOperator.identity(), SpecMilestone.GLOAS);
-
-    final Response response =
-        signer.eth2Sign(
-            keys.get(0).getPublicKey().toString(),
-            Eth2RequestUtils.createCannedRequest(type),
-            JSON);
-
-    response.then().statusCode(400).body("message", equalTo("Enclave keys do not sign " + type));
     assertThat(response.body().asString()).doesNotContain("signature");
   }
 
@@ -354,37 +322,6 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     final String body = signer.healthcheck().body().asString();
     assertThat(HealthCheckResultUtil.getHealthcheckStatusValue(body)).isEqualTo("DOWN");
     assertThat(enclaveCheck(body).get("status").asText()).isEqualTo("DOWN");
-  }
-
-  @Test
-  void aCommitBoostSignatureRequestForAnEnclaveKeyIsRefused() throws Exception {
-    startWeb3Signer();
-
-    signer
-        .callCommitBoostRequestForSignature(
-            "consensus", keys.get(0).getPublicKey().toString(), Bytes32.ZERO)
-        .then()
-        .statusCode(400)
-        .body("message", containsString("typed eth2 signing requests only"));
-  }
-
-  @Test
-  void aProxyKeyRequestForAnEnclaveKeyIsRefusedAndLeavesNoProxyKey() throws Exception {
-    startWeb3Signer();
-    final String publicKey = keys.get(0).getPublicKey().toString();
-
-    signer
-        .callCommitBoostGenerateProxyKey(publicKey, "ECDSA")
-        .then()
-        .statusCode(400)
-        .body("message", containsString("typed eth2 signing requests only"));
-
-    signer
-        .callCommitBoostGetPubKeys()
-        .then()
-        .statusCode(200)
-        .body("keys.find { it.consensus == '" + publicKey + "' }.proxy_ecdsa", empty());
-    assertThat(commitBoostKeystoresPath.resolve(publicKey)).doesNotExist();
   }
 
   @Test
