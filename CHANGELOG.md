@@ -1,12 +1,16 @@
 # Changelog
 
-## Next release
+## Unreleased
+### Security
+- Enclave signer: `web3signer enclave provision` sends a fresh nonce with each request for the enclave's evidence and refuses an attestation document that does not carry it, so it no longer asks AWS KMS for the data key with evidence from an earlier request. [#1359][PR_1359]
+
 ### Breaking Changes
 - Enclave signer: upgrade the enclave image together with Web3Signer. Until both are upgraded, every signature with an enclave key fails with 500. Key bundles don't change, so keys don't need sealing again. See `deployments/aws-nitro/README.md`. [#1327][issue_1327]
 
 ### Features Added
 - Enclave signer: the enclave signs only eth2 message types and computes the signing root itself, refusing a request whose root differs. A process on the instance can no longer get an arbitrary root signed, such as one for another domain. [#1327][issue_1327]
 
+[PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 [issue_1327]: https://github.com/Consensys-Incorporated/web3signer/issues/1327
 
 ---

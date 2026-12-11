@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.host.aws;
 
+import tech.pegasys.web3signer.enclave.host.EnclaveHostException;
 import tech.pegasys.web3signer.enclave.host.KeyBundle;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
@@ -204,13 +205,17 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
   }
 
   /**
-   * KMS verifies the attestation document and encrypts to the public key inside it, so the release
-   * key that travels beside the evidence is not used here.
+   * Checks that the attestation document carries {@code nonce}, then asks KMS to release the data
+   * key. The check reads bytes that KMS has not validated yet, but KMS releases only for these same
+   * bytes after verifying them (AWS signature, certificate chain, key policy): a document that
+   * fails KMS gets nothing either way. KMS encrypts to the public key inside the document, so the
+   * release key that travels beside the evidence is not used here.
    */
   @Override
-  public byte[] release(final KeyBundle.Dek dek, final Evidence evidence) {
+  public byte[] release(final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
     checkProvider(dek);
     checkEvidenceType(evidence);
+    checkNonce(evidence, nonce);
     final DecryptResponse response;
     try {
       response =
@@ -244,6 +249,14 @@ public final class AwsKmsKeyReleaseBroker implements KeyReleaseBroker {
       throw new IllegalStateException("KMS returned no CiphertextForRecipient");
     }
     return response.ciphertextForRecipient().asByteArray();
+  }
+
+  private static void checkNonce(final Evidence evidence, final byte[] nonce) {
+    final AttestationDocument document = AttestationDocument.parse(evidence.evidence());
+    if (!document.nonce().map(n -> Arrays.equals(n, nonce)).orElse(false)) {
+      throw new EnclaveHostException(
+          "The enclave's attestation document does not carry this provisioning's nonce");
+    }
   }
 
   private static boolean isEmpty(final SdkBytes bytes) {

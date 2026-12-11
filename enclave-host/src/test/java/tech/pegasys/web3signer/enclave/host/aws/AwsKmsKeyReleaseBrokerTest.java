@@ -24,6 +24,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import tech.pegasys.web3signer.enclave.host.EnclaveHostException;
 import tech.pegasys.web3signer.enclave.host.KeyBundle;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
@@ -315,14 +316,15 @@ class AwsKmsKeyReleaseBrokerTest {
                 .keyId(KEY_ARN)
                 .ciphertextForRecipient(SdkBytes.fromByteArray(new byte[] {0x30, (byte) 0x80}))
                 .build());
-    assertThat(broker.release(DEK, evidence(new byte[] {7, 7, 7}))).containsExactly(0x30, 0x80);
+    assertThat(broker.release(DEK, attested(), NONCE)).containsExactly(0x30, 0x80);
     final ArgumentCaptor<DecryptRequest> request = ArgumentCaptor.forClass(DecryptRequest.class);
     verify(kms).decrypt(request.capture());
     final DecryptRequest sent = request.getValue();
     assertThat(sent.ciphertextBlob().asByteArray()).containsExactly(1, 2, 3);
     assertThat(sent.encryptionContext()).isEqualTo(CONTEXT);
     assertThat(sent.keyId()).isEqualTo(KEY_ARN);
-    assertThat(sent.recipient().attestationDocument().asByteArray()).containsExactly(7, 7, 7);
+    assertThat(sent.recipient().attestationDocument().asByteArray())
+        .isEqualTo(attested().evidence());
     assertThat(sent.recipient().keyEncryptionAlgorithm())
         .isEqualTo(KeyEncryptionMechanism.RSAES_OAEP_SHA_256);
     assertThat(sent.dryRun()).isNull();
@@ -336,7 +338,7 @@ class AwsKmsKeyReleaseBrokerTest {
                 .plaintext(SdkBytes.fromByteArray(new byte[0]))
                 .ciphertextForRecipient(SdkBytes.fromByteArray(new byte[] {0x30}))
                 .build());
-    assertThat(broker.release(DEK, evidence(new byte[] {7}))).containsExactly(0x30);
+    assertThat(broker.release(DEK, attested(), NONCE)).containsExactly(0x30);
   }
 
   @Test
@@ -348,7 +350,7 @@ class AwsKmsKeyReleaseBrokerTest {
                 .plaintext(plaintext)
                 .ciphertextForRecipient(SdkBytes.fromByteArray(new byte[] {0x30}))
                 .build());
-    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {7})))
+    assertThatThrownBy(() -> broker.release(DEK, attested(), NONCE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage(
             "KMS returned the data key in plaintext although a recipient was given; aborting");
@@ -365,7 +367,7 @@ class AwsKmsKeyReleaseBrokerTest {
                 .ciphertextForRecipient(
                     ciphertext == null ? null : SdkBytes.fromByteArray(ciphertext))
                 .build());
-    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {7})))
+    assertThatThrownBy(() -> broker.release(DEK, attested(), NONCE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("KMS returned no CiphertextForRecipient");
   }
@@ -374,7 +376,7 @@ class AwsKmsKeyReleaseBrokerTest {
   void releaseExplainsAnAccessDeniedAndKeepsTheKmsMessage() {
     final KmsException denied = kmsError("AccessDeniedException");
     when(kms.decrypt(any(DecryptRequest.class))).thenThrow(denied);
-    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {7})))
+    assertThatThrownBy(() -> broker.release(DEK, attested(), NONCE))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("KMS refused to release the data key to the enclave")
         .hasMessageContaining("--debug-mode")
@@ -388,7 +390,7 @@ class AwsKmsKeyReleaseBrokerTest {
   void releasePassesOtherKmsErrorsThrough() {
     final KmsException notFound = kmsError("NotFoundException");
     when(kms.decrypt(any(DecryptRequest.class))).thenThrow(notFound);
-    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {7}))).isSameAs(notFound);
+    assertThatThrownBy(() -> broker.release(DEK, attested(), NONCE)).isSameAs(notFound);
   }
 
   @Test
@@ -568,7 +570,7 @@ class AwsKmsKeyReleaseBrokerTest {
                 .ciphertextForRecipient(SdkBytes.fromByteArray(new byte[] {0x30}))
                 .build());
     broker.assertEvidenceRequired(DEK);
-    broker.release(DEK, evidence(new byte[] {7}));
+    broker.release(DEK, attested(), NONCE);
     final ArgumentCaptor<DecryptRequest> requests = ArgumentCaptor.forClass(DecryptRequest.class);
     verify(kms, times(2)).decrypt(requests.capture());
     final DecryptRequest dryRun = requests.getAllValues().get(0);
@@ -631,7 +633,7 @@ class AwsKmsKeyReleaseBrokerTest {
     final KmsException noDetails =
         (KmsException) KmsException.builder().statusCode(500).message("no details").build();
     when(kms.decrypt(any(DecryptRequest.class))).thenThrow(noDetails);
-    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {7}))).isSameAs(noDetails);
+    assertThatThrownBy(() -> broker.release(DEK, attested(), NONCE)).isSameAs(noDetails);
   }
 
   @Test
@@ -678,7 +680,7 @@ class AwsKmsKeyReleaseBrokerTest {
   void refusesADataKeyFromAnotherProvider() {
     final KeyBundle.Dek devDek =
         new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), new byte[60]);
-    assertThatThrownBy(() -> broker.release(devDek, evidence(new byte[] {7})))
+    assertThatThrownBy(() -> broker.release(devDek, attested(), NONCE))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("The bundle was sealed with provider dev, but the aws-kms broker was given");
     assertThatThrownBy(() -> broker.assertEvidenceRequired(devDek))
@@ -690,7 +692,7 @@ class AwsKmsKeyReleaseBrokerTest {
   @Test
   void refusesEvidenceOfAnotherType() {
     final Evidence dev = new Evidence(Protocol.EVIDENCE_DEV, new byte[] {9}, new byte[] {9});
-    assertThatThrownBy(() -> broker.release(DEK, dev))
+    assertThatThrownBy(() -> broker.release(DEK, dev, NONCE))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("The aws-kms broker accepts evidence type 1, but the enclave produced type 0");
     verifyNoInteractions(kms);
@@ -785,5 +787,51 @@ class AwsKmsKeyReleaseBrokerTest {
     assertThatThrownBy(() -> AwsKmsKeyReleaseBroker.accountRootOf(arn))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Not a KMS key ARN: " + arn);
+  }
+
+  // ------------------------------------------------------------------ nonce
+
+  private static final byte[] NONCE = TestAttestationDocuments.filled(32, 0x11);
+  private static final byte[] USER_DATA = TestAttestationDocuments.filled(91, 0x22);
+
+  /**
+   * Evidence whose attestation document carries {@link #NONCE} and, as the enclave writes it, no
+   * user data.
+   */
+  private static Evidence attested() {
+    return evidence(TestAttestationDocuments.document(NONCE, null));
+  }
+
+  @Test
+  void releaseRefusesAnotherNonceOrNoneBeforeAskingKms() {
+    final String message =
+        "The enclave's attestation document does not carry this provisioning's nonce";
+    // differs in the last byte only, so that a comparison of a prefix does not pass
+    final byte[] otherNonce = NONCE.clone();
+    otherNonce[otherNonce.length - 1] ^= 1;
+    assertThatThrownBy(() -> broker.release(DEK, attested(), otherNonce))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(message);
+    // shorter and longer, with the same start
+    for (final byte[] documentNonce : List.of(Arrays.copyOf(NONCE, 31), Arrays.copyOf(NONCE, 33))) {
+      final Evidence other = evidence(TestAttestationDocuments.document(documentNonce, USER_DATA));
+      assertThatThrownBy(() -> broker.release(DEK, other, NONCE))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessage(message);
+    }
+    final Evidence noNonce = evidence(TestAttestationDocuments.document(null, USER_DATA));
+    assertThatThrownBy(() -> broker.release(DEK, noNonce, NONCE))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(message);
+    // evidence from an earlier request never gets a data key released
+    verifyNoInteractions(kms);
+  }
+
+  @Test
+  void releaseRefusesADocumentThatDoesNotParseBeforeAskingKms() {
+    assertThatThrownBy(() -> broker.release(DEK, evidence(new byte[] {1, 2}), NONCE))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Cannot read the attestation document");
+    verifyNoInteractions(kms);
   }
 }
