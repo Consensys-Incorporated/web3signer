@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.core.JsonParser;
@@ -101,6 +102,7 @@ public class InterchangeV5Importer {
       }
 
       final ArrayNode dataNode = rootNode.withArray("data");
+      final AtomicInteger failures = new AtomicInteger();
       IntStream.range(0, dataNode.size())
           .parallel()
           .forEach(
@@ -112,12 +114,21 @@ public class InterchangeV5Importer {
                         importValidator(h, validatorNode, pubkeys);
                       });
                 } catch (final Exception e) {
+                  failures.incrementAndGet();
                   LOG.error(
                       "Failed importing slashing protection data for validator {} caused by:{}",
                       i,
                       e.getMessage());
                 }
               });
+
+      // The keys of a filtered import are about to be activated, so their slashing protection data
+      // must not be lost: report the failure instead of importing the keys without it.
+      if (pubkeys.isPresent() && failures.get() > 0) {
+        throw new IllegalArgumentException(
+            String.format(
+                "Failed importing slashing protection data for %d validator(s)", failures.get()));
+      }
     }
   }
 
