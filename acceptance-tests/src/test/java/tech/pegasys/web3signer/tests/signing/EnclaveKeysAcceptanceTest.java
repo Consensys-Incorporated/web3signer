@@ -35,6 +35,8 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -46,11 +48,13 @@ import java.util.stream.StreamSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.restassured.response.Response;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.tuweni.bytes.Bytes32;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -78,6 +82,9 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
   private final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(3);
   private final BLSKeyPair fileKey = BLSTestUtil.randomKeyPair(0);
   private FakeEnclaveSigner enclave;
+
+  @TempDir private Path commitBoostKeystoresPath;
+  @TempDir private Path commitBoostPasswordDir;
 
   @BeforeEach
   void setup() {
@@ -115,7 +122,11 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             .withMode("eth2")
             .withNetwork(Eth2Network.MINIMAL.configName())
             .withEnclaveSignerAddress(enclave.address().toString())
-            .withSigningExtEnabled(true);
+            .withSigningExtEnabled(true)
+            .withCommitBoostParameters(
+                Pair.of(
+                    commitBoostKeystoresPath,
+                    Files.writeString(commitBoostPasswordDir.resolve("password.txt"), "password")));
     setForkEpochsAndStartSigner(configure.apply(builder), milestone);
   }
 
@@ -300,6 +311,29 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
         .then()
         .statusCode(400)
         .body("message", containsString("typed eth2 signing requests only"));
+  }
+
+  @Test
+  void commitBoostLeavesOutEnclaveKeys() throws Exception {
+    startWeb3Signer();
+    final String publicKey = keys.get(0).getPublicKey().toString();
+
+    signer
+        .callCommitBoostGetPubKeys()
+        .then()
+        .statusCode(200)
+        .body("keys.consensus", containsInAnyOrder(fileKey.getPublicKey().toString()));
+    signer
+        .callCommitBoostRequestForSignature("consensus", publicKey, Bytes32.ZERO)
+        .then()
+        .statusCode(404)
+        .body("message", equalTo("Unknown pubkey"));
+    signer
+        .callCommitBoostGenerateProxyKey(publicKey, "ECDSA")
+        .then()
+        .statusCode(404)
+        .body("message", equalTo("Unknown pubkey"));
+    assertThat(commitBoostKeystoresPath.resolve(publicKey)).doesNotExist();
   }
 
   @Test

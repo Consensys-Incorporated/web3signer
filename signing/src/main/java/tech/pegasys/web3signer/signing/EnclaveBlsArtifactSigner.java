@@ -66,6 +66,11 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
     throw new UnsupportedOperationException("Enclave keys sign typed eth2 signing requests only");
   }
 
+  @Override
+  public boolean signsAnyMessage() {
+    return false;
+  }
+
   /**
    * Signs a typed request. The enclave computes the signing root itself and refuses a request whose
    * root differs.

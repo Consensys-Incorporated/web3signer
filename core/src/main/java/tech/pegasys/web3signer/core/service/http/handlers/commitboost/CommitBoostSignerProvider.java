@@ -17,6 +17,8 @@ import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.apache.tuweni.bytes.Bytes32;
 
@@ -45,7 +47,7 @@ public class CommitBoostSignerProvider {
    */
   public boolean isSignerAvailable(final String identifier, final CommitBoostSignRequestType type) {
     return switch (type) {
-      case CONSENSUS -> artifactSignerProvider.availableIdentifiers().contains(identifier);
+      case CONSENSUS -> consensusSigner(identifier).isPresent();
       case PROXY_BLS, PROXY_ECDSA -> artifactSignerProvider.getProxySigner(identifier).isPresent();
     };
   }
@@ -63,10 +65,22 @@ public class CommitBoostSignerProvider {
       final String identifier, final CommitBoostSignRequestType type, final Bytes32 signingRoot) {
     final Optional<ArtifactSigner> optionalArtifactSigner =
         type == CommitBoostSignRequestType.CONSENSUS
-            ? artifactSignerProvider.getSigner(identifier)
+            ? consensusSigner(identifier)
             : artifactSignerProvider.getProxySigner(identifier);
 
     return optionalArtifactSigner.map(signer -> signer.sign(signingRoot).asHex());
+  }
+
+  /** The consensus public keys commit-boost can sign with. */
+  public Set<String> consensusIdentifiers() {
+    return artifactSignerProvider.availableIdentifiers().stream()
+        .filter(identifier -> consensusSigner(identifier).isPresent())
+        .collect(Collectors.toSet());
+  }
+
+  // commit-boost signs raw roots, which an enclave key refuses
+  private Optional<ArtifactSigner> consensusSigner(final String identifier) {
+    return artifactSignerProvider.getSigner(identifier).filter(ArtifactSigner::signsAnyMessage);
   }
 
   /**
