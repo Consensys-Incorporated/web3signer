@@ -101,8 +101,8 @@ class EnclaveSignRequestMapperTest {
                 ? TestSpecFactory.createMinimal(milestone)
                 : TestSpecFactory.createMainnet(milestone);
         for (final ArtifactType type : typesAt(milestone)) {
-          // the object's epoch is at the fork, then one before it
-          for (final UInt64 forkEpoch : List.of(EPOCH, EPOCH.plus(1))) {
+          // the object's epoch is after the fork, at it, then one before it
+          for (final UInt64 forkEpoch : List.of(EPOCH.minus(1), EPOCH, EPOCH.plus(1))) {
             arguments.add(
                 Arguments.of(
                     Named.of(network + " " + milestone, spec), type, forkEpoch, milestone));
@@ -163,6 +163,20 @@ class EnclaveSignRequestMapperTest {
     assertThat(Bytes.wrap(request.pubKey())).isEqualTo(PUB_KEY);
     assertThat(Bytes.wrap(request.signingRoot())).isEqualTo(expectedRoot);
     assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isEqualTo(expectedRoot);
+  }
+
+  @Test
+  void theRequestCarriesTheHandlersSigningRootUnchanged() {
+    final Spec spec = TestSpecFactory.createMinimal(SpecMilestone.DENEB);
+    final Eth2SigningRequestBody body =
+        new Requests(spec, SpecMilestone.DENEB, EPOCH).create(ATTESTATION);
+    final Bytes otherRoot = Bytes32.fromHexStringLenient("0x01");
+
+    final SignRequest request = new EnclaveSignRequestMapper(spec).map(body, PUB_KEY, otherRoot);
+
+    // the enclave checks this root against its own, so the mapper must not fill in its own
+    assertThat(Bytes.wrap(request.signingRoot())).isEqualTo(otherRoot);
+    assertThat(Bytes.wrap(SignRequests.computeSigningRoot(request))).isNotEqualTo(otherRoot);
   }
 
   @Test
@@ -264,7 +278,8 @@ class EnclaveSignRequestMapperTest {
     assertThat(forks.size()).isGreaterThan(5);
     for (final tech.pegasys.teku.spec.datastructures.state.Fork fork : forks) {
       final ForkInfo forkInfo = new ForkInfo(new Fork(fork), GVR);
-      final List<UInt64> epochs = new ArrayList<>(List.of(UInt64.ZERO, fork.getEpoch()));
+      final List<UInt64> epochs =
+          new ArrayList<>(List.of(UInt64.ZERO, fork.getEpoch(), fork.getEpoch().plus(1)));
       if (fork.getEpoch().isGreaterThan(UInt64.ZERO)) {
         epochs.add(fork.getEpoch().minus(1));
       }

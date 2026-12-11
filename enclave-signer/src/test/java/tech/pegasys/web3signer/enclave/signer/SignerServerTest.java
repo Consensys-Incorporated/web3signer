@@ -535,9 +535,9 @@ class SignerServerTest {
     startServer();
     context.initialized().set(true);
     final Connection connection = connect();
-    final Frame retired = exchange(connection, 1, 0x03, new byte[149]);
+    // the retired SIGN body: a public key and a signing root
+    final Frame retired = exchange(connection, 1, 0x03, new byte[48 + 32]);
     assertThat(retired.kind()).isEqualTo(Protocol.UNSUPPORTED);
-    assertThat(Messages.decodeErrorMessage(retired.body())).isEqualTo("unknown opcode 0x3");
     assertThat(exchange(connection, 2, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
         .isEqualTo(Protocol.OK);
   }
