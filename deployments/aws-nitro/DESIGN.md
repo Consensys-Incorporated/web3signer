@@ -13,7 +13,7 @@ What you get:
 | Only the enclave image you approved can open the keys | KMS hands out the key that opens your keys only to an enclave that proves, with a document signed by AWS, that it runs the image named in the KMS key policy. The answer is encrypted to a key that exists only inside that enclave. |
 | An enclave started in debug mode gets nothing | Debug mode makes the enclave report a measurement of all zeros, which the key policy does not accept. |
 | Only one instance can open the keys | The key policy also names the instance id (PCR4). A second instance started from the same image, for example a replacement with its own slashing database, gets nothing until the policy is moved to it, so two instances never sign with the same keys. |
-| Only Web3Signer can use the keys in the enclave | Every connection to the enclave is TLS with a client certificate. The bundle names Web3Signer's client certificate, and once the enclave has installed it, the enclave admits no connection with any other certificate. That holds for a client certificate sealed as the trust certificate; a CA sealed instead admits every client certificate it issued ([how](#the-connection-to-the-enclave)). Web3Signer talks only to the enclave key that the enclave's attestation document carries. |
+| Only Web3Signer can use the keys in the enclave | Every connection to the enclave is TLS with a client certificate. The bundle names Web3Signer's client certificate, and once the enclave has installed it, the enclave admits no connection with any other certificate. That holds for a client certificate sealed as the trust certificate; a CA sealed instead admits every client certificate it issued ([how](#the-connection-to-the-enclave)). Web3Signer signs only through the enclave key that the enclave's attestation document carries. |
 
 What you do not get:
 
@@ -36,16 +36,13 @@ What you do not get:
 flowchart LR
   VC[Validator client] -- "HTTPS, Web3Signer API" --> W3S
   subgraph PARENT["Parent EC2 instance: untrusted for key custody"]
-    W3S["Web3Signer eth2<br/>HTTP, signing roots, slashing protection"]
-    PROV["web3signer enclave provision<br/>one-shot, ciphertext only"]
+    W3S["Web3Signer eth2<br/>HTTP, signing roots, slashing protection,<br/>provisions the enclave"]
   end
   subgraph ENC["Nitro Enclave: measured image, no network"]
     SIG["Enclave signer, Java 25<br/>key table, blst through FFM"]
   end
-  W3S -- "vsock 16:5000, TLS<br/>STATUS, GET_PUBLIC_KEYS, SIGN" --> SIG
-  PROV -- "vsock 16:5000, TLS<br/>STATUS, GET_EVIDENCE, UNWRAP_DEK, LOAD_TRUST, LOAD_KEYS" --> SIG
-  PROV -. "enclave TLS key, a file" .-> W3S
-  PROV -- "kms:Decrypt with Recipient" --> KMS[(AWS KMS)]
+  W3S -- "vsock 16:5000, TLS<br/>STATUS, GET_PUBLIC_KEYS, SIGN<br/>GET_EVIDENCE, UNWRAP_DEK, LOAD_TRUST, LOAD_KEYS" --> SIG
+  W3S -- "kms:Decrypt with Recipient" --> KMS[(AWS KMS)]
   W3S -- "JDBC, TLS" --> DB[(PostgreSQL)]
 ```
 
@@ -62,10 +59,16 @@ flowchart LR
 - **Trust certificate**: the certificate that names who may use the keys: Web3Signer's client
   certificate, or a CA that issues it.
 
-Sealing runs once, on your own machine. Provisioning runs after every enclave start: the enclave
-proves its image to KMS through the instance, receives the data key and loads the bundle.
-Web3Signer then asks the enclave for its public keys and sends it a signing root per request,
-checking slashing protection as today.
+Sealing runs once, on your own machine. Provisioning runs after every enclave start, and Web3Signer
+does it: it asks the enclave for its status every 5 s, and when the enclave runs a boot it has not
+provisioned, it has the enclave prove its image to KMS, KMS releases the data key to the enclave,
+and Web3Signer loads the bundle. It then asks the enclave for its public keys and sends it a
+signing root per request, checking slashing protection as today.
+
+`run-enclave.sh` and `web3signer-enclave.service` only start the enclave and start it again when it
+stops. They never touch the bundle, KMS or a client certificate, so the enclave unit needs no
+keystore and no Java: everything that holds a credential runs in Web3Signer, as user `web3signer`,
+with the instance role.
 
 Where each secret exists:
 
@@ -75,22 +78,24 @@ Where each secret exists:
 | Data key | In memory, during sealing only | Wrapped by KMS, then encrypted to the enclave | Plaintext, in memory, from provisioning until its last key batch is loaded |
 | AWS credentials | Your own | The instance role | None |
 | Web3Signer's TLS client key | None, only its certificate | In `/etc/web3signer/enclave-client.p12`, readable by `web3signer` | None |
-| The enclave's TLS key | None | Its public key, in `/var/lib/web3signer/enclave-public-key.pem` | Plaintext, in memory, new at every start |
+| The enclave's TLS key | None | Its public key, in Web3Signer's memory | Plaintext, in memory, new at every start |
 
 ## The connection to the enclave
 
-Web3Signer and `provision` reach the enclave over vsock, and every connection is TLS 1.3 with a
-client certificate. One check runs in each direction.
+Web3Signer reaches the enclave over vsock, and every connection is TLS 1.3 with a client
+certificate. One check runs in each direction.
 
 **Which enclave Web3Signer talks to.** The enclave makes a new TLS key at every start, in a
 self-signed X.509 v3 certificate, and puts its public key into its attestation document, together
-with a nonce that `provision` sends. Before it asks KMS for the data key, `provision` checks that
-the document carries its nonce and the key of its own TLS connection; KMS then checks the document
-before it releases the data key to the enclave. `provision` writes that key to
-`/var/lib/web3signer/enclave-public-key.pem` once every key is in. Web3Signer accepts no other
-enclave key, its health check included, and reads the file again for every new connection, so it
-follows an enclave restart without a restart of its own. `web3signer enclave status` accepts any
-enclave key, since the status is not secret, so it can succeed while the health check is DOWN.
+with a nonce that Web3Signer sends. Before it asks KMS for the data key, Web3Signer checks that the
+document carries its nonce and the key of its own TLS connection; KMS then checks the document
+before it releases the data key to the enclave. Web3Signer keeps that key in memory and its signing
+connections accept no other, so after an enclave restart they connect only once Web3Signer has
+provisioned the new enclave. Its health check asks for the status over such a connection too. The
+status requests of its monitor, and `web3signer enclave status`, accept any enclave key: a false
+answer can only start a provisioning, which checks the evidence, or hold one back. So
+`enclave status` can succeed while the health check is DOWN. A Web3Signer restart provisions once
+more to learn the key again: one KMS release, and every key counts as a duplicate.
 
 **Who may use the keys.** The bundle carries a trust certificate, authenticated under the data
 key, so only whoever sealed the bundle chose it.
@@ -101,7 +106,7 @@ key, so only whoever sealed the bundle chose it.
 - `LOAD_TRUST` installs the trust certificate only if its tag verifies under the data key that the
   same connection unwrapped, it is valid, and it accepts that connection's own client certificate.
   The enclave then closes every other connection opened before the install, then answers the
-  installing connection and closes it too. `provision` reconnects and checks that the enclave
+  installing connection and closes it too. Web3Signer reconnects and checks that the enclave
   presents the same attested TLS key before it loads keys.
 - From then on the TLS handshake admits only a client certificate that the trust certificate
   accepts, checked when the connection opens:
@@ -137,18 +142,18 @@ closed connection discards only the keys that connection had not stored yet.
 
 **A stuck enclave ends.** A request that runs longer than 30 s (5 min for loading keys) halts the
 signer, as running out of memory or a failed accept loop does. The enclave then stops, the unit
-starts a new one and provisions it.
+starts a new one, and Web3Signer provisions it.
 
 What it does not stop:
 
 - Root on the instance can read Web3Signer's keystore and use the keys as Web3Signer does.
 - Before a trust certificate is installed, any local process can reach the enclave. After an
   enclave restart, one that provisions a bundle of its own first, sealed for another certificate,
-  blocks yours until the next restart: `provision` reports that the enclave does not accept its
+  blocks yours until the next restart: Web3Signer reports that the enclave does not accept its
   client certificate (or `TRUST_REJECTED`, when that other trust certificate happens to accept
   Web3Signer's). That is an outage, never use of your keys.
 - `STATUS` answers every admitted connection: the number of keys, whether a trust certificate is
-  installed, the boot id and the version are not secret, and `web3signer.service` waits on it.
+  installed, the boot id and the version are not secret.
 
 ## The key policy
 
@@ -221,7 +226,7 @@ Copy `debug.bundle.json` to your home directory on the instance. There, install 
 services and start the debug enclave with its console:
 
 ```bash
-sudo install -m 0644 ~/debug.bundle.json /etc/web3signer-enclave/
+sudo install -m 0640 -o root -g web3signer ~/debug.bundle.json /etc/web3signer/
 sudo systemctl stop web3signer web3signer-enclave
 nitro-cli run-enclave --enclave-name "$ENCLAVE_NAME" --eif-path "$EIF" \
   --cpu-count 2 --memory 1024 --enclave-cid 16 --debug-mode --attach-console
@@ -231,7 +236,7 @@ In a second terminal, load the throwaway keys:
 
 ```bash
 sudo -u web3signer $W3S enclave provision --address=$ENCLAVE \
-  --bundle=/etc/web3signer-enclave/debug.bundle.json "${PROVISION_TLS[@]}"
+  --bundle=/etc/web3signer/debug.bundle.json "${ENCLAVE_TLS[@]}"
 ```
 
 When you are done, stop the debug enclave yourself. The service runs as another user, so it cannot
@@ -257,4 +262,5 @@ Measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 keys in the e
   left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
 - The enclave accepted connections about 2.3 s after `nitro-cli run-enclave` started. Provisioning
   10,000 keys took about 2 s; after `systemctl restart web3signer-enclave` the keys were back about
-  8 s later.
+  8 s later. That was measured when the enclave unit provisioned the enclave itself; Web3Signer adds
+  up to one status interval, 5 s.
