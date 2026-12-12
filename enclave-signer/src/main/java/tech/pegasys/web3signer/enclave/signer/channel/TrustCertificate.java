@@ -31,7 +31,9 @@ import java.security.cert.CertificateParsingException;
 import java.security.cert.PKIXParameters;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
+import java.time.Clock;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -56,15 +58,29 @@ import javax.crypto.spec.SecretKeySpec;
  * </ul>
  *
  * <p>The trust certificate itself must be valid at every check too. Validity is checked against the
- * enclave clock, which the Nitro hypervisor sets. Rejection reasons are fixed text: they reach the
- * host and the enclave log.
+ * enclave clock, which the Nitro hypervisor sets, read once per check, so that the trust
+ * certificate and the client certificate are valid at the same instant. A key usage extension that
+ * does not parse is refused, never taken as absent. Rejection reasons are fixed text: they reach
+ * the host and the enclave log.
  */
 public final class TrustCertificate {
   private static final int TAG_BITS = Protocol.TRUST_TAG_SIZE * 8;
   private static final int DIGITAL_SIGNATURE = 0;
   private static final int KEY_CERT_SIGN = 5;
+  private static final String KEY_USAGE_OID = "2.5.29.15";
 
   private final AtomicReference<X509Certificate> installed = new AtomicReference<>();
+  private final Clock clock;
+
+  /** Checks validity on the system clock. */
+  public TrustCertificate() {
+    this(Clock.systemUTC());
+  }
+
+  /** Checks validity on {@code clock}. */
+  TrustCertificate(final Clock clock) {
+    this.clock = clock;
+  }
 
   public boolean isInstalled() {
     return installed.get() != null;
@@ -78,17 +94,21 @@ public final class TrustCertificate {
    *     does not accept it is refused, so that its provisioner can reconnect after the install
    * @return true when this call installed the certificate, false when it was installed already
    * @throws TrustRejectedException when the tag does not verify, the certificate does not parse, is
-   *     not valid now, is a CA that may not sign certificates or does not accept {@code client}, or
-   *     another certificate is installed
+   *     not valid now, has a key usage that cannot be read, is a CA that may not sign certificates
+   *     or does not accept {@code client}, or another certificate is installed
    */
   public boolean load(final SealedTrust sealed, final byte[] dek, final X509Certificate client)
       throws TrustRejectedException {
     final byte[] der = sealed.certificate();
     verifyTag(sealed.nonce(), sealed.tag(), der, dek);
     final X509Certificate certificate = parse(der);
-    final String invalid = validity(certificate);
+    final Date now = now();
+    final String invalid = validity(certificate, now);
     if (invalid != null) {
       throw new TrustRejectedException(invalid);
+    }
+    if (hasUnreadableKeyUsage(certificate)) {
+      throw new TrustRejectedException("the trust certificate has a key usage that cannot be read");
     }
     final boolean ca = isCa(certificate);
     final boolean[] keyUsage = certificate.getKeyUsage();
@@ -101,7 +121,7 @@ public final class TrustCertificate {
     if (current != null && !current.equals(certificate)) {
       throw new TrustRejectedException("another trust certificate is installed");
     }
-    final String rejection = rejection(certificate, client);
+    final String rejection = rejection(certificate, client, now);
     if (rejection != null) {
       throw new TrustRejectedException(
           "the trust certificate does not accept the client certificate of this connection: "
@@ -129,12 +149,16 @@ public final class TrustCertificate {
    */
   public String rejection(final X509Certificate client) {
     final X509Certificate anchor = installed.get();
-    return anchor == null ? null : rejection(anchor, client);
+    return anchor == null ? null : rejection(anchor, client, now());
   }
 
-  /** Why {@code anchor} does not accept {@code client}, or null when it does. */
-  private static String rejection(final X509Certificate anchor, final X509Certificate client) {
-    final String anchorInvalid = validity(anchor);
+  /**
+   * Why {@code anchor} does not accept {@code client} at {@code now}, or null when it does. Both
+   * certificates are checked at the same instant.
+   */
+  private String rejection(
+      final X509Certificate anchor, final X509Certificate client, final Date now) {
+    final String anchorInvalid = validity(anchor, now);
     if (anchorInvalid != null) {
       return anchorInvalid;
     }
@@ -147,31 +171,47 @@ public final class TrustCertificate {
     if (!allowsClientAuthentication(client)) {
       return "client certificate does not allow TLS client authentication (extended key usage)";
     }
+    if (hasUnreadableKeyUsage(client)) {
+      return "client certificate has a key usage that cannot be read";
+    }
     final boolean[] keyUsage = client.getKeyUsage();
     if (keyUsage != null && !keyUsage[DIGITAL_SIGNATURE]) {
       return "client certificate key usage does not allow digital signatures";
     }
     try {
-      client.checkValidity();
+      client.checkValidity(now);
     } catch (final CertificateExpiredException e) {
       return "client certificate has expired";
     } catch (final CertificateNotYetValidException e) {
       return "client certificate is not valid yet";
     }
-    if (!issuedBy(client, anchor)) {
+    if (!issuedBy(client, anchor, now)) {
       return "client certificate is not issued by the trust certificate";
     }
     return null;
+  }
+
+  private Date now() {
+    return Date.from(clock.instant());
   }
 
   private static boolean isCa(final X509Certificate certificate) {
     return certificate.getBasicConstraints() >= 0;
   }
 
-  /** Why the trust certificate is not valid now, or null when it is. */
-  private static String validity(final X509Certificate trust) {
+  /**
+   * Whether {@code certificate} has a key usage extension that the JDK could not parse: {@link
+   * X509Certificate#getKeyUsage} then returns null, as for no extension at all.
+   */
+  private static boolean hasUnreadableKeyUsage(final X509Certificate certificate) {
+    return certificate.getKeyUsage() == null
+        && certificate.getExtensionValue(KEY_USAGE_OID) != null;
+  }
+
+  /** Why the trust certificate is not valid at {@code now}, or null when it is. */
+  private static String validity(final X509Certificate trust, final Date now) {
     try {
-      trust.checkValidity();
+      trust.checkValidity(now);
       return null;
     } catch (final CertificateExpiredException e) {
       return "the trust certificate has expired";
@@ -190,10 +230,12 @@ public final class TrustCertificate {
   }
 
   /** Whether {@code ca} issued {@code certificate} directly: a PKIX path of one under it. */
-  private static boolean issuedBy(final X509Certificate certificate, final X509Certificate ca) {
+  private static boolean issuedBy(
+      final X509Certificate certificate, final X509Certificate ca, final Date now) {
     try {
       final PKIXParameters parameters = new PKIXParameters(Set.of(new TrustAnchor(ca, null)));
       parameters.setRevocationEnabled(false);
+      parameters.setDate(now);
       CertPathValidator.getInstance("PKIX")
           .validate(
               CertificateFactory.getInstance("X.509").generateCertPath(List.of(certificate)),

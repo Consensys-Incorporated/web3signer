@@ -55,7 +55,8 @@ import java.util.Arrays;
  * calls answer {@code NOT_INITIALIZED} and {@code LOAD_KEYS} answers {@code INVALID_STATE}. Once a
  * trust certificate is installed it is closed at its next request, without an answer. A connection
  * accepted afterwards passed a handshake against the trust certificate: it is <b>trusted</b> and
- * may call everything.
+ * may call everything. Its client certificate is checked against the trust certificate again before
+ * its first request, since a resumed TLS session skips the handshake's check.
  *
  * <p>Data keys: {@code GET_EVIDENCE} leaves a release key pending on the connection, for a single
  * {@code UNWRAP_DEK}, whose data key stays pending in turn. {@code LOAD_TRUST} checks the trust
@@ -64,7 +65,7 @@ import java.util.Arrays;
  * new {@code GET_EVIDENCE} or the end of the connection discards its pending keys, never the stored
  * one. {@code LOAD_KEYS} opens its entries with the stored key, and the last one of a provisioning
  * deletes it, whatever its outcome. The {@code LOAD_TRUST} that installs the trust certificate
- * closes every untrusted connection once its answer is sent, its own included.
+ * closes every other untrusted connection before its answer is sent, and its own after.
  *
  * <p>Error messages go to the host: they never depend on secret data, and every unwrap failure gets
  * the same one.
@@ -102,7 +103,7 @@ final class ConnectionHandler {
   private final SignerContext context;
   private final X509Certificate clientCertificate;
   private final boolean trusted;
-  private final Runnable closeUntrustedConnections;
+  private final Runnable closeOtherUntrustedConnections;
   private final Watchdog watchdog;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. */
@@ -118,8 +119,8 @@ final class ConnectionHandler {
    * @param clientCertificate the certificate the client presented in the TLS handshake
    * @param trusted whether a trust certificate was installed before the handshake began, so that
    *     the handshake checked {@code clientCertificate} against it
-   * @param closeUntrustedConnections closes every connection of the signer accepted before the
-   *     trust certificate was installed, this one included
+   * @param closeOtherUntrustedConnections closes every connection of the signer accepted before the
+   *     trust certificate was installed, except this one
    * @param watchdog records when each request starts and ends
    */
   ConnectionHandler(
@@ -127,13 +128,13 @@ final class ConnectionHandler {
       final SignerContext context,
       final X509Certificate clientCertificate,
       final boolean trusted,
-      final Runnable closeUntrustedConnections,
+      final Runnable closeOtherUntrustedConnections,
       final Watchdog watchdog) {
     this.connection = connection;
     this.context = context;
     this.clientCertificate = clientCertificate;
     this.trusted = trusted;
-    this.closeUntrustedConnections = closeUntrustedConnections;
+    this.closeOtherUntrustedConnections = closeOtherUntrustedConnections;
     this.watchdog = watchdog;
   }
 
@@ -152,10 +153,22 @@ final class ConnectionHandler {
 
   /**
    * Runs until the peer closes, or until this connection must end: it is untrusted and a trust
-   * certificate is installed, or its LOAD_TRUST installed one. An I/O error or a frame with an
-   * impossible length ends it with an exception.
+   * certificate is installed, or its LOAD_TRUST installed one, or it is trusted and the trust
+   * certificate does not accept its client certificate. An I/O error or a frame with an impossible
+   * length ends it with an exception.
    */
   void run() throws IOException {
+    if (trusted) {
+      // a resumed TLS session skips the handshake's trust manager: check again, whatever the
+      // session ticket settings
+      final String rejection = context.trust().rejection(clientCertificate);
+      if (rejection != null) {
+        Log.warn(
+            "closed a connection whose client certificate the trust certificate does not accept: "
+                + rejection);
+        return;
+      }
+    }
     try (Watchdog.Slot slot = watchdog.register()) {
       while (true) {
         final Frame request;
@@ -177,12 +190,10 @@ final class ConnectionHandler {
         }
         final Frame response = new Frame(request.requestId(), reply.result(), reply.body());
         if (installedTrust) {
-          // the answer first; then every untrusted connection ends, and clients reconnect
-          try {
-            Frames.write(connection, response);
-          } finally {
-            closeUntrustedConnections.run();
-          }
+          // every other untrusted connection ends first, so that none waits on this answer; then
+          // the answer, and this connection ends too. Clients reconnect.
+          closeOtherUntrustedConnections.run();
+          Frames.write(connection, response);
           return;
         }
         Frames.write(connection, response);
@@ -348,24 +359,28 @@ final class ConnectionHandler {
     if (pendingDataKey == null) {
       return Reply.refused(Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
     }
-    final SealedTrust sealed = Messages.decodeLoadTrustRequest(body);
-    // stored or discarded, whatever the outcome
+    // stored or discarded, whatever the outcome, a malformed request and an Error included
     final byte[] dek = pendingDataKey;
     pendingDataKey = null;
-    final boolean installed;
+    boolean stored = false;
     try {
-      installed = context.trust().load(sealed, dek, clientCertificate);
-    } catch (final TrustRejectedException e) {
-      Arrays.fill(dek, (byte) 0);
-      Log.warn("trust certificate rejected: " + e.getMessage());
-      return Reply.refused(Protocol.TRUST_REJECTED, e.getMessage());
-    } catch (final RuntimeException e) {
-      Arrays.fill(dek, (byte) 0);
-      throw e;
+      final SealedTrust sealed = Messages.decodeLoadTrustRequest(body);
+      final boolean installed;
+      try {
+        installed = context.trust().load(sealed, dek, clientCertificate);
+      } catch (final TrustRejectedException e) {
+        Log.warn("trust certificate rejected: " + e.getMessage());
+        return Reply.refused(Protocol.TRUST_REJECTED, e.getMessage());
+      }
+      context.dataKey().store(dek);
+      stored = true;
+      installedTrust = installed;
+      return Reply.ok(Messages.encodeLoadTrustResponse());
+    } finally {
+      if (!stored) {
+        Arrays.fill(dek, (byte) 0);
+      }
     }
-    context.dataKey().store(dek);
-    installedTrust = installed;
-    return Reply.ok(Messages.encodeLoadTrustResponse());
   }
 
   private Reply loadKeys(final byte[] body) throws IOException {

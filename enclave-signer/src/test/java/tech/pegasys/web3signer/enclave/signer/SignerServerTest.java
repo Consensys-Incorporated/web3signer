@@ -760,7 +760,8 @@ class SignerServerTest {
     assertThat(exchange(after, 2, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
         .isEqualTo(Protocol.OK);
 
-    server.closeUntrustedConnections();
+    // as an installer whose connection is gone
+    server.closeUntrustedConnections(null);
     try {
       assertThat(before.read(new byte[1], 0, 1)).isEqualTo(-1);
     } catch (final SocketTimeoutException e) {

@@ -44,7 +44,7 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--tls-keystore-file",
       description =
-          "PKCS#12 keystore with a client certificate: the enclave signer admits only"
+          "PKCS#12 or JKS keystore with a client certificate: the enclave signer admits only"
               + " connections with one, and once provisioned only one its trust certificate"
               + " accepts.",
       paramLabel = "<FILE>")

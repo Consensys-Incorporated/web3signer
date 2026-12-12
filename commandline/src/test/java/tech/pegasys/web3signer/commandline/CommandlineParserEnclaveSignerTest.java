@@ -19,6 +19,7 @@ import tech.pegasys.web3signer.CmdlineHelpers;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
+import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -40,8 +41,9 @@ class CommandlineParserEnclaveSignerTest {
       " --Xenclave-signer-tls-keystore-file=" + FILES.keyStore();
   private static final String PASSWORD_OPTION =
       " --Xenclave-signer-tls-keystore-password-file=" + FILES.keyStorePasswordFile();
+  private static final Path PUBLIC_KEY_FILE = TestEnclaveSignerParameters.enclavePublicKeyFile();
   private static final String PUBLIC_KEY_OPTION =
-      " --Xenclave-signer-public-key-file=" + FILES.enclavePublicKeyFile();
+      " --Xenclave-signer-public-key-file=" + PUBLIC_KEY_FILE;
   private static final String TLS_OPTIONS = KEYSTORE_OPTION + PASSWORD_OPTION + PUBLIC_KEY_OPTION;
 
   private final StringWriter commandOutput = new StringWriter();
@@ -95,7 +97,7 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(parameters.getRequestTimeoutMillis()).isEqualTo(500);
     assertThat(parameters.getTlsKeyStoreFile()).isEqualTo(FILES.keyStore());
     assertThat(parameters.getTlsKeyStorePasswordFile()).isEqualTo(FILES.keyStorePasswordFile());
-    assertThat(parameters.getEnclavePublicKeyFile()).isEqualTo(FILES.enclavePublicKeyFile());
+    assertThat(parameters.getEnclavePublicKeyFile()).isEqualTo(PUBLIC_KEY_FILE);
   }
 
   @Test
@@ -128,7 +130,7 @@ class CommandlineParserEnclaveSignerTest {
                 + "\"\neth2.Xenclave-signer-tls-keystore-password-file: \""
                 + FILES.keyStorePasswordFile()
                 + "\"\neth2.Xenclave-signer-public-key-file: \""
-                + FILES.enclavePublicKeyFile()
+                + PUBLIC_KEY_FILE
                 + "\"\n");
 
     assertThat(
@@ -142,7 +144,7 @@ class CommandlineParserEnclaveSignerTest {
     assertThat(parameters.getRequestTimeoutMillis()).isEqualTo(750);
     assertThat(parameters.getTlsKeyStoreFile()).isEqualTo(FILES.keyStore());
     assertThat(parameters.getTlsKeyStorePasswordFile()).isEqualTo(FILES.keyStorePasswordFile());
-    assertThat(parameters.getEnclavePublicKeyFile()).isEqualTo(FILES.enclavePublicKeyFile());
+    assertThat(parameters.getEnclavePublicKeyFile()).isEqualTo(PUBLIC_KEY_FILE);
   }
 
   @Test
@@ -156,8 +158,7 @@ class CommandlineParserEnclaveSignerTest {
             "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_TLS_KEYSTORE_FILE", FILES.keyStore().toString(),
             "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_TLS_KEYSTORE_PASSWORD_FILE",
                 FILES.keyStorePasswordFile().toString(),
-            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_PUBLIC_KEY_FILE",
-                FILES.enclavePublicKeyFile().toString()));
+            "WEB3SIGNER_ETH2_XENCLAVE_SIGNER_PUBLIC_KEY_FILE", PUBLIC_KEY_FILE.toString()));
 
     assertThat(parse("")).isZero();
     final var parameters = eth2.getEnclaveSignerParameters();

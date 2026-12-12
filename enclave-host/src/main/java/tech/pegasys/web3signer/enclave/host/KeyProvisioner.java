@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.OptionalLong;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -137,7 +138,8 @@ public final class KeyProvisioner {
    *     EnclaveUnavailableException}, permanent when the enclave refuses the client certificate),
    *     restarted between installing the trust certificate and loading the keys (caused by a
    *     transient one), its evidence does not carry this provisioning's nonce or bind this
-   *     connection's TLS key (where the provider's evidence can carry them), it refuses a step
+   *     connection's TLS key (where the provider's evidence can carry them), the enclave answering
+   *     the reconnect after the first install does not hold the attested TLS key, it refuses a step
    *     (such as {@code TRUST_REJECTED}), speaks another protocol version, or does not load every
    *     key
    */
@@ -199,6 +201,7 @@ public final class KeyProvisioner {
       session.close();
       try (Connected reconnected = connect(deadline, watchdogs)) {
         checkSameBoot(status, reconnected.status());
+        checkSameKey(enclavePublicKey, reconnected.session());
         return loadKeys(bundle, reconnected.session(), enclavePublicKey, status, watchdogs);
       }
     } catch (final PartialLoadException e) {
@@ -280,6 +283,25 @@ public final class KeyProvisioner {
               + now.bootId()
               + " answered the reconnect)";
       throw new EnclaveHostException(message, new EnclaveUnavailableException(message));
+    }
+  }
+
+  /**
+   * Fails unless the enclave after the reconnect presents the TLS key that its evidence bound: the
+   * reconnect accepts any enclave key, and another endpoint could report the same boot id. Not
+   * transient: retrying reaches the same endpoint.
+   */
+  private static void checkSameKey(
+      final byte[] attestedPublicKey, final ProvisioningSession reconnected) {
+    final boolean same =
+        reconnected
+            .enclavePublicKey()
+            .map(key -> Arrays.equals(key, attestedPublicKey))
+            .orElse(false);
+    if (!same) {
+      throw new EnclaveHostException(
+          "The enclave answering the reconnect does not hold the TLS key of its attestation"
+              + " document");
     }
   }
 

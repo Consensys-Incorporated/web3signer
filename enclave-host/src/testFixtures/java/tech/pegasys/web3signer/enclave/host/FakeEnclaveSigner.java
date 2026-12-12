@@ -37,13 +37,18 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.Socket;
 import java.security.GeneralSecurityException;
+import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.cert.CertPathValidator;
+import java.security.cert.CertPathValidatorException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.CertificateParsingException;
+import java.security.cert.PKIXParameters;
+import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.Arrays;
@@ -95,6 +100,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final String ENCLAVE_NAME = "web3signer enclave signer";
   private static final int DIGITAL_SIGNATURE = 0;
+  private static final int KEY_CERT_SIGN = 5;
+  private static final String KEY_USAGE_OID = "2.5.29.15";
 
   /** The TLS context of one start, and the public key it presents. */
   private record Channel(SSLContext context, PublicKey publicKey) {}
@@ -226,6 +233,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       zeroStoredDek();
     }
     connections.forEach(Connection::close);
+  }
+
+  /**
+   * Presents a new TLS key from the next connection on, keeping the boot id, the trust certificate,
+   * the keys and the data key: another endpoint that reports this signer's boot id.
+   */
+  public synchronized void replaceTlsKey() {
+    channel = newChannel();
   }
 
   /**
@@ -520,8 +535,19 @@ public final class FakeEnclaveSigner implements AutoCloseable {
             (X509Certificate)
                 CertificateFactory.getInstance("X.509")
                     .generateCertificate(new ByteArrayInputStream(trust.certificate()));
+        if (!Arrays.equals(certificate.getEncoded(), trust.certificate())) {
+          throw new TrustRejected("the trust certificate is not exactly one DER certificate");
+        }
       } catch (final CertificateException e) {
         throw new TrustRejected("the trust certificate does not parse");
+      }
+      final boolean[] keyUsage = certificate.getKeyUsage();
+      if (keyUsage == null && certificate.getExtensionValue(KEY_USAGE_OID) != null) {
+        throw new TrustRejected("the trust certificate has a key usage that cannot be read");
+      }
+      if (certificate.getBasicConstraints() >= 0 && keyUsage != null && !keyUsage[KEY_CERT_SIGN]) {
+        throw new TrustRejected(
+            "the trust certificate is a CA whose key usage does not allow certificate signing");
       }
       final String rejection = rejection(certificate, clientCertificate);
       if (rejection != null) {
@@ -591,8 +617,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /**
    * Why {@code trust} does not accept {@code client}, or null when it does, as the real signer
-   * decides: a CA certificate accepts a certificate it issued with extended key usage clientAuth,
-   * any other certificate only itself; both must be valid now.
+   * decides: a CA certificate accepts a certificate it issued that is not a CA itself, with
+   * extended key usage clientAuth; any other certificate only itself; both must be valid now.
    */
   private static String rejection(final X509Certificate trust, final X509Certificate client) {
     try {
@@ -608,6 +634,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     if (trust.getBasicConstraints() < 0) {
       return trust.equals(client) ? null : "the client certificate is not the trust certificate";
     }
+    if (client.getBasicConstraints() >= 0) {
+      return "the client certificate is a CA certificate";
+    }
     try {
       final List<String> usages = client.getExtendedKeyUsage();
       if (usages == null || !usages.contains(Tls.CLIENT_AUTH)) {
@@ -617,17 +646,31 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       return "the client certificate does not allow TLS client authentication";
     }
     final boolean[] keyUsage = client.getKeyUsage();
+    if (keyUsage == null && client.getExtensionValue(KEY_USAGE_OID) != null) {
+      return "the client certificate has a key usage that cannot be read";
+    }
     if (keyUsage != null && !keyUsage[DIGITAL_SIGNATURE]) {
       return "the client certificate key usage does not allow digital signatures";
     }
+    return issuedBy(client, trust)
+        ? null
+        : "the client certificate is not issued by the trust certificate";
+  }
+
+  /** Whether {@code ca} issued {@code certificate} directly: a PKIX path of one under it. */
+  private static boolean issuedBy(final X509Certificate certificate, final X509Certificate ca) {
     try {
-      if (!client.getIssuerX500Principal().equals(trust.getSubjectX500Principal())) {
-        throw new CertificateException("another issuer");
-      }
-      client.verify(trust.getPublicKey());
-      return null;
+      final PKIXParameters parameters = new PKIXParameters(Set.of(new TrustAnchor(ca, null)));
+      parameters.setRevocationEnabled(false);
+      CertPathValidator.getInstance("PKIX")
+          .validate(
+              CertificateFactory.getInstance("X.509").generateCertPath(List.of(certificate)),
+              parameters);
+      return true;
+    } catch (final CertPathValidatorException | InvalidAlgorithmParameterException e) {
+      return false;
     } catch (final GeneralSecurityException e) {
-      return "the client certificate is not issued by the trust certificate";
+      throw new IllegalStateException("PKIX validation is not available", e);
     }
   }
 

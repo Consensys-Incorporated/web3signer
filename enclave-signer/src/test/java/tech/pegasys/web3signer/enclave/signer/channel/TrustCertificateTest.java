@@ -29,10 +29,14 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.security.auth.x500.X500Principal;
 
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -72,16 +76,35 @@ class TrustCertificateTest {
 
   /** A self-signed CA, with key usage {@code keyUsage} unless it is null. */
   private static Issuer ca(final Integer keyUsage, final Instant notAfter) {
+    return ca(keyUsage == null ? null : keyUsage(keyUsage), HOUR_AGO, notAfter);
+  }
+
+  /** A self-signed CA, with the key usage extension {@code keyUsage} unless it is null. */
+  private static Issuer ca(
+      final Extension keyUsage, final Instant notBefore, final Instant notAfter) {
     final KeyPair keys = keyPair();
     final X500Principal name = new X500Principal("CN=test ca");
     return new Issuer(
         keys.getPrivate(),
-        build(name, keys.getPrivate(), name, keys, true, keyUsage, null, notAfter));
+        build(name, keys.getPrivate(), name, keys, true, keyUsage, null, notBefore, notAfter));
   }
 
   /** A client certificate issued by {@code issuer}, with extended key usage clientAuth. */
   private static X509Certificate client(final Issuer issuer, final boolean ca) {
-    final int keyUsage = KeyUsage.digitalSignature | (ca ? KeyUsage.keyCertSign : 0);
+    return client(
+        issuer,
+        ca,
+        keyUsage(KeyUsage.digitalSignature | (ca ? KeyUsage.keyCertSign : 0)),
+        HOUR_AGO,
+        IN_A_DAY);
+  }
+
+  private static X509Certificate client(
+      final Issuer issuer,
+      final boolean ca,
+      final Extension keyUsage,
+      final Instant notBefore,
+      final Instant notAfter) {
     return build(
         issuer.certificate().getSubjectX500Principal(),
         issuer.key(),
@@ -90,7 +113,25 @@ class TrustCertificateTest {
         ca,
         keyUsage,
         Tls.CLIENT_AUTH,
-        IN_A_DAY);
+        notBefore,
+        notAfter);
+  }
+
+  /** A critical key usage extension of {@code bits}. */
+  private static Extension keyUsage(final int bits) {
+    try {
+      return new Extension(Extension.keyUsage, true, new KeyUsage(bits).getEncoded());
+    } catch (final IOException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * A non-critical key usage extension whose value is an INTEGER instead of a BIT STRING: the JDK
+   * parses the certificate and returns null from {@code getKeyUsage}, as for no extension.
+   */
+  private static Extension unreadableKeyUsage() {
+    return new Extension(Extension.keyUsage, false, new byte[] {0x02, 0x01, 0x05});
   }
 
   private static X509Certificate build(
@@ -99,15 +140,16 @@ class TrustCertificateTest {
       final X500Principal subject,
       final KeyPair subjectKeys,
       final boolean ca,
-      final Integer keyUsage,
+      final Extension keyUsage,
       final String extendedKeyUsage,
+      final Instant notBefore,
       final Instant notAfter) {
     try {
       final X509v3CertificateBuilder builder =
           new JcaX509v3CertificateBuilder(
               issuer,
               new BigInteger(63, RANDOM).add(BigInteger.ONE),
-              Date.from(HOUR_AGO),
+              Date.from(notBefore),
               Date.from(notAfter),
               subject,
               subjectKeys.getPublic());
@@ -115,7 +157,7 @@ class TrustCertificateTest {
         builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(true));
       }
       if (keyUsage != null) {
-        builder.addExtension(Extension.keyUsage, true, new KeyUsage(keyUsage));
+        builder.addExtension(keyUsage);
       }
       if (extendedKeyUsage != null) {
         builder.addExtension(
@@ -222,14 +264,105 @@ class TrustCertificateTest {
 
   @Test
   void theTrustCertificateMustBeValidAtEveryCheck() throws Exception {
-    // UTCTime has whole seconds: valid for one to two more seconds
-    final Issuer ca = ca(CA_KEY_USAGE, Instant.now().plusSeconds(2));
+    // the certificates and the clock start from the same instant, whatever the wall clock does
+    final Issuer ca = ca(CA_KEY_USAGE, NOW.plusSeconds(60));
+    final X509Certificate client = client(ca, false);
+    final AtomicReference<Instant> now = new AtomicReference<>(NOW);
+    final TrustCertificate clocked = new TrustCertificate(clockOf(now));
+    clocked.load(TestEnvelopes.sealTrust(dek, ca.certificate()), dek, client);
+    assertThat(clocked.rejection(client)).isNull();
+    now.set(ca.certificate().getNotAfter().toInstant().plusSeconds(1));
+    assertThat(clocked.rejection(client)).isEqualTo("the trust certificate has expired");
+  }
+
+  @Test
+  void aKeyUsageThatDoesNotParseIsRefused() throws Exception {
+    final Issuer unreadable = ca(unreadableKeyUsage(), HOUR_AGO, IN_A_DAY);
+    assertThat(unreadable.certificate().getKeyUsage()).isNull();
+    assertRejected(
+        TestEnvelopes.sealTrust(dek, unreadable.certificate()),
+        client(unreadable, false),
+        "the trust certificate has a key usage that cannot be read");
+    assertThat(trust.isInstalled()).isFalse();
+
+    final Issuer ca = ca(CA_KEY_USAGE, IN_A_DAY);
+    final X509Certificate unreadableClient =
+        client(ca, false, unreadableKeyUsage(), HOUR_AGO, IN_A_DAY);
+    assertThat(unreadableClient.getKeyUsage()).isNull();
+    // as a leaf trust certificate
+    assertRejected(
+        TestEnvelopes.sealTrust(dek, unreadableClient),
+        unreadableClient,
+        "the trust certificate has a key usage that cannot be read");
+    assertThat(trust.isInstalled()).isFalse();
+
+    // as a client certificate of a CA trust certificate
     final X509Certificate client = client(ca, false);
     trust.load(TestEnvelopes.sealTrust(dek, ca.certificate()), dek, client);
-    assertThat(trust.rejection(client)).isNull();
-    while (!Instant.now().isAfter(ca.certificate().getNotAfter().toInstant())) {
-      Thread.sleep(100);
-    }
-    assertThat(trust.rejection(client)).isEqualTo("the trust certificate has expired");
+    assertThat(trust.rejection(unreadableClient))
+        .isEqualTo("client certificate has a key usage that cannot be read");
+  }
+
+  /**
+   * The trust certificate and the client certificate are checked at one instant. The clock jumps a
+   * day at every read: a client certificate not valid yet at the instant the trust certificate is
+   * checked must not pass because a later read finds it valid.
+   */
+  @Test
+  void bothCertificatesAreCheckedAtTheSameInstant() throws Exception {
+    final Issuer ca = ca(keyUsage(CA_KEY_USAGE), HOUR_AGO, NOW.plus(Duration.ofHours(2)));
+    final X509Certificate client =
+        client(
+            ca,
+            false,
+            keyUsage(KeyUsage.digitalSignature),
+            NOW.plus(Duration.ofHours(1)),
+            NOW.plus(Duration.ofDays(5)));
+    final AtomicReference<Instant> now = new AtomicReference<>(NOW);
+    final AtomicReference<Duration> step = new AtomicReference<>(Duration.ofDays(1));
+    final TrustCertificate clocked = new TrustCertificate(clockOf(now, step));
+
+    // at NOW the client certificate is not valid yet; a day later the trust certificate has expired
+    assertThatThrownBy(
+            () -> clocked.load(TestEnvelopes.sealTrust(dek, ca.certificate()), dek, client))
+        .isInstanceOf(TrustRejectedException.class)
+        .hasMessage(
+            "the trust certificate does not accept the client certificate of this connection:"
+                + " client certificate is not valid yet");
+
+    // installed while both are valid
+    now.set(NOW.plus(Duration.ofMinutes(90)));
+    step.set(Duration.ZERO);
+    assertThat(clocked.load(TestEnvelopes.sealTrust(dek, ca.certificate()), dek, client)).isTrue();
+
+    now.set(NOW);
+    step.set(Duration.ofDays(1));
+    assertThat(clocked.rejection(client)).isEqualTo("client certificate is not valid yet");
+  }
+
+  /** A clock that reads {@code now}. */
+  private static Clock clockOf(final AtomicReference<Instant> now) {
+    return clockOf(now, new AtomicReference<>(Duration.ZERO));
+  }
+
+  /** A clock that reads {@code now}, then advances it by {@code step}. */
+  private static Clock clockOf(
+      final AtomicReference<Instant> now, final AtomicReference<Duration> step) {
+    return new Clock() {
+      @Override
+      public ZoneId getZone() {
+        return ZoneOffset.UTC;
+      }
+
+      @Override
+      public Clock withZone(final ZoneId zone) {
+        return this;
+      }
+
+      @Override
+      public Instant instant() {
+        return now.getAndUpdate(instant -> instant.plus(step.get()));
+      }
+    };
   }
 }

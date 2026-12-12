@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
+import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
@@ -25,6 +26,7 @@ import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -91,9 +93,107 @@ class ConnectionHandlerTest {
   private void serve(
       final SignerContext context, final boolean trusted, final ScriptedConnection connection)
       throws IOException {
+    serve(context, trusted, PKI.client().certificate(), () -> {}, connection);
+  }
+
+  private void serve(
+      final SignerContext context,
+      final boolean trusted,
+      final X509Certificate client,
+      final Runnable closeOtherUntrustedConnections,
+      final ScriptedConnection connection)
+      throws IOException {
     new ConnectionHandler(
-            connection, context, PKI.client().certificate(), trusted, () -> {}, watchdog)
+            connection, context, client, trusted, closeOtherUntrustedConnections, watchdog)
         .run();
+  }
+
+  /** The answers written to {@code connection}. */
+  private static List<Frame> answers(final ScriptedConnection connection) throws IOException {
+    final ByteArrayInputStream written = new ByteArrayInputStream(connection.out.toByteArray());
+    final Connection reader =
+        new Connection() {
+          @Override
+          public int read(final byte[] buffer, final int offset, final int length) {
+            return written.read(buffer, offset, length);
+          }
+
+          @Override
+          public void write(final byte[] buffer, final int offset, final int length) {}
+
+          @Override
+          public void close() {}
+        };
+    final List<Frame> answers = new ArrayList<>();
+    while (written.available() > 0) {
+      answers.add(Frames.readResponse(reader));
+    }
+    return answers;
+  }
+
+  /**
+   * A resumed TLS session skips the handshake's check of the client certificate: the handler checks
+   * it again before it serves a trusted connection.
+   */
+  @Test
+  void aTrustedConnectionWhoseClientTheTrustCertificateRefusesIsNotServed() throws Exception {
+    final SignerContext context = context(new DevEvidenceProvider());
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    context.trust().load(TestEnvelopes.sealTrust(dek, PKI.ca()), dek, PKI.client().certificate());
+    final Frame status = new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest());
+
+    final ScriptedConnection refused = new ScriptedConnection(status, status);
+    serve(context, true, PKI.selfSigned("another client").certificate(), () -> {}, refused);
+    assertThat(refused.out.size()).isZero();
+
+    final ScriptedConnection accepted = new ScriptedConnection(status, status);
+    serve(context, true, accepted);
+    assertThat(answers(accepted)).hasSize(2);
+  }
+
+  /**
+   * The other untrusted connections are closed before the installer's answer goes out, so that none
+   * of them stays open while the installer does not read it.
+   */
+  @Test
+  void theInstallClosesTheOtherUntrustedConnectionsBeforeItsAnswer() throws Exception {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final SignerContext context =
+        SignerContext.create(
+            BlstTestLibrary.blst(),
+            new DevEvidenceProvider(),
+            Map.of(Protocol.BLOB_FORMAT_CMS, (key, blob) -> dek.clone()),
+            Protocol.PLATFORM_DEV,
+            "test");
+    final ScriptedConnection installer =
+        new ScriptedConnection(
+            new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])),
+            new Frame(
+                2,
+                Protocol.UNWRAP_DEK,
+                Messages.encodeUnwrapDekRequest(
+                    new UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, new byte[] {1}))),
+            new Frame(
+                3,
+                Protocol.LOAD_TRUST,
+                Messages.encodeLoadTrustRequest(TestEnvelopes.sealTrust(dek, PKI.ca()))),
+            new Frame(4, Protocol.STATUS, Messages.encodeStatusRequest()));
+    final List<Integer> writtenAtSweep = new ArrayList<>();
+
+    serve(
+        context,
+        false,
+        PKI.client().certificate(),
+        () -> writtenAtSweep.add(installer.out.size()),
+        installer);
+
+    final List<Frame> answers = answers(installer);
+    // the installer's connection ends after the LOAD_TRUST answer: no answer to the STATUS
+    assertThat(answers).extracting(Frame::requestId).containsExactly(1, 2, 3);
+    assertThat(answers.get(2).kind()).isEqualTo(Protocol.OK);
+    final int beforeLoadTrust =
+        2 * Frames.HEADER_SIZE + answers.get(0).body().length + answers.get(1).body().length;
+    assertThat(writtenAtSweep).containsExactly(beforeLoadTrust);
   }
 
   @Test

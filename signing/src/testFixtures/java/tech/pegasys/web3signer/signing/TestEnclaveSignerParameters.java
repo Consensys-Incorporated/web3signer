@@ -13,17 +13,24 @@
 package tech.pegasys.web3signer.signing;
 
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.signing.config.EnclavePublicKeyFile;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
  * Enabled enclave signer settings for tests, with the TLS files of {@link
- * TestChannelPki#clientFiles()}, which the fake enclave signers accept.
+ * TestChannelPki#clientFiles()} and {@link #enclavePublicKeyFile()}, which the fake enclave signers
+ * accept.
  */
 public record TestEnclaveSignerParameters(
     String address, int maxConnections, int requestTimeoutMillis)
     implements EnclaveSignerParameters {
+  private static Path enclavePublicKeyFile;
+
   public TestEnclaveSignerParameters(final String address) {
     this(address, 4);
   }
@@ -64,6 +71,27 @@ public record TestEnclaveSignerParameters(
 
   @Override
   public Path getEnclavePublicKeyFile() {
-    return TestChannelPki.shared().clientFiles().enclavePublicKeyFile();
+    return enclavePublicKeyFile();
+  }
+
+  /**
+   * The public key file of {@link TestChannelPki#enclave()}, the key the fake enclave signers
+   * present, written once to a temporary directory that is deleted when the JVM exits.
+   */
+  public static synchronized Path enclavePublicKeyFile() {
+    if (enclavePublicKeyFile == null) {
+      try {
+        final Path directory = Files.createTempDirectory("enclave-pin");
+        directory.toFile().deleteOnExit();
+        final Path file = directory.resolve("enclave-public-key.pem");
+        EnclavePublicKeyFile.write(
+            file, TestChannelPki.shared().enclave().certificate().getPublicKey().getEncoded());
+        file.toFile().deleteOnExit();
+        enclavePublicKeyFile = file;
+      } catch (final IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    return enclavePublicKeyFile;
   }
 }

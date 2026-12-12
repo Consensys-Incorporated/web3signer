@@ -61,6 +61,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -112,6 +115,20 @@ class ProvisioningTest {
     return TlsConnection.handshake(
         signer.address().connect(30_000, 30_000),
         Tls.clientEngine(PKI.clientContext(PKI.client())));
+  }
+
+  /**
+   * A client engine with a host and port, for which JSSE caches the session and offers it again.
+   */
+  private static SSLEngine resumingEngine(final SSLContext context) {
+    final SSLEngine engine = context.createSSLEngine("enclave", 1);
+    engine.setUseClientMode(true);
+    final SSLParameters parameters = engine.getSSLParameters();
+    parameters.setProtocols(new String[] {Tls.PROTOCOL});
+    parameters.setCipherSuites(new String[] {Tls.CIPHER_SUITE});
+    parameters.setNamedGroups(new String[] {Tls.NAMED_GROUP});
+    engine.setSSLParameters(parameters);
+    return engine;
   }
 
   private static byte[] secret(final BLSKeyPair key) {
@@ -350,6 +367,23 @@ class ProvisioningTest {
       assertThat(unwrap.kind()).isEqualTo(Protocol.INVALID_STATE);
       assertThat(Messages.decodeErrorMessage(unwrap.body()))
           .isEqualTo("no release key: GET_EVIDENCE first");
+    }
+  }
+
+  @Test
+  void aMalformedLoadTrustUsesTheDataKey() throws IOException {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    try (Connection connection = connect()) {
+      releaseWithoutTrust(connection, dek);
+      assertThat(call(connection, Protocol.LOAD_TRUST, new byte[] {1}).kind())
+          .isEqualTo(Protocol.BAD_REQUEST);
+      assertRefused(
+          call(
+              connection,
+              Protocol.LOAD_TRUST,
+              Messages.encodeLoadTrustRequest(TestEnvelopes.sealTrust(dek, PKI.ca()))),
+          Protocol.INVALID_STATE,
+          "no data key: UNWRAP_DEK first");
     }
   }
 
@@ -935,6 +969,39 @@ class ProvisioningTest {
     final Bytes root = Bytes.random(32);
     assertThat(Bytes.wrap(client.sign(publicKey(keys.get(1)), root.toArrayUnsafe())))
         .isEqualTo(BLS.sign(keys.get(1).getSecretKey(), root).toBytesCompressed());
+  }
+
+  @Test
+  void aClientAdmittedBeforeTheInstallCannotComeBackByResumingItsSession() throws IOException {
+    final SSLContext other = PKI.clientContext(PKI.selfSigned("another client"));
+    try (Connection before =
+        TlsConnection.handshake(signer.address().connect(30_000, 30_000), resumingEngine(other))) {
+      // a session ticket, if the signer sent one, comes in with the first answer
+      assertThat(call(before, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+          .isEqualTo(Protocol.OK);
+    }
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    installTrust(dek);
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    try (Connection trusted = connect()) {
+      assertThat(counts(loadKeys(trusted, true, seal(dek, List.of(key))), 1))
+          .isEqualTo(new KeyLoadCounts(1, 0, 0));
+    }
+    // a resumed session would skip the trust certificate's check, and its client could sign
+    assertThatThrownBy(
+            () -> {
+              try (Connection after =
+                  TlsConnection.handshake(
+                      signer.address().connect(30_000, 30_000), resumingEngine(other))) {
+                call(
+                    after,
+                    Protocol.SIGN,
+                    Messages.encodeSignRequest(
+                        new Messages.SignRequest(publicKey(key), new byte[32])));
+              }
+            })
+        .isInstanceOf(SSLException.class)
+        .hasMessageContaining("certificate_unknown");
   }
 
   @Test

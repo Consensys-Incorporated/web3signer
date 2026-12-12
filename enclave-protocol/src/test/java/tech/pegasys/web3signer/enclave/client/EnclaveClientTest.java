@@ -55,6 +55,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -1383,6 +1384,42 @@ class EnclaveClientTest {
                               "Enclave signer did not complete the TLS handshake within 300 ms");
                       assertThat(e.isPermanent()).isFalse();
                     }));
+  }
+
+  @Test
+  void theHandshakeDeadlineHoldsWhileTheCommonPoolIsBusy() throws Exception {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    final ForkJoinPool common = ForkJoinPool.commonPool();
+    final CountDownLatch busy = new CountDownLatch(common.getParallelism());
+    final CountDownLatch release = new CountDownLatch(1);
+    resources.add(release::countDown);
+    for (int i = 0; i < common.getParallelism(); i++) {
+      common.execute(
+          () -> {
+            busy.countDown();
+            try {
+              release.await();
+            } catch (final InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          });
+    }
+    assertThat(busy.await(5, TimeUnit.SECONDS)).isTrue();
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        client.openProvisioningSession(
+                            Duration.ofMinutes(5), Duration.ofMillis(300)))
+                .isInstanceOf(EnclaveUnavailableException.class)
+                .hasMessage("Enclave signer did not complete the TLS handshake within 300 ms"));
   }
 
   @Test

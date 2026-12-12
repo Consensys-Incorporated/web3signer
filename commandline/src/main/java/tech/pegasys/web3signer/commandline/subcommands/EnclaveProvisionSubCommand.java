@@ -52,7 +52,7 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--tls-keystore-file",
       description =
-          "PKCS#12 keystore with the client certificate that the bundle's trust certificate"
+          "PKCS#12 or JKS keystore with the client certificate that the bundle's trust certificate"
               + " accepts.",
       paramLabel = "<FILE>")
   private Path tlsKeyStoreFile;

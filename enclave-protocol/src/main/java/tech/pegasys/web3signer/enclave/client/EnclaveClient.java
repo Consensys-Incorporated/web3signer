@@ -34,9 +34,10 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -152,6 +153,13 @@ public final class EnclaveClient implements Closeable {
     T decode(byte[] body) throws IOException;
   }
 
+  /**
+   * Ends the handshakes that overrun their deadline: one daemon thread for every client, so that
+   * the deadline holds whatever else the common pool is busy with. Cancelled deadlines leave the
+   * queue at once.
+   */
+  private static final ScheduledThreadPoolExecutor HANDSHAKE_DEADLINES = handshakeDeadlines();
+
   private final Connector connector;
   private final Handshake handshake;
   private final Options options;
@@ -160,6 +168,21 @@ public final class EnclaveClient implements Closeable {
   private final Set<Connection> open = ConcurrentHashMap.newKeySet();
   private final AtomicInteger requestIds = new AtomicInteger();
   private volatile boolean closed;
+
+  private static ScheduledThreadPoolExecutor handshakeDeadlines() {
+    final ScheduledThreadPoolExecutor executor =
+        new ScheduledThreadPoolExecutor(
+            1,
+            runnable -> {
+              final Thread thread = new Thread(runnable, "enclave-handshake-deadline");
+              thread.setDaemon(true);
+              return thread;
+            });
+    executor.setRemoveOnCancelPolicy(true);
+    executor.setKeepAliveTime(1, TimeUnit.MINUTES);
+    executor.allowCoreThreadTimeOut(true);
+    return executor;
+  }
 
   /** A client whose connections are what {@code connector} opens, without a handshake. */
   public EnclaveClient(final Connector connector, final Options options) {
@@ -445,16 +468,16 @@ public final class EnclaveClient implements Closeable {
     }
     registerConnection(raw);
     final AtomicBoolean expired = new AtomicBoolean();
-    final CompletableFuture<Void> deadline =
+    final ScheduledFuture<?> deadline =
         handshakeTimeout == null
             ? null
-            : CompletableFuture.runAsync(
+            : HANDSHAKE_DEADLINES.schedule(
                 () -> {
                   expired.set(true);
                   raw.close();
                 },
-                CompletableFuture.delayedExecutor(
-                    handshakeTimeout.toNanos(), TimeUnit.NANOSECONDS));
+                handshakeTimeout.toNanos(),
+                TimeUnit.NANOSECONDS);
     final Connection connection;
     try {
       connection = handshake.run(raw);

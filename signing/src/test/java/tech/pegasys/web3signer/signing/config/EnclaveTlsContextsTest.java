@@ -23,14 +23,19 @@ import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
+import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import javax.crypto.spec.SecretKeySpec;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 
@@ -41,10 +46,14 @@ import org.junit.jupiter.api.io.TempDir;
 class EnclaveTlsContextsTest {
   private static final TestChannelPki PKI = TestChannelPki.shared();
   private static final ClientFiles FILES = PKI.clientFiles();
+  // the key of PKI.enclave()
+  private static final Path PIN = TestEnclaveSignerParameters.enclavePublicKeyFile();
 
   @TempDir Path dir;
 
   private Listener listener;
+  // the client certificate the last server saw, empty when the client presented none
+  private CompletableFuture<Optional<X509Certificate>> clientSeen;
 
   @AfterEach
   void stop() {
@@ -57,12 +66,17 @@ class EnclaveTlsContextsTest {
   private EnclaveAddress serveOnce(final SSLContext server) throws IOException {
     listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
     final Listener accepting = listener;
+    final CompletableFuture<Optional<X509Certificate>> seen = new CompletableFuture<>();
+    clientSeen = seen;
     CompletableFuture.runAsync(
         () -> {
           try {
-            TlsConnection.handshake(accepting.accept(), Tls.serverEngine(server));
+            final Connection connection =
+                TlsConnection.handshake(accepting.accept(), Tls.serverEngine(server));
+            seen.complete(Tls.peerCertificate(connection.tlsSession().orElseThrow()));
           } catch (final IOException e) {
             // the client refused the key
+            seen.completeExceptionally(e);
           }
         });
     return listener.address();
@@ -88,14 +102,15 @@ class EnclaveTlsContextsTest {
   }
 
   @Test
-  void webSignerAcceptsThePinnedKey() throws IOException {
-    assertThat(handshake(PKI.enclaveContext(), webSigner(FILES.enclavePublicKeyFile())))
+  void webSignerAcceptsThePinnedKeyAndPresentsTheClientCertificate() throws Exception {
+    assertThat(handshake(PKI.enclaveContext(), webSigner(PIN)))
         .contains(PKI.enclave().certificate());
+    assertThat(clientSeen.get(5, TimeUnit.SECONDS)).contains(PKI.client().certificate());
   }
 
   @Test
   void webSignerRefusesAnotherKey() throws IOException {
-    final Path file = FILES.enclavePublicKeyFile();
+    final Path file = PIN;
     final SSLContext otherEnclave = TestChannelPki.create().enclaveContext();
     assertThatThrownBy(() -> handshake(otherEnclave, webSigner(file)))
         .isInstanceOf(SSLHandshakeException.class)
@@ -138,24 +153,40 @@ class EnclaveTlsContextsTest {
   }
 
   @Test
-  void provisionerPresentsItsCertificateAndAcceptsAnyEnclaveKey() throws IOException {
+  void provisionerPresentsItsCertificateAndAcceptsAnyEnclaveKey() throws Exception {
     final SSLContext provisioner =
         EnclaveTlsContexts.provisioner(FILES.keyStore(), FILES.keyStorePasswordFile());
     assertThat(handshake(TestChannelPki.create().enclaveContext(), provisioner)).isPresent();
+    assertThat(clientSeen.get(5, TimeUnit.SECONDS)).contains(PKI.client().certificate());
   }
 
   @Test
-  void anonymousAcceptsAnyEnclaveKey() throws IOException {
-    assertThat(handshake(PKI.enclaveContext(), EnclaveTlsContexts.anonymous())).isPresent();
+  void aKeystoreWithOnlyASecretKeyIsRefused() throws Exception {
+    final char[] password = TestChannelPki.PASSWORD.toCharArray();
+    final KeyStore keyStore = KeyStore.getInstance("PKCS12");
+    keyStore.load(null, password);
+    keyStore.setEntry(
+        "secret",
+        new KeyStore.SecretKeyEntry(new SecretKeySpec(new byte[32], "AES")),
+        new KeyStore.PasswordProtection(password));
+    final Path file = dir.resolve("secret.p12");
+    try (OutputStream out = Files.newOutputStream(file)) {
+      keyStore.store(out, password);
+    }
+
+    assertThatThrownBy(() -> EnclaveTlsContexts.provisioner(file, FILES.keyStorePasswordFile()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            "TLS keystore "
+                + file
+                + " holds no private key with an X.509 certificate chain that its password"
+                + " opens");
   }
 
   @Test
   void aWrongKeystorePasswordNamesTheKeystore() throws IOException {
     final Path wrongPassword = Files.writeString(dir.resolve("wrong.password"), "wrong\n");
-    assertThatThrownBy(
-            () ->
-                EnclaveTlsContexts.webSigner(
-                    FILES.keyStore(), wrongPassword, FILES.enclavePublicKeyFile()))
+    assertThatThrownBy(() -> EnclaveTlsContexts.webSigner(FILES.keyStore(), wrongPassword, PIN))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Cannot load TLS keystore " + FILES.keyStore() + ": ");
   }
@@ -177,7 +208,7 @@ class EnclaveTlsContextsTest {
     assertThat(Files.readString(file, US_ASCII))
         .startsWith("-----BEGIN PUBLIC KEY-----\n")
         .endsWith("-----END PUBLIC KEY-----\n");
-    assertThat(EnclavePublicKeyFile.read(FILES.enclavePublicKeyFile())).isEqualTo(spki);
+    assertThat(EnclavePublicKeyFile.read(PIN)).isEqualTo(spki);
     // replaced, leaving no temporary file behind
     EnclavePublicKeyFile.write(file, spki);
     try (var files = Files.list(dir)) {

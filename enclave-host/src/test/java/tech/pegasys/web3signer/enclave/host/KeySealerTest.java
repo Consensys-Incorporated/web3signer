@@ -15,6 +15,7 @@ package tech.pegasys.web3signer.enclave.host;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static tech.pegasys.web3signer.bls.keystore.model.Pbkdf2PseudoRandomFunction.HMAC_SHA256;
 
@@ -194,6 +195,39 @@ class KeySealerTest {
                 + " to "
                 + expired.getNotAfter().toInstant()
                 + ")");
+  }
+
+  @Test
+  void refusesACaTrustCertificateThatMayNotSignCertificatesBeforeTheDataKey() throws Exception {
+    final X509Certificate ca = mock(X509Certificate.class);
+    when(ca.getEncoded()).thenReturn(new byte[100]);
+    when(ca.getBasicConstraints()).thenReturn(0);
+    // digitalSignature and cRLSign, not keyCertSign
+    final boolean[] keyUsage = new boolean[9];
+    keyUsage[0] = true;
+    keyUsage[6] = true;
+    when(ca.getKeyUsage()).thenReturn(keyUsage);
+    final KeyReleaseBroker broker = mock(KeyReleaseBroker.class);
+    assertThatThrownBy(() -> new KeySealer(broker).seal(FakeEnclaveSigner.randomKeys(1), ca))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "The trust certificate is a CA whose key usage does not allow certificate signing");
+    verifyNoInteractions(broker);
+  }
+
+  @Test
+  void refusesATrustCertificateWithAnUnreadableKeyUsageBeforeTheDataKey() throws Exception {
+    final X509Certificate ca = mock(X509Certificate.class);
+    when(ca.getEncoded()).thenReturn(new byte[100]);
+    when(ca.getBasicConstraints()).thenReturn(0);
+    // what the JDK gives for an extension it cannot parse: the bytes, but no key usage
+    when(ca.getExtensionValue("2.5.29.15")).thenReturn(new byte[] {4, 1, 0});
+    when(ca.getKeyUsage()).thenReturn(null);
+    final KeyReleaseBroker broker = mock(KeyReleaseBroker.class);
+    assertThatThrownBy(() -> new KeySealer(broker).seal(FakeEnclaveSigner.randomKeys(1), ca))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("The trust certificate has a key usage that cannot be read");
+    verifyNoInteractions(broker);
   }
 
   @Test

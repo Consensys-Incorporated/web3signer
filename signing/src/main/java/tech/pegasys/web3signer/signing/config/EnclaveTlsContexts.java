@@ -22,6 +22,9 @@ import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
+import java.security.NoSuchAlgorithmException;
+import java.security.UnrecoverableEntryException;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
@@ -40,8 +43,8 @@ import javax.net.ssl.X509ExtendedTrustManager;
  *       key in the public key file, read again at every handshake, so that provisioning after an
  *       enclave restart needs no Web3Signer restart.
  *   <li>{@link #provisioner}: {@code web3signer enclave provision} presents its client certificate
- *       and accepts any enclave key, which it then checks against the attestation document.
- *   <li>{@link #anonymous}: no client certificate, any enclave key, for {@code STATUS} only.
+ *       and accepts any enclave key, which it then checks against the attestation document. {@code
+ *       web3signer enclave status} does the same, and only asks for {@code STATUS}.
  * </ul>
  */
 public final class EnclaveTlsContexts {
@@ -52,7 +55,8 @@ public final class EnclaveTlsContexts {
    * Presents the client certificate of the keystore and accepts the enclave key in {@code
    * enclavePublicKeyFile}, which need not exist yet.
    *
-   * @throws IllegalArgumentException when the keystore does not load or holds no private key
+   * @throws IllegalArgumentException when the keystore does not load or holds no private key with
+   *     an X.509 certificate chain
    */
   public static SSLContext webSigner(
       final Path keyStoreFile, final Path keyStorePasswordFile, final Path enclavePublicKeyFile) {
@@ -65,16 +69,12 @@ public final class EnclaveTlsContexts {
   /**
    * Presents the client certificate of the keystore and accepts any enclave key.
    *
-   * @throws IllegalArgumentException when the keystore does not load or holds no private key
+   * @throws IllegalArgumentException when the keystore does not load or holds no private key with
+   *     an X.509 certificate chain
    */
   public static SSLContext provisioner(final Path keyStoreFile, final Path keyStorePasswordFile) {
     return Tls.context(
         keyManagers(keyStoreFile, keyStorePasswordFile), new AnyEnclaveTrustManager(), null);
-  }
-
-  /** Presents no client certificate and accepts any enclave key. */
-  public static SSLContext anonymous() {
-    return Tls.context(null, new AnyEnclaveTrustManager(), null);
   }
 
   /** PKCS#12 or JKS, detected from the file. */
@@ -89,8 +89,12 @@ public final class EnclaveTlsContexts {
       throw cannotLoad(file, e);
     }
     try {
-      if (!hasPrivateKey(keyStore)) {
-        throw new IllegalArgumentException("TLS keystore " + file + " holds no private key");
+      if (!hasClientIdentity(keyStore, password)) {
+        throw new IllegalArgumentException(
+            "TLS keystore "
+                + file
+                + " holds no private key with an X.509 certificate chain that its password"
+                + " opens");
       }
       final KeyManagerFactory factory = KeyManagerFactory.getInstance("PKIX");
       factory.init(keyStore, password);
@@ -100,13 +104,36 @@ public final class EnclaveTlsContexts {
     }
   }
 
-  private static boolean hasPrivateKey(final KeyStore keyStore) throws KeyStoreException {
+  /**
+   * Whether an entry can serve as the client identity: a private key that the keystore password
+   * opens, with an X.509 certificate chain. A secret key entry, a private key without a chain or
+   * one under another password would leave the key manager without a certificate to present.
+   */
+  private static boolean hasClientIdentity(final KeyStore keyStore, final char[] password)
+      throws KeyStoreException {
+    final KeyStore.PasswordProtection protection = new KeyStore.PasswordProtection(password);
     for (final String alias : Collections.list(keyStore.aliases())) {
-      if (keyStore.isKeyEntry(alias)) {
+      if (!keyStore.entryInstanceOf(alias, KeyStore.PrivateKeyEntry.class)) {
+        continue;
+      }
+      final KeyStore.Entry entry;
+      try {
+        entry = keyStore.getEntry(alias, protection);
+      } catch (final UnrecoverableEntryException | NoSuchAlgorithmException e) {
+        continue;
+      }
+      if (entry instanceof KeyStore.PrivateKeyEntry privateKeyEntry
+          && isX509Chain(privateKeyEntry.getCertificateChain())) {
         return true;
       }
     }
     return false;
+  }
+
+  private static boolean isX509Chain(final Certificate[] chain) {
+    return chain != null
+        && chain.length > 0
+        && Arrays.stream(chain).allMatch(X509Certificate.class::isInstance);
   }
 
   private static IllegalArgumentException cannotLoad(final Path file, final Exception e) {
