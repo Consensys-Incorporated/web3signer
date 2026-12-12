@@ -53,8 +53,9 @@ import org.apache.tuweni.bytes.Bytes32;
  * Seals BLS keys into a {@link KeyBundle}: each secret is AES-256-GCM encrypted under a fresh data
  * key from the {@link KeyReleaseBroker}, with its public key as additional data. The trust
  * certificate, which says who may use the keys, is authenticated under the same data key: a GCM tag
- * over an empty plaintext with the certificate as additional data. Runs on the operator's machine;
- * never prints or logs a secret.
+ * over an empty plaintext with {@link SealedTrust#additionalData} of the certificate (a label, then
+ * the DER) as additional data, so that the tag cannot pass for a sealed key. Runs on the operator's
+ * machine; never prints or logs a secret.
  */
 public final class KeySealer {
   private static final Logger LOG = LogManager.getLogger();
@@ -440,8 +441,8 @@ public final class KeySealer {
       final KeyReleaseBroker.DataKey dataKey, final byte[] trust, final List<BLSKeyPair> keys) {
     // one cipher for the whole bundle, cleared on close
     try (AesGcm gcm = new AesGcm(dataKey.plaintext())) {
-      // an empty plaintext: the ciphertext is the 16-byte tag over the certificate
-      final AesGcm.Sealed sealed = gcm.seal(trust, new byte[0]);
+      // an empty plaintext: the ciphertext is the 16-byte tag over the labelled certificate
+      final AesGcm.Sealed sealed = gcm.seal(SealedTrust.additionalData(trust), new byte[0]);
       final SealedTrust sealedTrust = new SealedTrust(sealed.nonce(), sealed.ciphertext(), trust);
       return new KeyBundle(
           dataKey.dek(), sealedTrust, keys.stream().map(key -> seal(gcm, key)).toList());

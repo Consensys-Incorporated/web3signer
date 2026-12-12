@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 
 import java.io.IOException;
@@ -54,8 +55,10 @@ class KeyProvisionerTest {
   @TempDir Path dir;
 
   private final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+  // any enclave key: the provisioner checks it against the evidence where it can
   private final EnclaveClient client =
-      EnclaveClient.create(enclave.address(), PKI.clientContext(), EnclaveClient.Options.DEFAULT);
+      EnclaveClient.create(
+          enclave.address(), PKI.clientContext(PKI.client()), EnclaveClient.Options.DEFAULT);
   private final DevKeyReleaseBroker dev = new DevKeyReleaseBroker(randomMasterKey());
 
   @AfterEach
@@ -98,10 +101,115 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void theFirstProvisioningReleasesOnceAndLoadsTheKeysAfterReconnecting() {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(Protocol.MAX_LOAD_KEYS + 1);
+    try (TestBroker broker = new TestBroker(dev)) {
+      final KeyProvisioner.Result result =
+          new KeyProvisioner(broker, client, OPTIONS).provision(seal(keys));
+      assertThat(result.counts()).isEqualTo(new KeyLoadCounts(keys.size(), 0, 0));
+      assertThat(broker.releases).isOne();
+    }
+    // the enclave closed the provisioning connection at the install; the keys came on a second
+    assertThat(enclave.acceptedConnections()).isEqualTo(2);
+    assertThat(enclave.unwrapRequests()).isOne();
+    assertThat(keys).allMatch(enclave::holds);
+    // the last LOAD_KEYS request deleted the data key
+    assertThat(enclave.hasStoredDataKey()).isFalse();
+  }
+
+  @Test
+  void aLaterProvisioningOfTheSameEnclaveIsOneSession() {
+    provision(seal(FakeEnclaveSigner.randomKeys(1)), dev);
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
+    final KeyProvisioner.Result again = provision(seal(keys), dev);
+    assertThat(again.counts()).isEqualTo(new KeyLoadCounts(2, 0, 0));
+    assertThat(enclave.acceptedConnections()).isEqualTo(3);
+    assertThat(enclave.unwrapRequests()).isEqualTo(2);
+    assertThat(keys).allMatch(enclave::holds);
+    assertThat(enclave.hasStoredDataKey()).isFalse();
+  }
+
+  @Test
+  void failsWhenTheEnclaveRestartsBeforeTheReconnect() {
+    enclave.afterFirstInstall(enclave::restart);
+    assertRestartedDuringProvisioning();
+  }
+
+  @Test
+  void failsWhenTheEnclaveRestartsAndIsProvisionedByOthersBeforeTheReconnect() {
+    // the new instance has a trust certificate that admits this client, but not the data key
+    enclave.afterFirstInstall(
+        () -> {
+          enclave.restart();
+          enclave.installTrust(PKI.ca());
+        });
+    assertRestartedDuringProvisioning();
+  }
+
+  private void assertRestartedDuringProvisioning() {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    // the restart drops a reconnect already under way: a wait lets the retry reach the new instance
+    final KeyProvisioner.Options waitLong =
+        new KeyProvisioner.Options(
+            Duration.ofSeconds(10), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+    assertThatThrownBy(() -> new KeyProvisioner(dev, client, waitLong).provision(bundle))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessageStartingWith("The enclave restarted during provisioning (boot id ")
+        // a connection failure, not a refusal: provisioning the new instance can work
+        .cause()
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+    assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void anEnclaveThatRefusesTheClientCertificateFailsAtOnce() {
+    enclave.installTrust(TestChannelPki.create().ca());
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final KeyProvisioner.Options waitLong =
+        new KeyProvisioner.Options(
+            Duration.ofMinutes(1), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(10),
+        () ->
+            assertThatThrownBy(() -> new KeyProvisioner(dev, client, waitLong).provision(bundle))
+                .isInstanceOf(EnclaveHostException.class)
+                .hasMessage(
+                    "Enclave connection failed: The enclave signer does not accept this client"
+                        + " certificate")
+                .cause()
+                .isInstanceOfSatisfying(
+                    EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue()));
+    assertThat(enclave.acceptedConnections()).isOne();
+  }
+
+  @Test
+  void theTlsHandshakeCountsAgainstTheWait() throws IOException {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    // listens and never accepts: the connect succeeds, the TLS handshake never gets an answer
+    try (Listener silent = EnclaveAddress.tcp("127.0.0.1", 0).listen();
+        EnclaveClient silentClient =
+            EnclaveClient.create(
+                silent.address(), PKI.clientContext(PKI.client()), EnclaveClient.Options.DEFAULT)) {
+      final KeyProvisioner.Options longResponses =
+          new KeyProvisioner.Options(Duration.ofSeconds(1), Duration.ofMinutes(5), false, null);
+      // the session's 5 minute response timeout must not apply to the handshake
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(
+                      () -> new KeyProvisioner(dev, silentClient, longResponses).provision(bundle))
+                  .isInstanceOf(EnclaveHostException.class)
+                  .hasMessage(
+                      "Enclave connection failed: Enclave signer did not complete the TLS"
+                          + " handshake within 2000 ms"));
+    }
+  }
+
+  @Test
   void returnsTheEnclaveKeyAndHandsOverTheTrustCertificate() {
     final KeyProvisioner.Result result = provision(seal(FakeEnclaveSigner.randomKeys(1)), dev);
-    assertThat(result.enclavePublicKey())
-        .isEqualTo(PKI.enclave().certificate().getPublicKey().getEncoded());
+    assertThat(result.enclavePublicKey()).isEqualTo(enclave.tlsPublicKey());
     assertThat(enclave.trustCertificate()).contains(PKI.ca());
   }
 
@@ -128,8 +236,7 @@ class KeyProvisionerTest {
       // the nonce the release checks is the one the enclave was asked to bind into its evidence
       assertThat(enclave.evidenceNonces()).containsExactly(first.nonce(), second.nonce());
       // and the key it checks is the TLS key of the provisioning connection
-      assertThat(first.enclavePublicKey())
-          .isEqualTo(PKI.enclave().certificate().getPublicKey().getEncoded());
+      assertThat(first.enclavePublicKey()).isEqualTo(enclave.tlsPublicKey());
     }
   }
 
@@ -516,7 +623,7 @@ class KeyProvisionerTest {
     try (EnclaveClient shortRequests =
         EnclaveClient.create(
             enclave.address(),
-            PKI.clientContext(),
+            PKI.clientContext(PKI.client()),
             new EnclaveClient.Options(1, Duration.ofMillis(300)))) {
       final KeyProvisioner.Options longResponses =
           new KeyProvisioner.Options(Duration.ofSeconds(1), Duration.ofMinutes(5), false, null);
@@ -594,7 +701,9 @@ class KeyProvisionerTest {
   /** A client for port 1, where nothing listens without root, even with other test JVMs running. */
   private static EnclaveClient clientWhereNothingListens() {
     return EnclaveClient.create(
-        EnclaveAddress.tcp("127.0.0.1", 1), PKI.anonymousContext(), EnclaveClient.Options.DEFAULT);
+        EnclaveAddress.tcp("127.0.0.1", 1),
+        PKI.clientContext(PKI.client()),
+        EnclaveClient.Options.DEFAULT);
   }
 
   /** A call of {@link KeyReleaseBroker#release}: the nonce and the enclave key it checks. */

@@ -270,7 +270,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return switch (request.kind()) {
       case Protocol.STATUS -> {
         final byte[] status =
-            Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake");
+            Messages.encodeStatus(
+                Protocol.PLATFORM_DEV, 1, keys.size(), !keys.isEmpty(), bootId, "fake");
         // the protocol version is the first field
         status[0] = (byte) protocolVersion;
         yield ok(request, status);

@@ -31,8 +31,8 @@ import java.security.cert.CertificateParsingException;
 import java.security.cert.PKIXParameters;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.AEADBadTagException;
@@ -46,19 +46,23 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>It travels in the bundle, authenticated by an AES-256-GCM tag under the bundle's data key, so
  * only whoever sealed the keys chooses it. The first certificate that {@link #load} verifies is
  * installed until the enclave restarts; the same certificate again is accepted, any other refused.
+ * Once one is installed, the TLS handshake admits only the client certificates it accepts.
  *
  * <ul>
- *   <li>A <b>CA certificate</b> accepts a client certificate that it issued directly, with extended
- *       key usage clientAuth, key usage digitalSignature if key usage is present, and valid now.
- *   <li>Any other (<b>leaf</b>) certificate accepts a client certificate equal to it and valid now.
+ *   <li>A <b>CA certificate</b> (key usage keyCertSign if key usage is present) accepts a client
+ *       certificate that it issued directly, that is not a CA itself, with extended key usage
+ *       clientAuth, key usage digitalSignature if key usage is present, and valid now.
+ *   <li>Any other (<b>leaf</b>) certificate accepts a client certificate equal to it.
  * </ul>
  *
- * <p>Validity is checked against the enclave clock, which the Nitro hypervisor sets. Rejection
- * reasons are fixed text: they reach the host and the enclave log.
+ * <p>The trust certificate itself must be valid at every check too. Validity is checked against the
+ * enclave clock, which the Nitro hypervisor sets. Rejection reasons are fixed text: they reach the
+ * host and the enclave log.
  */
 public final class TrustCertificate {
   private static final int TAG_BITS = Protocol.TRUST_TAG_SIZE * 8;
   private static final int DIGITAL_SIGNATURE = 0;
+  private static final int KEY_CERT_SIGN = 5;
 
   private final AtomicReference<X509Certificate> installed = new AtomicReference<>();
 
@@ -67,25 +71,43 @@ public final class TrustCertificate {
   }
 
   /**
-   * Verifies {@code sealed} under {@code dek} and installs its certificate, unless another one is
-   * installed.
+   * Verifies {@code sealed} under {@code dek} and installs its certificate, unless it is installed
+   * already.
    *
-   * @throws TrustRejectedException when the tag does not verify, the certificate does not parse or
-   *     is not valid now, or another certificate is installed
+   * @param client the client certificate of the connection that loads it: a trust certificate that
+   *     does not accept it is refused, so that its provisioner can reconnect after the install
+   * @return true when this call installed the certificate, false when it was installed already
+   * @throws TrustRejectedException when the tag does not verify, the certificate does not parse, is
+   *     not valid now, is a CA that may not sign certificates or does not accept {@code client}, or
+   *     another certificate is installed
    */
-  public void load(final SealedTrust sealed, final byte[] dek) throws TrustRejectedException {
+  public boolean load(final SealedTrust sealed, final byte[] dek, final X509Certificate client)
+      throws TrustRejectedException {
     final byte[] der = sealed.certificate();
     verifyTag(sealed.nonce(), sealed.tag(), der, dek);
     final X509Certificate certificate = parse(der);
-    try {
-      certificate.checkValidity();
-    } catch (final CertificateExpiredException e) {
-      throw new TrustRejectedException("the trust certificate has expired");
-    } catch (final CertificateNotYetValidException e) {
-      throw new TrustRejectedException("the trust certificate is not valid yet");
+    final String invalid = validity(certificate);
+    if (invalid != null) {
+      throw new TrustRejectedException(invalid);
+    }
+    final boolean ca = isCa(certificate);
+    final boolean[] keyUsage = certificate.getKeyUsage();
+    if (ca && keyUsage != null && !keyUsage[KEY_CERT_SIGN]) {
+      throw new TrustRejectedException(
+          "the trust certificate is a CA whose key usage does not allow certificate signing");
+    }
+    final X509Certificate current = installed.get();
+    // Certificate.equals compares the DER encodings
+    if (current != null && !current.equals(certificate)) {
+      throw new TrustRejectedException("another trust certificate is installed");
+    }
+    final String rejection = rejection(certificate, client);
+    if (rejection != null) {
+      throw new TrustRejectedException(
+          "the trust certificate does not accept the client certificate of this connection: "
+              + rejection);
     }
     if (installed.compareAndSet(null, certificate)) {
-      final boolean ca = certificate.getBasicConstraints() >= 0;
       Log.info(
           "trust certificate installed: "
               + (ca ? "CA" : "leaf")
@@ -93,51 +115,69 @@ public final class TrustCertificate {
               + certificate.getSerialNumber().toString(16)
               + ", valid until "
               + certificate.getNotAfter().toInstant());
-      return;
+      return true;
     }
-    // Certificate.equals compares the DER encodings
     if (!installed.get().equals(certificate)) {
       throw new TrustRejectedException("another trust certificate is installed");
     }
+    return false;
   }
 
   /**
    * Why the installed trust certificate does not accept {@code client}, or null when it does. With
    * no trust certificate installed every client is accepted.
    */
-  public String rejection(final Optional<X509Certificate> client) {
+  public String rejection(final X509Certificate client) {
     final X509Certificate anchor = installed.get();
-    if (anchor == null) {
-      return null;
+    return anchor == null ? null : rejection(anchor, client);
+  }
+
+  /** Why {@code anchor} does not accept {@code client}, or null when it does. */
+  private static String rejection(final X509Certificate anchor, final X509Certificate client) {
+    final String anchorInvalid = validity(anchor);
+    if (anchorInvalid != null) {
+      return anchorInvalid;
     }
-    if (client.isEmpty()) {
-      return "no client certificate";
+    if (!isCa(anchor)) {
+      return anchor.equals(client) ? null : "client certificate is not the trust certificate";
     }
-    final X509Certificate certificate = client.get();
-    final boolean ca = anchor.getBasicConstraints() >= 0;
-    if (!ca && !anchor.equals(certificate)) {
-      return "client certificate is not the trust certificate";
+    if (isCa(client)) {
+      return "client certificate is a CA certificate";
     }
-    if (ca) {
-      if (!allowsClientAuthentication(certificate)) {
-        return "client certificate does not allow TLS client authentication (extended key usage)";
-      }
-      final boolean[] keyUsage = certificate.getKeyUsage();
-      if (keyUsage != null && !keyUsage[DIGITAL_SIGNATURE]) {
-        return "client certificate key usage does not allow digital signatures";
-      }
+    if (!allowsClientAuthentication(client)) {
+      return "client certificate does not allow TLS client authentication (extended key usage)";
+    }
+    final boolean[] keyUsage = client.getKeyUsage();
+    if (keyUsage != null && !keyUsage[DIGITAL_SIGNATURE]) {
+      return "client certificate key usage does not allow digital signatures";
     }
     try {
-      certificate.checkValidity();
+      client.checkValidity();
     } catch (final CertificateExpiredException e) {
       return "client certificate has expired";
     } catch (final CertificateNotYetValidException e) {
       return "client certificate is not valid yet";
     }
-    if (ca && !issuedBy(certificate, anchor)) {
+    if (!issuedBy(client, anchor)) {
       return "client certificate is not issued by the trust certificate";
     }
     return null;
+  }
+
+  private static boolean isCa(final X509Certificate certificate) {
+    return certificate.getBasicConstraints() >= 0;
+  }
+
+  /** Why the trust certificate is not valid now, or null when it is. */
+  private static String validity(final X509Certificate trust) {
+    try {
+      trust.checkValidity();
+      return null;
+    } catch (final CertificateExpiredException e) {
+      return "the trust certificate has expired";
+    } catch (final CertificateNotYetValidException e) {
+      return "the trust certificate is not valid yet";
+    }
   }
 
   private static boolean allowsClientAuthentication(final X509Certificate certificate) {
@@ -177,7 +217,7 @@ public final class TrustCertificate {
     }
     try {
       gcm.init(Cipher.DECRYPT_MODE, new BorrowedAesKey(dek), new GCMParameterSpec(TAG_BITS, nonce));
-      gcm.updateAAD(der);
+      gcm.updateAAD(SealedTrust.additionalData(der));
       gcm.doFinal(tag);
     } catch (final AEADBadTagException e) {
       throw new TrustRejectedException("the trust certificate is not sealed under this data key");
@@ -200,14 +240,23 @@ public final class TrustCertificate {
     }
   }
 
+  /** Parses exactly one DER certificate: no trailing bytes, no PEM, no other encoding. */
   private static X509Certificate parse(final byte[] der) throws TrustRejectedException {
+    final X509Certificate certificate;
+    final byte[] encoded;
     try {
-      return (X509Certificate)
-          CertificateFactory.getInstance("X.509")
-              .generateCertificate(new ByteArrayInputStream(der));
+      certificate =
+          (X509Certificate)
+              CertificateFactory.getInstance("X.509")
+                  .generateCertificate(new ByteArrayInputStream(der));
+      encoded = certificate.getEncoded();
     } catch (final CertificateException | RuntimeException e) {
       throw new TrustRejectedException("the trust certificate does not parse");
     }
+    if (!Arrays.equals(encoded, der)) {
+      throw new TrustRejectedException("the trust certificate is not exactly one DER certificate");
+    }
+    return certificate;
   }
 
   /** The trust certificate was not installed. The message is fixed text. */

@@ -25,6 +25,7 @@ import tech.pegasys.teku.infrastructure.bytes.Bytes4;
 import tech.pegasys.teku.infrastructure.ssz.SszContainer;
 import tech.pegasys.teku.infrastructure.ssz.SszData;
 import tech.pegasys.teku.infrastructure.ssz.impl.SszContainerImpl;
+import tech.pegasys.teku.infrastructure.ssz.primitive.SszBoolean;
 import tech.pegasys.teku.infrastructure.ssz.primitive.SszByte;
 import tech.pegasys.teku.infrastructure.ssz.schema.SszContainerSchema;
 import tech.pegasys.teku.infrastructure.ssz.schema.SszListSchema;
@@ -42,6 +43,7 @@ import tech.pegasys.teku.spec.datastructures.state.Checkpoint;
 import tech.pegasys.teku.spec.logic.common.helpers.MiscHelpers;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.LoadKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 
@@ -142,6 +144,7 @@ class TekuSszCompatibilityTest {
         SszPrimitiveSchemas.UINT8_SCHEMA,
         UINT16,
         UINT32,
+        SszPrimitiveSchemas.BOOLEAN_SCHEMA,
         SszByteVectorSchema.create(16),
         SszByteListSchema.create(maxVersionSize));
   }
@@ -175,6 +178,10 @@ class TekuSszCompatibilityTest {
     return SszListSchema.create(SEALED_KEY, maxCount);
   }
 
+  private static SszContainerSchema<SszContainer> loadKeysSchema(final int maxCount) {
+    return container(SszPrimitiveSchemas.BOOLEAN_SCHEMA, sealedKeysSchema(maxCount));
+  }
+
   // ------------------------------------------------------------------ messages
 
   @Test
@@ -187,7 +194,7 @@ class TekuSszCompatibilityTest {
   private void assertStatus(final String version) throws Exception {
     final byte[] bootId = randomBytes(random, 16);
     final byte[] ours =
-        Messages.encodeStatus(Protocol.PLATFORM_AWS_NITRO, 4, 1000, bootId, version);
+        Messages.encodeStatus(Protocol.PLATFORM_AWS_NITRO, 4, 1000, true, bootId, version);
     assertSameEncoding(
         ours,
         statusSchema(MAX_VERSION_SIZE),
@@ -195,6 +202,7 @@ class TekuSszCompatibilityTest {
         uint8(Protocol.PLATFORM_AWS_NITRO),
         uint16(4),
         uint32(1000),
+        SszBoolean.of(true),
         vector(bootId),
         list(MAX_VERSION_SIZE, version.getBytes(US_ASCII)));
     assertThat(Messages.decodeStatus(ours))
@@ -204,6 +212,7 @@ class TekuSszCompatibilityTest {
                 Protocol.PLATFORM_AWS_NITRO,
                 4,
                 1000,
+                true,
                 HexFormat.of().formatHex(bootId),
                 version));
   }
@@ -534,11 +543,12 @@ class TekuSszCompatibilityTest {
 
   @Test
   void loadKeysRequest() throws Exception {
-    assertLoadKeys(3);
-    assertLoadKeys(MAX_LOAD_KEYS);
+    assertLoadKeys(3, true);
+    assertLoadKeys(MAX_LOAD_KEYS, false);
   }
 
-  private void assertLoadKeys(final int count) throws Exception {
+  @SuppressWarnings("unchecked")
+  private void assertLoadKeys(final int count, final boolean last) throws Exception {
     final List<SealedKey> keys = new ArrayList<>();
     final List<SszData> elements = new ArrayList<>();
     for (int i = 0; i < count; i++) {
@@ -547,11 +557,15 @@ class TekuSszCompatibilityTest {
       keys.add(key);
       elements.add(sealedKey(key));
     }
-    final byte[] ours = Messages.encodeSealedKeys(keys);
-    assertSameListEncoding(ours, sealedKeysSchema(MAX_LOAD_KEYS), elements);
-    assertThat(Messages.decodeSealedKeys(ours))
-        .usingRecursiveFieldByFieldElementComparator()
-        .isEqualTo(keys);
+    final byte[] ours = Messages.encodeLoadKeysRequest(new LoadKeysRequest(last, keys));
+    assertSameEncoding(
+        ours,
+        loadKeysSchema(MAX_LOAD_KEYS),
+        SszBoolean.of(last),
+        sealedKeysSchema(MAX_LOAD_KEYS).createFromElements(elements));
+    final LoadKeysRequest decoded = Messages.decodeLoadKeysRequest(ours);
+    assertThat(decoded.last()).isEqualTo(last);
+    assertThat(decoded.keys()).usingRecursiveFieldByFieldElementComparator().isEqualTo(keys);
   }
 
   private static SszData sealedKey(final SealedKey key) {
@@ -609,6 +623,7 @@ class TekuSszCompatibilityTest {
                     uint8(Protocol.PLATFORM_AWS_NITRO),
                     uint16(4),
                     uint32(1000),
+                    SszBoolean.of(false),
                     vector(bootId),
                     list(MAX_VERSION_SIZE + 1, randomBytes(MAX_VERSION_SIZE + 1))))
             .sszSerialize(),
@@ -699,10 +714,15 @@ class TekuSszCompatibilityTest {
       sealedKeyElements.add(sealedKey(sealedKeys.get(i)));
     }
     assertBothRefuse(
-        sealedKeysSchema(MAX_LOAD_KEYS + 1).createFromElements(sealedKeyElements).sszSerialize(),
-        sealedKeysSchema(MAX_LOAD_KEYS),
-        Messages::decodeSealedKeys);
-    assertThatThrownBy(() -> Messages.encodeSealedKeys(sealedKeys))
+        loadKeysSchema(MAX_LOAD_KEYS + 1)
+            .createFromFieldValues(
+                List.of(
+                    SszBoolean.of(true),
+                    sealedKeysSchema(MAX_LOAD_KEYS + 1).createFromElements(sealedKeyElements)))
+            .sszSerialize(),
+        loadKeysSchema(MAX_LOAD_KEYS),
+        Messages::decodeLoadKeysRequest);
+    assertThatThrownBy(() -> Messages.encodeLoadKeysRequest(new LoadKeysRequest(true, sealedKeys)))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

@@ -105,7 +105,7 @@ class KeySealerTest {
         EnclaveClient client =
             EnclaveClient.create(
                 enclave.address(),
-                TestChannelPki.shared().clientContext(),
+                TestChannelPki.shared().clientContext(TestChannelPki.shared().client()),
                 EnclaveClient.Options.DEFAULT);
         DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
       new KeyProvisioner(
@@ -152,12 +152,15 @@ class KeySealerTest {
       final SealedTrust trust = bundle.trust();
       assertThat(trust.certificate()).isEqualTo(TRUST.getEncoded());
       assertThat(trust.tag()).hasSize(Protocol.TRUST_TAG_SIZE);
+      final AesGcm.Sealed tag = new AesGcm.Sealed(trust.nonce(), trust.tag());
       try (AesGcm gcm = new AesGcm(broker.dataKeyCopy)) {
-        assertThat(gcm.open(trust.certificate(), new AesGcm.Sealed(trust.nonce(), trust.tag())))
-            .isEmpty();
+        assertThat(gcm.open(SealedTrust.additionalData(trust.certificate()), tag)).isEmpty();
+        // the label is part of the additional data: a tag over the bare DER does not verify
+        assertThatThrownBy(() -> gcm.open(trust.certificate(), tag))
+            .isInstanceOf(AEADBadTagException.class);
         // the tag covers the certificate: another one does not verify
         final byte[] other = TestChannelPki.shared().client().certificate().getEncoded();
-        assertThatThrownBy(() -> gcm.open(other, new AesGcm.Sealed(trust.nonce(), trust.tag())))
+        assertThatThrownBy(() -> gcm.open(SealedTrust.additionalData(other), tag))
             .isInstanceOf(AEADBadTagException.class);
       }
     }

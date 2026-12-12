@@ -87,10 +87,7 @@ public final class EnclaveSignerApp {
         implementationVersion());
   }
 
-  /**
-   * Starts a signer on {@code listen} that serves {@code context}, its requests on {@code
-   * watchdog}.
-   */
+  /** Starts a signer on {@code listen} that serves {@code context}. */
   static SignerServer start(
       final SignerContext context, final EnclaveAddress listen, final Watchdog watchdog)
       throws IOException {

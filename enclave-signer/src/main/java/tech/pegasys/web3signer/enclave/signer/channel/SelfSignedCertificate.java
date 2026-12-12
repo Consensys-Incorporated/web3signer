@@ -26,9 +26,10 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 
 /**
- * A self-signed X.509 v1 certificate for an EC P-256 key, built by hand: the JDK has no public
- * certificate builder. The certificate only carries the enclave's TLS key, which the host checks
- * against the attestation document or a pinned file, so it needs no extensions.
+ * A self-signed X.509 v3 certificate for an EC P-256 key, built by hand: the JDK has no public
+ * certificate builder. TLS 1.3 peers such as rustls refuse older versions. The certificate only
+ * carries the enclave's TLS key, which the host checks against the attestation document or a pinned
+ * key, so it needs no extensions.
  */
 final class SelfSignedCertificate {
   private static final int SEQUENCE = 0x30;
@@ -37,6 +38,10 @@ final class SelfSignedCertificate {
   private static final int BIT_STRING = 0x03;
   private static final int UTF8_STRING = 0x0c;
   private static final int UTC_TIME = 0x17;
+
+  /** {@code [0] EXPLICIT INTEGER 2}: the version field of a v3 certificate. */
+  private static final byte[] VERSION_3 = {(byte) 0xa0, 0x03, 0x02, 0x01, 0x02};
+
   private static final int SERIAL_SIZE = 8;
 
   /** OID 1.2.840.10045.4.3.2, ecdsa-with-SHA256, with its tag and length. */
@@ -67,6 +72,7 @@ final class SelfSignedCertificate {
     final byte[] tbs =
         tlv(
             SEQUENCE,
+            VERSION_3,
             tlv(INTEGER, serial(random)),
             algorithm,
             name,

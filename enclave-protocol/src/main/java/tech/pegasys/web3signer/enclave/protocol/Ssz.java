@@ -139,6 +139,11 @@ final class Ssz {
       return uint(value, 1);
     }
 
+    /** An SSZ boolean: one byte, 0 or 1. */
+    Writer bool(final boolean value) {
+      return uint(value ? 1 : 0, 1);
+    }
+
     Writer uint16(final int value) {
       return uint(value, 2);
     }
@@ -234,6 +239,13 @@ final class Ssz {
 
     int uint8() throws IOException {
       return fixed(1).get() & 0xff;
+    }
+
+    /** An SSZ boolean: any byte but 0 or 1 is malformed. */
+    boolean bool() throws IOException {
+      final int value = uint8();
+      checkBody(value <= 1, "boolean is " + value);
+      return value == 1;
     }
 
     int uint16() throws IOException {
