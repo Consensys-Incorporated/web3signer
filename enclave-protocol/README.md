@@ -64,12 +64,13 @@ Both run TLS on top (see below); there is no plaintext mode.
   `java.net.Socket`; a frame goes out as one TLS record where it fits.
 - **The enclave's key:** EC P-256, generated at every start, in a self-signed X.509 v3 certificate
   `CN=web3signer enclave signer`. `GET_EVIDENCE` binds its DER SubjectPublicKeyInfo into the
-  evidence (on AWS Nitro, the attestation document's `user_data`). `web3signer enclave provision`
-  checks it against the attestation document before it asks KMS for the data key, KMS then
-  validates the document, and provision writes the key to a file that Web3Signer pins and reads
-  again at every handshake. Web3Signer's connections, including the health check's `STATUS`, accept
-  no other key. `web3signer enclave status` accepts any enclave key, so it can succeed while
-  Web3Signer's health check is DOWN. The dev platform has no attestation.
+  evidence (on AWS Nitro, the attestation document's `user_data`). The provisioning host (Web3Signer,
+  or `web3signer enclave provision`) checks it against the attestation document before it asks KMS
+  for the data key, and KMS then validates the document. Web3Signer keeps the key in memory, and its
+  signing connections, including the health check's `STATUS`, accept no other. The `STATUS`
+  requests of Web3Signer's monitor and the two subcommands accept any enclave key, so
+  `web3signer enclave status` can succeed while Web3Signer's health check is DOWN. The dev platform
+  has no attestation.
 - **Client certificates:** the enclave requires a client certificate on every connection, and JSSE
   checks that the peer holds its key. Until a trust certificate is installed (`LOAD_TRUST`), any
   certificate passes the handshake, and the connection is untrusted
@@ -638,14 +639,14 @@ signer.
 
 ## Provisioning
 
-Provisioning moves the data key into the enclave and loads the sealed keys with it.
-`web3signer enclave provision` runs it once per call: the enclave unit after every enclave start,
-and the operator to add keys. `ProvisioningSession` pins one connection, never retries, and waits
-for each response as long as its caller allows. One provisioning asks KMS for one release.
+Provisioning moves the data key into the enclave and loads the sealed keys with it. Web3Signer runs
+it whenever the enclave runs a boot it has not provisioned; `web3signer enclave provision` runs it
+once. `ProvisioningSession` pins one connection, never retries, and waits for each response as long
+as its caller allows. One provisioning asks KMS for one release.
 
 ```mermaid
 sequenceDiagram
-  participant H as Host (web3signer enclave provision)
+  participant H as Host (Web3Signer)
   participant E as Enclave signer
   participant K as AWS KMS
   H->>E: STATUS
