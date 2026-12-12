@@ -80,6 +80,7 @@ final class ConnectionHandler {
 
   private final Connection connection;
   private final SignerContext context;
+  private final Watchdog watchdog;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -87,9 +88,14 @@ final class ConnectionHandler {
   /** The data key. Non-null in DekHeld. */
   private byte[] dek;
 
-  ConnectionHandler(final Connection connection, final SignerContext context) {
+  /**
+   * @param watchdog records when each request starts and ends
+   */
+  ConnectionHandler(
+      final Connection connection, final SignerContext context, final Watchdog watchdog) {
     this.connection = connection;
     this.context = context;
+    this.watchdog = watchdog;
   }
 
   /** A new RSA-2048 release key; only provisioning connections need one. */
@@ -110,7 +116,7 @@ final class ConnectionHandler {
    * exception.
    */
   void run() throws IOException {
-    try {
+    try (Watchdog.Slot slot = watchdog.register()) {
       while (true) {
         final Frame request;
         try {
@@ -118,7 +124,14 @@ final class ConnectionHandler {
         } catch (final EOFException peerClosed) {
           return;
         }
-        final Reply reply = handle(request.kind(), request.body());
+        // the request runs until its answer is ready; writing it is not timed
+        final Reply reply;
+        slot.begin(request.kind());
+        try {
+          reply = handle(request.kind(), request.body());
+        } finally {
+          slot.end();
+        }
         Frames.write(connection, new Frame(request.requestId(), reply.result(), reply.body()));
       }
     } finally {
