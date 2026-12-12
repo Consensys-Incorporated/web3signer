@@ -532,6 +532,10 @@ restart must not take the empty set as the signer's keys. Initialization depends
 of the same run has yet to load. A refused `LOAD_KEYS` (`BAD_REQUEST`, `KEY_LIMIT_REACHED`,
 `INVALID_STATE`) does not initialize the signer.
 
+**Watchdog.** A request that runs longer than 30 s, or 5 min for `LOAD_KEYS`, halts the signer, and
+so ends the enclave. A request runs from the moment its frame is read until its answer is ready, so
+a peer that does not read cannot end the signer.
+
 ## Provisioning
 
 Provisioning moves the data key into the enclave and loads the sealed keys with it. Its state
