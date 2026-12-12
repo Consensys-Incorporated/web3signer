@@ -23,6 +23,7 @@ import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.HexFormat;
@@ -117,6 +118,35 @@ public final class TestEnvelopes {
           Cipher.ENCRYPT_MODE, new SecretKeySpec(dek, "AES"), new GCMParameterSpec(128, nonce));
       gcm.updateAAD(publicKey);
       return new Messages.SealedKey(publicKey.clone(), nonce, gcm.doFinal(secret));
+    } catch (final GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * The LOAD_TRUST request for {@code certificate}: AES-256-GCM of an empty plaintext under {@code
+   * dek}, AAD = {@link Messages.SealedTrust#additionalData} of the certificate's DER.
+   */
+  public static Messages.SealedTrust sealTrust(
+      final byte[] dek, final X509Certificate certificate) {
+    try {
+      final byte[] der = certificate.getEncoded();
+      return sealTrust(dek, der, Messages.SealedTrust.additionalData(der));
+    } catch (final GeneralSecurityException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** A LOAD_TRUST request for {@code der} whose tag authenticates {@code additionalData}. */
+  public static Messages.SealedTrust sealTrust(
+      final byte[] dek, final byte[] der, final byte[] additionalData) {
+    try {
+      final byte[] nonce = randomBytes(12);
+      final Cipher gcm = Cipher.getInstance("AES/GCM/NoPadding");
+      gcm.init(
+          Cipher.ENCRYPT_MODE, new SecretKeySpec(dek, "AES"), new GCMParameterSpec(128, nonce));
+      gcm.updateAAD(additionalData);
+      return new Messages.SealedTrust(nonce, gcm.doFinal(), der);
     } catch (final GeneralSecurityException e) {
       throw new IllegalStateException(e);
     }

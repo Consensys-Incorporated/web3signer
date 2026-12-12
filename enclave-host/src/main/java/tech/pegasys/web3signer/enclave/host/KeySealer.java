@@ -18,12 +18,17 @@ import tech.pegasys.web3signer.bls.keystore.KeyStore;
 import tech.pegasys.web3signer.bls.keystore.KeyStoreLoader;
 import tech.pegasys.web3signer.bls.keystore.KeyStoreValidationException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.cert.CertificateEncodingException;
+import java.security.cert.CertificateExpiredException;
+import java.security.cert.CertificateNotYetValidException;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -46,14 +51,19 @@ import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * Seals BLS keys into a {@link KeyBundle}: each secret is AES-256-GCM encrypted under a fresh data
- * key from the {@link KeyReleaseBroker}, with its public key as additional data. Runs on the
- * operator's machine; never prints or logs a secret.
+ * key from the {@link KeyReleaseBroker}, with its public key as additional data. The trust
+ * certificate, which says who may use the keys, is authenticated under the same data key: a GCM tag
+ * over an empty plaintext with {@link SealedTrust#additionalData} of the certificate (a label, then
+ * the DER) as additional data, so that the tag cannot pass for a sealed key. Runs on the operator's
+ * machine; never prints or logs a secret.
  */
 public final class KeySealer {
   private static final Logger LOG = LogManager.getLogger();
   // trailing content means a damaged file, not a second value to ignore
   private static final ObjectMapper JSON =
       new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+  private static final int KEY_CERT_SIGN = 5;
+  private static final String KEY_USAGE_OID = "2.5.29.15";
 
   private final KeyReleaseBroker broker;
 
@@ -354,13 +364,16 @@ public final class KeySealer {
   public record Result(int keyCount, String keyId) {}
 
   /**
-   * Reads the keys, seals them and writes the bundle to {@code output}, replacing any file there.
+   * Reads the keys, seals them with {@code trustCertificate} and writes the bundle to {@code
+   * output}, replacing any file there.
    */
-  public Result sealToFile(final Sources sources, final Path output) {
+  public Result sealToFile(
+      final Sources sources, final X509Certificate trustCertificate, final Path output) {
     final KeyBundle bundle;
-    // the paths and the data key first, so that a wrong path fails before the KMS call, and an
-    // inaccessible KMS key before the slow decrypts
+    // the paths, the trust certificate and the data key first, so that a wrong path fails before
+    // the KMS call, and an inaccessible KMS key before the slow decrypts
     sources.checkPresent();
+    final byte[] trust = trustCertificateDer(trustCertificate);
     final Path directory = output.toAbsolutePath().getParent();
     if (directory == null || !Files.isDirectory(directory)) {
       throw new EnclaveHostException(
@@ -373,7 +386,7 @@ public final class KeySealer {
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
       final List<BLSKeyPair> keys = sources.readKeyPairs();
       try {
-        bundle = seal(dataKey, keys);
+        bundle = seal(dataKey, trust, keys);
       } finally {
         // sealed or not, the secrets are not needed any more
         destroy(keys);
@@ -391,16 +404,60 @@ public final class KeySealer {
    * Seals {@code keys} under a new data key, whose plaintext is zeroed before returning. For tests,
    * which build bundles in memory; the keys are the caller's and are not destroyed.
    */
-  KeyBundle seal(final List<BLSKeyPair> keys) {
+  KeyBundle seal(final List<BLSKeyPair> keys, final X509Certificate trustCertificate) {
+    final byte[] trust = trustCertificateDer(trustCertificate);
     try (KeyReleaseBroker.DataKey dataKey = broker.newDataKey()) {
-      return seal(dataKey, keys);
+      return seal(dataKey, trust, keys);
     }
   }
 
-  private KeyBundle seal(final KeyReleaseBroker.DataKey dataKey, final List<BLSKeyPair> keys) {
+  /**
+   * The DER of {@code certificate}, once it fits a {@code LOAD_TRUST} request, is valid now, has a
+   * key usage that can be read if it has one and, as a CA with key usage, may sign certificates:
+   * the enclave refuses it otherwise, and only after the bundle is sealed and released.
+   */
+  private static byte[] trustCertificateDer(final X509Certificate certificate) {
+    final byte[] der;
+    try {
+      der = certificate.getEncoded();
+    } catch (final CertificateEncodingException e) {
+      throw new EnclaveHostException("The trust certificate cannot be encoded", e);
+    }
+    if (der.length > Protocol.MAX_CERTIFICATE_SIZE) {
+      throw new EnclaveHostException(
+          "The trust certificate is larger than " + Protocol.MAX_CERTIFICATE_SIZE + " bytes");
+    }
+    try {
+      certificate.checkValidity();
+    } catch (final CertificateExpiredException | CertificateNotYetValidException e) {
+      throw new EnclaveHostException(
+          "The trust certificate is not valid now (valid "
+              + certificate.getNotBefore().toInstant()
+              + " to "
+              + certificate.getNotAfter().toInstant()
+              + ")");
+    }
+    final boolean[] keyUsage = certificate.getKeyUsage();
+    // a key usage extension that does not parse reads as absent, which would allow everything
+    if (keyUsage == null && certificate.getExtensionValue(KEY_USAGE_OID) != null) {
+      throw new EnclaveHostException("The trust certificate has a key usage that cannot be read");
+    }
+    if (certificate.getBasicConstraints() >= 0 && keyUsage != null && !keyUsage[KEY_CERT_SIGN]) {
+      throw new EnclaveHostException(
+          "The trust certificate is a CA whose key usage does not allow certificate signing");
+    }
+    return der;
+  }
+
+  private KeyBundle seal(
+      final KeyReleaseBroker.DataKey dataKey, final byte[] trust, final List<BLSKeyPair> keys) {
     // one cipher for the whole bundle, cleared on close
     try (AesGcm gcm = new AesGcm(dataKey.plaintext())) {
-      return new KeyBundle(dataKey.dek(), keys.stream().map(key -> seal(gcm, key)).toList());
+      // an empty plaintext: the ciphertext is the 16-byte tag over the labelled certificate
+      final AesGcm.Sealed sealed = gcm.seal(SealedTrust.additionalData(trust), new byte[0]);
+      final SealedTrust sealedTrust = new SealedTrust(sealed.nonce(), sealed.ciphertext(), trust);
+      return new KeyBundle(
+          dataKey.dek(), sealedTrust, keys.stream().map(key -> seal(gcm, key)).toList());
     }
   }
 

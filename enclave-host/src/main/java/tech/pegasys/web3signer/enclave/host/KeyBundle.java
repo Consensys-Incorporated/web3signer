@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.enclave.host;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 
 import java.util.Arrays;
 import java.util.HashSet;
@@ -24,17 +25,20 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * A sealed key bundle: BLS secrets encrypted under one data key, and the data key wrapped by a key
+ * A sealed key bundle: BLS secrets encrypted under one data key, the trust certificate that says
+ * who may use them, authenticated under the same data key, and the data key wrapped by a key
  * release provider. Holds no plaintext secret. Anything that can be built can be written and read
  * back by {@link KeyBundleFile}.
  *
  * @param dek the wrapped data key
+ * @param trust the trust certificate, with its AES-256-GCM tag under the data key
  * @param keys the sealed keys
  */
-public record KeyBundle(Dek dek, List<SealedKey> keys) {
+public record KeyBundle(Dek dek, SealedTrust trust, List<SealedKey> keys) {
 
   public KeyBundle {
     Objects.requireNonNull(dek, "dek");
+    Objects.requireNonNull(trust, "trust");
     keys = List.copyOf(Objects.requireNonNull(keys, "keys"));
     final Set<String> pubKeys = new HashSet<>();
     for (final SealedKey key : keys) {

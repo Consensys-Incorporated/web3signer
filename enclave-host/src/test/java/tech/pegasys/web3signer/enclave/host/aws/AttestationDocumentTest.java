@@ -29,6 +29,10 @@ import static tech.pegasys.web3signer.enclave.host.aws.TestAttestationDocuments.
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.HexFormat;
 
@@ -60,41 +64,70 @@ class AttestationDocumentTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
-  void readsTheNonceOfATaggedOrUntaggedDocument(final boolean tagged) {
-    assertThat(nonceOf(coseSign1(payload(NONCE, USER_DATA), tagged))).isEqualTo(NONCE);
+  void readsTheNonceAndTheUserDataOfATaggedOrUntaggedDocument(final boolean tagged) {
+    final AttestationDocument parsed =
+        AttestationDocument.parse(coseSign1(payload(NONCE, USER_DATA), tagged));
+    assertThat(parsed.nonce()).hasValueSatisfying(n -> assertThat(n).isEqualTo(NONCE));
+    assertThat(parsed.userData()).hasValueSatisfying(u -> assertThat(u).isEqualTo(USER_DATA));
   }
 
   @Test
-  void aNullOrMissingNonceIsEmpty() {
-    assertThat(AttestationDocument.parse(document(null, USER_DATA)).nonce()).isEmpty();
+  void aNullOrMissingFieldIsEmpty() {
+    final AttestationDocument nulls = AttestationDocument.parse(document(null, null));
+    assertThat(nulls.nonce()).isEmpty();
+    assertThat(nulls.userData()).isEmpty();
     final byte[] payload = map(tstr("module_id"), tstr("i-0"), tstr("pcrs"), map());
-    assertThat(AttestationDocument.parse(coseSign1(payload, true)).nonce()).isEmpty();
+    final AttestationDocument missing = AttestationDocument.parse(coseSign1(payload, true));
+    assertThat(missing.nonce()).isEmpty();
+    assertThat(missing.userData()).isEmpty();
   }
 
   @Test
   void readsADefiniteLengthPayload() {
     final byte[] payload = map(tstr("user_data"), bstr(USER_DATA), tstr("nonce"), bstr(NONCE));
-    assertThat(nonceOf(coseSign1(payload, false))).isEqualTo(NONCE);
+    final AttestationDocument parsed = AttestationDocument.parse(coseSign1(payload, false));
+    assertThat(parsed.nonce()).hasValueSatisfying(n -> assertThat(n).isEqualTo(NONCE));
+    assertThat(parsed.userData()).hasValueSatisfying(u -> assertThat(u).isEqualTo(USER_DATA));
   }
 
   @Test
-  void readsADocumentFromAnEnclaveWithATlsKeyInUserData() throws IOException {
+  void readsADocumentFromAnEnclaveWithATlsKeyInUserData()
+      throws IOException, GeneralSecurityException {
     // GET_EVIDENCE from an enclave in production mode on a Nitro instance, asked with this nonce;
     // the enclave build put its TLS key into user_data
-    assertThat(nonceOf(resource("nitro-attestation-document.cbor")))
-        .isEqualTo(
-            HexFormat.of()
-                .parseHex("a1f76ff47c16ffb6d923ea7f65012b8b598a784dc011a9c317e63d83fd436d61"));
+    final AttestationDocument parsed =
+        AttestationDocument.parse(resource("nitro-attestation-document.cbor"));
+    assertThat(parsed.nonce())
+        .hasValueSatisfying(
+            n ->
+                assertThat(n)
+                    .isEqualTo(
+                        HexFormat.of()
+                            .parseHex(
+                                "a1f76ff47c16ffb6d923ea7f65012b8b598a784dc011a9c317e63d83fd436d61")));
+    // user_data: the enclave's TLS key, an EC P-256 SubjectPublicKeyInfo
+    final ECPublicKey key =
+        (ECPublicKey)
+            KeyFactory.getInstance("EC")
+                .generatePublic(new X509EncodedKeySpec(parsed.userData().orElseThrow()));
+    assertThat(key.getParams().getCurve().getField().getFieldSize()).isEqualTo(256);
   }
 
   @Test
   void readsADocumentFromAnEnclaveWithoutUserData() throws IOException {
     // GET_EVIDENCE from the enclave image of 26.12.0+5-g13e7f3e0 (before the TLS transport) in
     // production mode on a Nitro instance, asked with this nonce: untagged, user_data null
-    assertThat(nonceOf(resource("nitro-attestation-document-without-user-data.cbor")))
-        .isEqualTo(
-            HexFormat.of()
-                .parseHex("7c1d3b2e5a0f4968b1e2d3c4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718"));
+    final AttestationDocument parsed =
+        AttestationDocument.parse(resource("nitro-attestation-document-without-user-data.cbor"));
+    assertThat(parsed.nonce())
+        .hasValueSatisfying(
+            n ->
+                assertThat(n)
+                    .isEqualTo(
+                        HexFormat.of()
+                            .parseHex(
+                                "7c1d3b2e5a0f4968b1e2d3c4a5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718")));
+    assertThat(parsed.userData()).isEmpty();
   }
 
   @Test
@@ -263,6 +296,11 @@ class AttestationDocumentTest {
     assertRefused(
         coseSign1(map(tstr("nonce"), new byte[] {(byte) 0xf7}), true),
         "nonce is not a byte string");
+    assertRefused(
+        coseSign1(map(tstr("user_data"), tstr("key")), true), "user_data is not a byte string");
+    assertRefused(
+        coseSign1(map(tstr("user_data"), new byte[] {(byte) 0xf7}), true),
+        "user_data is not a byte string");
   }
 
   @Test
@@ -294,6 +332,9 @@ class AttestationDocumentTest {
     assertRefused(
         coseSign1(map(tstr("nonce"), concat(tag, TestAttestationDocuments.NULL)), true),
         "nonce is tagged");
+    assertRefused(
+        coseSign1(map(tstr("user_data"), concat(tag, bstr(USER_DATA))), true),
+        "user_data is tagged");
     // every key is read, the nonce's and the others'
     assertRefused(
         coseSign1(map(concat(tag, tstr("nonce")), bstr(NONCE)), true), "the key nonce is tagged");
@@ -366,6 +407,8 @@ class AttestationDocumentTest {
   void returnsCopies() {
     final AttestationDocument parsed = AttestationDocument.parse(document(NONCE, USER_DATA));
     parsed.nonce().orElseThrow()[0] = 0;
+    parsed.userData().orElseThrow()[0] = 0;
     assertThat(parsed.nonce()).hasValueSatisfying(n -> assertThat(n).isEqualTo(NONCE));
+    assertThat(parsed.userData()).hasValueSatisfying(u -> assertThat(u).isEqualTo(USER_DATA));
   }
 }

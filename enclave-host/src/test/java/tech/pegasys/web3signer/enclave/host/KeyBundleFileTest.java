@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -50,6 +51,7 @@ class KeyBundleFileTest {
               "arn:aws:kms:us-east-1:111122223333:key/0b9c",
               Map.of("purpose", "web3signer-enclave-bls-keys"),
               filled(20, 7)),
+          new SealedTrust(filled(12, 8), filled(16, 9), filled(300, 10)),
           List.of(
               new SealedKey(filled(48, 1), filled(12, 2), filled(48, 3)),
               new SealedKey(filled(48, 4), filled(12, 5), filled(48, 6))));
@@ -63,9 +65,25 @@ class KeyBundleFileTest {
           + "03".repeat(48)
           + "\"}";
 
+  private static final String TRUST =
+      "{\"certificate\":\"0x0a0b\",\"nonce\":\"0x"
+          + "08".repeat(12)
+          + "\",\"tag\":\"0x"
+          + "09".repeat(16)
+          + "\"}";
+
   private static String bundle(
       final String version, final String dek, final String keys, final String after) {
-    return "{\"version\":" + version + ",\"dek\":" + dek + ",\"keys\":[" + keys + "]}" + after;
+    return "{\"version\":"
+        + version
+        + ",\"dek\":"
+        + dek
+        + ",\"trust\":"
+        + TRUST
+        + ",\"keys\":["
+        + keys
+        + "]}"
+        + after;
   }
 
   private static String dek(final String provider, final String context, final String wrapped) {
@@ -96,9 +114,61 @@ class KeyBundleFileTest {
   }
 
   @Test
+  void theTrustCertificateRoundTripsBeforeTheKeys() {
+    final String json = KeyBundleFile.toJson(BUNDLE);
+    assertThat(json)
+        .contains("\"version\" : 2")
+        .contains("\"certificate\" : \"0x" + "0a".repeat(300) + "\"")
+        .contains("\"nonce\" : \"0x" + "08".repeat(12) + "\"")
+        .contains("\"tag\" : \"0x" + "09".repeat(16) + "\"");
+    assertThat(json.indexOf("\"trust\""))
+        .isBetween(json.indexOf("\"dek\""), json.indexOf("\"keys\""));
+    assertThat(KeyBundleFile.fromJson(json).trust()).isEqualTo(BUNDLE.trust());
+  }
+
+  @Test
+  void aVersion1BundleIsRefused() {
+    final String json =
+        "{\"version\":1,\"dek\":" + dek("\"dev\"", "{}", "0x010203") + ",\"keys\":[" + KEY + "]}";
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Unsupported key bundle version: 1");
+  }
+
+  @Test
+  void aBundleWithoutATrustCertificateIsRefused() {
+    final String json =
+        bundle("2", dek("\"dev\"", "{}", "0x010203"), KEY, "").replace(",\"trust\":" + TRUST, "");
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Key bundle is not valid at `trust`:");
+  }
+
+  @Test
+  void aMalformedTrustEntryIsRefusedWithItsPath() {
+    final String baseline = bundle("2", dek("\"dev\"", "{}", "0x010203"), KEY, "");
+    assertThatThrownBy(
+            () -> KeyBundleFile.fromJson(baseline.replace("\"0x" + "09".repeat(16), "\"0x0909")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("Key bundle is not valid at `trust`: Sealed trust tag must be 16 bytes");
+    assertThatThrownBy(
+            () -> KeyBundleFile.fromJson(baseline.replace("\"0x" + "08".repeat(12), "\"0xzz")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Key bundle is not valid at `trust.nonce`: not hex");
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(baseline.replace("\"0x0a0b\"", "\"0x\"")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Key bundle is not valid at `trust`: Sealed trust certificate");
+    assertThatThrownBy(
+            () -> KeyBundleFile.fromJson(baseline.replace("\"certificate\":\"0x0a0b\",", "")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith("Key bundle is not valid at `trust.certificate`:");
+  }
+
+  @Test
   void writeReplacesAnExistingBundle(@TempDir final Path dir) throws Exception {
     final Path file = dir.resolve("keys.bundle.json");
-    KeyBundleFile.write(new KeyBundle(BUNDLE.dek(), List.of(BUNDLE.keys().getFirst())), file);
+    KeyBundleFile.write(
+        new KeyBundle(BUNDLE.dek(), BUNDLE.trust(), List.of(BUNDLE.keys().getFirst())), file);
     KeyBundleFile.write(BUNDLE, file);
     assertThat(KeyBundleFile.read(file)).isEqualTo(BUNDLE);
     assertThat(dir.toFile().list()).containsExactly("keys.bundle.json");
@@ -167,6 +237,7 @@ class KeyBundleFileTest {
                 "arn:aws:kms:us-east-1:111122223333:key/0b9c",
                 Map.of("d", "4", "b", "2", "e", "5", "a", "1", "c", "3"),
                 filled(20, 7)),
+            BUNDLE.trust(),
             List.of());
     final String json = KeyBundleFile.toJson(bundle).replaceAll("\\s+", "");
     assertThat(json)
@@ -176,10 +247,10 @@ class KeyBundleFileTest {
 
   @Test
   void unknownVersionIsRefusedBeforeItsFieldsAreRead() {
-    final String json = "{\"version\":2,\"dataKey\":{}}";
+    final String json = "{\"version\":3,\"dataKey\":{}}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Unsupported key bundle version: 2");
+        .hasMessage("Unsupported key bundle version: 3");
   }
 
   @ParameterizedTest
@@ -192,7 +263,7 @@ class KeyBundleFileTest {
 
   @Test
   void missingVersionIsRefused() {
-    final String json = KeyBundleFile.toJson(BUNDLE).replace("\"version\" : 1,", "");
+    final String json = KeyBundleFile.toJson(BUNDLE).replace("\"version\" : 2,", "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Unsupported key bundle version: none");
@@ -290,8 +361,10 @@ class KeyBundleFileTest {
   @Test
   void nullKeyEntryIsRefused() {
     final String json =
-        "{\"version\":1,\"dek\":{\"provider\":\"dev\",\"keyId\":\"dev\","
-            + "\"encryptionContext\":{},\"wrapped\":\"0x010203\"},\"keys\":[null]}";
+        "{\"version\":2,\"dek\":{\"provider\":\"dev\",\"keyId\":\"dev\","
+            + "\"encryptionContext\":{},\"wrapped\":\"0x010203\"},\"trust\":"
+            + TRUST
+            + ",\"keys\":[null]}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at `keys.0`:");
@@ -300,8 +373,10 @@ class KeyBundleFileTest {
   @Test
   void missingKeysAreRefused() {
     final String json =
-        "{\"version\":1,\"dek\":{\"provider\":\"dev\",\"keyId\":\"dev\","
-            + "\"encryptionContext\":{},\"wrapped\":\"0x010203\"}}";
+        "{\"version\":2,\"dek\":{\"provider\":\"dev\",\"keyId\":\"dev\","
+            + "\"encryptionContext\":{},\"wrapped\":\"0x010203\"},\"trust\":"
+            + TRUST
+            + "}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at `keys`:");
@@ -310,7 +385,7 @@ class KeyBundleFileTest {
   @Test
   void strictBaselineIsAccepted() {
     final KeyBundle parsed =
-        KeyBundleFile.fromJson(bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, ""));
+        KeyBundleFile.fromJson(bundle("2", dek("\"dev\"", "{}", "0x010203"), KEY, ""));
     assertThat(parsed.dek().encryptionContext()).isEmpty();
     assertThat(parsed.keys()).hasSize(1);
   }
@@ -324,21 +399,21 @@ class KeyBundleFileTest {
         "version 1.9 | 1.9 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
         "version 1.0 | 1.0 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
         "version null | null | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
-        "provider null | 1 | null | {} | 0x010203"
+        "provider null | 2 | null | {} | 0x010203"
             + " | Key bundle is not valid at `dek.provider`:",
-        "unknown provider | 1 | \"bogus\" | {} | 0x010203 | Unknown key bundle provider: expected",
-        "empty wrapped key | 1 | \"dev\" | {} | '' | The wrapped data key is empty",
-        "dev with a context | 1 | \"dev\" | {\"a\":\"b\"} | 0x010203"
+        "unknown provider | 2 | \"bogus\" | {} | 0x010203 | Unknown key bundle provider: expected",
+        "empty wrapped key | 2 | \"dev\" | {} | '' | The wrapped data key is empty",
+        "dev with a context | 2 | \"dev\" | {\"a\":\"b\"} | 0x010203"
             + " | A dev data key needs keyId dev and an empty encryption context",
-        "context as an array | 1 | \"dev\" | [\"a\"] | 0x010203"
+        "context as an array | 2 | \"dev\" | [\"a\"] | 0x010203"
             + " | Key bundle is not valid at `dek.encryptionContext`:",
-        "context as a string | 1 | \"dev\" | \"a\" | 0x010203"
+        "context as a string | 2 | \"dev\" | \"a\" | 0x010203"
             + " | Key bundle is not valid at `dek.encryptionContext`:",
-        "context object value | 1 | \"dev\" | {\"a\":{}} | 0x010203"
+        "context object value | 2 | \"dev\" | {\"a\":{}} | 0x010203"
             + " | Key bundle is not valid at `dek.encryptionContext.?`:",
-        "context number value | 1 | \"dev\" | {\"a\":12} | 0x010203"
+        "context number value | 2 | \"dev\" | {\"a\":12} | 0x010203"
             + " | Key bundle is not valid at `dek.encryptionContext.?`:",
-        "context null value | 1 | \"dev\" | {\"a\":null} | 0x010203"
+        "context null value | 2 | \"dev\" | {\"a\":null} | 0x010203"
             + " | Key bundle is not valid at `dek.encryptionContext.?`:",
       })
   void looseFieldsAreRefused(
@@ -366,21 +441,22 @@ class KeyBundleFileTest {
 
   @Test
   void dekThatIsNotAnObjectIsRefused() {
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(bundle("1", "\"dev\"", KEY, "")))
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(bundle("2", "\"dev\"", KEY, "")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at `dek`:");
   }
 
   @Test
   void missingDekIsRefused() {
-    assertThatThrownBy(() -> KeyBundleFile.fromJson("{\"version\":1,\"keys\":[]}"))
+    assertThatThrownBy(
+            () -> KeyBundleFile.fromJson("{\"version\":2,\"trust\":" + TRUST + ",\"keys\":[]}"))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at `dek`:");
   }
 
   @Test
   void nullDekIsRefused() {
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(bundle("1", "null", KEY, "")))
+    assertThatThrownBy(() -> KeyBundleFile.fromJson(bundle("2", "null", KEY, "")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at `dek`:");
   }
@@ -388,7 +464,11 @@ class KeyBundleFileTest {
   @Test
   void nullKeysAreRefused() {
     final String json =
-        "{\"version\":1,\"dek\":" + dek("\"dev\"", "{}", "0x010203") + ",\"keys\":null}";
+        "{\"version\":2,\"dek\":"
+            + dek("\"dev\"", "{}", "0x010203")
+            + ",\"trust\":"
+            + TRUST
+            + ",\"keys\":null}";
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at `keys`:");
@@ -397,7 +477,7 @@ class KeyBundleFileTest {
   @Test
   void duplicateFieldsAreRefused() {
     final String json =
-        bundle("1", dek("\"aws-kms\",\"provider\":\"dev\"", "{}", "0x010203"), KEY, "");
+        bundle("2", dek("\"aws-kms\",\"provider\":\"dev\"", "{}", "0x010203"), KEY, "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at line 1, column ");
@@ -405,7 +485,7 @@ class KeyBundleFileTest {
 
   @Test
   void trailingContentIsRefused() {
-    final String json = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, " {");
+    final String json = bundle("2", dek("\"dev\"", "{}", "0x010203"), KEY, " {");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Key bundle is not valid at line 1, column ");
@@ -413,13 +493,13 @@ class KeyBundleFileTest {
 
   @Test
   void duplicatePublicKeysAreRefused() {
-    final String json = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY + "," + KEY, "");
+    final String json = bundle("2", dek("\"dev\"", "{}", "0x010203"), KEY + "," + KEY, "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Key bundle holds public key 0x" + "01".repeat(48) + " more than once");
   }
 
-  private static final String BASELINE = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, "");
+  private static final String BASELINE = bundle("2", dek("\"dev\"", "{}", "0x010203"), KEY, "");
 
   static Stream<Arguments> otherLooseInput() {
     return Stream.of(
@@ -449,8 +529,8 @@ class KeyBundleFileTest {
         refused("keys as a string", "\"keys\":[" + KEY + "]", "\"keys\":\"\"", "`keys`"),
         refused(
             "duplicate top-level field",
-            "{\"version\":1,",
-            "{\"version\":1,\"version\":1,",
+            "{\"version\":2,",
+            "{\"version\":2,\"version\":2,",
             "line 1"),
         refused(
             "duplicate context field",
@@ -483,6 +563,7 @@ class KeyBundleFileTest {
                 "arn:aws:kms:us-east-1:111122223333:key/0b9c",
                 Map.of("note", "caf\u00e9", "lone", "x\ud800y"),
                 filled(20, 7)),
+            BUNDLE.trust(),
             BUNDLE.keys());
     final Path file = dir.resolve("keys.bundle.json");
     KeyBundleFile.write(bundle, file);
@@ -502,15 +583,15 @@ class KeyBundleFileTest {
         Arguments.of("a string", "\"" + SECRET + "\""),
         Arguments.of("as the version", bundle("\"" + SECRET + "\"", "{}", "", "")),
         Arguments.of(
-            "as the provider", bundle("1", dek("\"" + SECRET + "\"", "{}", "0x01"), "", "")),
-        Arguments.of("as hex", bundle("1", dek("\"dev\"", "{}", SECRET), "", "")),
+            "as the provider", bundle("2", dek("\"" + SECRET + "\"", "{}", "0x01"), "", "")),
+        Arguments.of("as hex", bundle("2", dek("\"dev\"", "{}", SECRET), "", "")),
         Arguments.of(
             "as a context key",
-            bundle("1", dek("\"dev\"", "{\"" + SECRET + "\":1}", "0x01"), "", "")),
+            bundle("2", dek("\"dev\"", "{\"" + SECRET + "\":1}", "0x01"), "", "")),
         Arguments.of(
             "as a field given twice",
             bundle(
-                "1",
+                "2",
                 dek("\"dev\"", "{\"" + SECRET + "\":\"a\",\"" + SECRET + "\":\"b\"}", "0x01"),
                 "",
                 "")),

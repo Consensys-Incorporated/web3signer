@@ -18,7 +18,14 @@ import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.Collection;
 import java.util.Optional;
 
 import picocli.CommandLine.Command;
@@ -83,6 +90,15 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
   private Path rawKeysFile;
 
   @Option(
+      names = "--trust-certificate-file",
+      description =
+          "Certificate that grants access to the sealed keys: a CA certificate whose client"
+              + " certificates (extended key usage clientAuth) may use them, or the one client"
+              + " certificate that may. PEM or DER.",
+      paramLabel = "<FILE>")
+  private Path trustCertificateFile;
+
+  @Option(
       names = "--output",
       description = "Key bundle file to write, replacing any file there.",
       paramLabel = "<FILE>")
@@ -97,17 +113,40 @@ public class EnclaveSealSubCommand extends EnclaveSubCommand.Tool {
       throw new ParameterException(spec.commandLine(), "--platform: " + e.getMessage());
     }
     required(output, "--output=<FILE>");
+    required(trustCertificateFile, "--trust-certificate-file=<FILE>");
     checkKeySources();
+    final X509Certificate trustCertificate = trustCertificate();
     try (KeyReleaseBroker broker = broker(target)) {
       final KeySealer.Result result =
           new KeySealer(broker)
               .sealToFile(
                   new KeySealer.Sources(
                       keystoresPath, keystoresPasswordFile, keystoresPasswordsPath, rawKeysFile),
+                  trustCertificate,
                   output);
       out().printf("Sealed %d keys under %s into %s%n", result.keyCount(), result.keyId(), output);
       return 0;
     }
+  }
+
+  /** The one certificate in {@code --trust-certificate-file}, PEM or DER. */
+  private X509Certificate trustCertificate() throws IOException {
+    final Collection<? extends Certificate> certificates;
+    try (InputStream in = Files.newInputStream(trustCertificateFile)) {
+      certificates = CertificateFactory.getInstance("X.509").generateCertificates(in);
+    } catch (final CertificateException e) {
+      throw oneCertificate();
+    }
+    if (certificates.size() != 1
+        || !(certificates.iterator().next() instanceof X509Certificate certificate)) {
+      throw oneCertificate();
+    }
+    return certificate;
+  }
+
+  private ParameterException oneCertificate() {
+    return new ParameterException(
+        spec.commandLine(), "--trust-certificate-file must hold exactly one certificate");
   }
 
   private KeyReleaseBroker broker(final int target) throws IOException {

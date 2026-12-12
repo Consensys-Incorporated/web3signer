@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.signing.config.metadata.SignerOrigin;
 
 import java.net.InetAddress;
@@ -170,6 +171,8 @@ class EnclaveBlsArtifactSignerTest {
 
   private static EnclaveClient client(final EnclaveAddress address, final int timeoutMillis) {
     return EnclaveClient.create(
-        address, new EnclaveClient.Options(1, Duration.ofMillis(timeoutMillis)));
+        address,
+        TestChannelPki.shared().clientContext(),
+        new EnclaveClient.Options(1, Duration.ofMillis(timeoutMillis)));
   }
 }

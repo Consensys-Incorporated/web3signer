@@ -17,6 +17,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
 import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
+import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
+import tech.pegasys.web3signer.signing.config.EnclavePublicKeyFile;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -35,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import com.sun.net.httpserver.HttpServer;
 import org.apache.logging.log4j.Level;
@@ -49,6 +55,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class CommandlineParserEnclaveTest {
+  private static final String TRUST_OPTION =
+      "--trust-certificate-file=" + TestChannelPki.shared().clientFiles().caCertificate();
+
   private final StringWriter commandOutput = new StringWriter();
   private final StringWriter commandError = new StringWriter();
   private final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
@@ -76,6 +85,36 @@ class CommandlineParserEnclaveTest {
     return "--address=" + enclave.address();
   }
 
+  private Path enclavePublicKeyFile() {
+    return dir.resolve("enclave-public-key.pem");
+  }
+
+  /**
+   * {@code args}, then the TLS options that provision requires: the test PKI's client, and {@link
+   * #enclavePublicKeyFile()}.
+   */
+  private String[] withTls(final String... args) {
+    final ClientFiles files = TestChannelPki.shared().clientFiles();
+    return Stream.concat(
+            Arrays.stream(args),
+            Stream.of(
+                "--tls-keystore-file=" + files.keyStore(),
+                "--tls-keystore-password-file=" + files.keyStorePasswordFile(),
+                "--enclave-public-key-file=" + enclavePublicKeyFile()))
+        .toArray(String[]::new);
+  }
+
+  /** {@code args}, then the TLS keystore options that status requires: the test PKI's client. */
+  private static String[] withKeystore(final String... args) {
+    final ClientFiles files = TestChannelPki.shared().clientFiles();
+    return Stream.concat(
+            Arrays.stream(args),
+            Stream.of(
+                "--tls-keystore-file=" + files.keyStore(),
+                "--tls-keystore-password-file=" + files.keyStorePasswordFile()))
+        .toArray(String[]::new);
+  }
+
   private Path masterKeyFile() throws IOException {
     return Files.writeString(dir.resolve("master.hex"), "ab".repeat(32));
   }
@@ -89,6 +128,7 @@ class CommandlineParserEnclaveTest {
             parser.parseCommandLine(
                 "enclave",
                 "seal",
+                TRUST_OPTION,
                 "--platform=dev",
                 "--dev-master-key-file=" + masterKeyFile(),
                 "--raw-keys-file=" + raw,
@@ -106,20 +146,29 @@ class CommandlineParserEnclaveTest {
 
     final int provisioned =
         parser.parseCommandLine(
-            "enclave",
-            "provision",
-            address(),
-            "--bundle=" + bundle,
-            "--dev-master-key-file=" + masterKeyFile());
+            withTls(
+                "enclave",
+                "provision",
+                address(),
+                "--bundle=" + bundle,
+                "--dev-master-key-file=" + masterKeyFile()));
     assertThat(provisioned).as(commandError.toString()).isZero();
     assertThat(commandOutput.toString())
-        .contains("0 duplicates, 0 rejected of 2; the enclave holds 2 keys");
+        .contains(
+            "0 duplicates, 0 rejected of 2; the enclave holds 2 keys; the enclave's TLS public key"
+                + " is in "
+                + enclavePublicKeyFile());
     assertThat(keys).allMatch(enclave::holds);
+    assertThat(EnclavePublicKeyFile.read(enclavePublicKeyFile())).isEqualTo(enclave.tlsPublicKey());
+    assertThat(enclave.trustCertificate()).contains(TestChannelPki.shared().ca());
 
-    assertThat(parser.parseCommandLine("enclave", "status", address(), "--min-keys=2")).isZero();
+    assertThat(
+            parser.parseCommandLine(withKeystore("enclave", "status", address(), "--min-keys=2")))
+        .isZero();
     assertThat(commandOutput.toString())
         .contains("platform dev")
         .contains("keys 2")
+        .contains("trust certificate installed")
         .doesNotContain("Starting Web3Signer version");
   }
 
@@ -128,22 +177,24 @@ class CommandlineParserEnclaveTest {
     final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
     final int result =
         parser.parseCommandLine(
-            "enclave",
-            "provision",
-            address(),
-            "--bundle=" + bundle,
-            "--dev-master-key-file=" + masterKeyFile(),
-            "--verify-key-policy=true");
+            withTls(
+                "enclave",
+                "provision",
+                address(),
+                "--bundle=" + bundle,
+                "--dev-master-key-file=" + masterKeyFile(),
+                "--verify-key-policy=true"));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("it has no key policy to check");
     assertThat(enclave.keyCount()).isZero();
+    assertThat(enclavePublicKeyFile()).doesNotExist();
   }
 
   @Test
   void provisioningADevBundleNeedsTheMasterKey() throws IOException {
     final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
     final int result =
-        parser.parseCommandLine("enclave", "provision", address(), "--bundle=" + bundle);
+        parser.parseCommandLine(withTls("enclave", "provision", address(), "--bundle=" + bundle));
     assertThat(result).isNotZero();
     assertThat(commandError.toString())
         .contains("--dev-master-key-file is required for a bundle sealed with --platform=dev");
@@ -155,6 +206,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -169,6 +221,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=alias/validators",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -183,6 +236,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
             "--aws-region=us-east-1",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
@@ -198,6 +252,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=arn:aws:s3:eu-west-1:111122223333:bucket/x",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -212,6 +267,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + dir.resolve("m"),
             "--output=" + dir.resolve("out.json"));
@@ -226,6 +282,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
@@ -243,6 +300,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + dir.resolve("keys.txt"),
@@ -254,7 +312,7 @@ class CommandlineParserEnclaveTest {
 
   @Test
   void usageErrorsOfTheEnclaveToolsKeepStdoutEmpty() {
-    final int result = parser.parseCommandLine("enclave", "status", "--address=bad");
+    final int result = parser.parseCommandLine(withKeystore("enclave", "status", "--address=bad"));
     assertThat(result).isNotZero();
     assertThat(commandOutput.toString()).isEmpty();
     assertThat(commandError.toString()).contains("Error parsing parameters").contains("Usage:");
@@ -283,12 +341,13 @@ class CommandlineParserEnclaveTest {
     final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
     final int result =
         parser.parseCommandLine(
-            "enclave",
-            "provision",
-            address(),
-            "--bundle=" + bundle,
-            "--dev-master-key-file=" + masterKeyFile(),
-            "--response-timeout-seconds=3000000");
+            withTls(
+                "enclave",
+                "provision",
+                address(),
+                "--bundle=" + bundle,
+                "--dev-master-key-file=" + masterKeyFile(),
+                "--response-timeout-seconds=3000000"));
     assertThat(result).isNotZero();
     assertThat(commandError.toString())
         .contains("--response-timeout-seconds must be at most 2147483, not 3000000");
@@ -297,7 +356,8 @@ class CommandlineParserEnclaveTest {
 
   @Test
   void statusRefusesANegativeMinimumKeyCount() {
-    final int result = parser.parseCommandLine("enclave", "status", address(), "--min-keys=-1");
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", address(), "--min-keys=-1"));
     assertThat(result).isNotZero();
     assertThat(commandError.toString()).contains("--min-keys must be at least 0, not -1");
     assertThat(commandOutput.toString()).isEmpty();
@@ -309,7 +369,12 @@ class CommandlineParserEnclaveTest {
     final long start = System.nanoTime();
     final int result =
         parser.parseCommandLine(
-            "enclave", "status", address(), "--wait-seconds=1", "--response-timeout-seconds=60");
+            withKeystore(
+                "enclave",
+                "status",
+                address(),
+                "--wait-seconds=1",
+                "--response-timeout-seconds=60"));
     assertThat(result).isEqualTo(1);
     // the 60 second response timeout does not carry the request past the wait
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
@@ -319,11 +384,72 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void statusKeepsToTheWaitWhenTheTlsHandshakeNeverEnds() throws IOException {
+    // listens and never accepts: the connect succeeds, the TLS handshake never gets an answer
+    try (Listener silent = EnclaveAddress.tcp("127.0.0.1", 0).listen()) {
+      final long start = System.nanoTime();
+      final int result =
+          parser.parseCommandLine(
+              withKeystore(
+                  "enclave",
+                  "status",
+                  "--address=" + silent.address(),
+                  "--wait-seconds=1",
+                  "--response-timeout-seconds=60"));
+      assertThat(result).isEqualTo(1);
+      // the 60 second response timeout does not carry the handshake past the wait
+      assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
+      assertThat(commandError.toString())
+          .isEqualToNormalizingNewlines(
+              "Error: the enclave did not answer STATUS before the end of the 1 second wait\n");
+    }
+  }
+
+  @Test
+  void statusShowsWhetherATrustCertificateIsInstalled() {
+    assertThat(parser.parseCommandLine(withKeystore("enclave", "status", address()))).isZero();
+    assertThat(commandOutput.toString()).contains("trust certificate not installed");
+
+    enclave.installTrust(TestChannelPki.shared().ca());
+    assertThat(parser.parseCommandLine(withKeystore("enclave", "status", address()))).isZero();
+    assertThat(commandOutput.toString()).contains("trust certificate installed");
+  }
+
+  @Test
+  void statusFailsAtOnceWhenTheEnclaveRefusesTheClientCertificate() {
+    enclave.installTrust(TestChannelPki.create().ca());
+    final long start = System.nanoTime();
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", address(), "--wait-seconds=60"));
+    assertThat(result).isEqualTo(1);
+    // waiting cannot help
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(30));
+    assertThat(commandError.toString())
+        .startsWith("Error: The enclave signer does not accept this client certificate");
+  }
+
+  @Test
+  void statusNeedsTheTlsKeystoreAndItsPassword() {
+    final ClientFiles files = TestChannelPki.shared().clientFiles();
+    assertThat(parser.parseCommandLine("enclave", "status", address())).isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--tls-keystore-file=<FILE>'");
+    assertThat(
+            parser.parseCommandLine(
+                "enclave", "status", address(), "--tls-keystore-file=" + files.keyStore()))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--tls-keystore-password-file=<FILE>'");
+    assertThat(commandOutput.toString()).isEmpty();
+  }
+
+  @Test
   void statusWaitsForASlowAnswerUpToTheResponseTimeout() {
     enclave.setSilent(true);
     final long start = System.nanoTime();
     final int result =
-        parser.parseCommandLine("enclave", "status", address(), "--response-timeout-seconds=3");
+        parser.parseCommandLine(
+            withKeystore("enclave", "status", address(), "--response-timeout-seconds=3"));
     assertThat(result).isEqualTo(1);
     // longer than the 2 second connect timeout: the answer is given the response timeout
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(2900));
@@ -336,6 +462,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--keystores-password-file=" + dir.resolve("pw.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -352,6 +479,7 @@ class CommandlineParserEnclaveTest {
             List.of(
                 "enclave",
                 "seal",
+                TRUST_OPTION,
                 "--keystores-path=" + dir.resolve("keys"),
                 "--output=" + dir.resolve("out.json")));
     if (both) {
@@ -372,6 +500,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=sgx",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -381,7 +510,8 @@ class CommandlineParserEnclaveTest {
 
   @Test
   void statusFailsWhenTooFewKeysAreLoaded() {
-    final int result = parser.parseCommandLine("enclave", "status", address(), "--min-keys=1");
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", address(), "--min-keys=1"));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString())
         .contains("Error: the enclave holds 0 keys, expected at least 1");
@@ -390,7 +520,8 @@ class CommandlineParserEnclaveTest {
   @RepeatedTest(3)
   void statusReportsTheLastAnswerWhenTheWaitEnds() {
     final int result =
-        parser.parseCommandLine("enclave", "status", address(), "--min-keys=1", "--wait-seconds=1");
+        parser.parseCommandLine(
+            withKeystore("enclave", "status", address(), "--min-keys=1", "--wait-seconds=1"));
     assertThat(result).isEqualTo(1);
     // not "did not answer STATUS": the enclave answered, it just holds too few keys
     assertThat(commandError.toString())
@@ -404,7 +535,7 @@ class CommandlineParserEnclaveTest {
         () -> enclave.hold(key), CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
     final int result =
         parser.parseCommandLine(
-            "enclave", "status", address(), "--min-keys=1", "--wait-seconds=10");
+            withKeystore("enclave", "status", address(), "--min-keys=1", "--wait-seconds=10"));
     assertThat(result).as(commandError.toString()).isZero();
     assertThat(commandOutput.toString()).contains("keys 1");
   }
@@ -462,6 +593,7 @@ class CommandlineParserEnclaveTest {
               "--logging=DEBUG",
               "enclave",
               "seal",
+              TRUST_OPTION,
               "--aws-kms-key-id=" + keyArn,
               "--raw-keys-file=" + raw,
               "--output=" + dir.resolve("out.json"));
@@ -478,7 +610,7 @@ class CommandlineParserEnclaveTest {
   void saysWhatIsWrongWithAMissingFile() {
     final Path missing = dir.resolve("missing.json");
     final int result =
-        parser.parseCommandLine("enclave", "provision", address(), "--bundle=" + missing);
+        parser.parseCommandLine(withTls("enclave", "provision", address(), "--bundle=" + missing));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString())
         .isEqualToNormalizingNewlines("Error: no such file " + missing + "\n");
@@ -491,6 +623,7 @@ class CommandlineParserEnclaveTest {
             dir.resolve("raw.txt"),
             FakeEnclaveSigner.randomKeys(1).get(0).getSecretKey().toBytes().toHexString());
     final Path bundle = dir.resolve("from-config.bundle.json");
+    final ClientFiles files = TestChannelPki.shared().clientFiles();
     final Path config =
         Files.writeString(
             dir.resolve("config.yaml"),
@@ -498,12 +631,17 @@ class CommandlineParserEnclaveTest {
                 + bundle
                 + "\"\nenclave.status.address: \""
                 + enclave.address()
+                + "\"\nenclave.status.tls-keystore-file: \""
+                + files.keyStore()
+                + "\"\nenclave.status.tls-keystore-password-file: \""
+                + files.keyStorePasswordFile()
                 + "\"\n");
     final int sealed =
         parser.parseCommandLine(
             "--config-file=" + config,
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + raw);
@@ -513,6 +651,66 @@ class CommandlineParserEnclaveTest {
     final int status = parser.parseCommandLine("--config-file=" + config, "enclave", "status");
     assertThat(status).as(commandError.toString()).isZero();
     assertThat(commandOutput.toString()).contains("platform dev");
+  }
+
+  @Test
+  void sealNeedsExactlyOneTrustCertificate() throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "");
+    final String[] seal = {
+      "enclave",
+      "seal",
+      "--platform=dev",
+      "--dev-master-key-file=" + masterKeyFile(),
+      "--raw-keys-file=" + raw,
+      "--output=" + dir.resolve("out.json")
+    };
+    assertThat(parser.parseCommandLine(seal)).isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--trust-certificate-file=<FILE>'");
+
+    final Path ca = TestChannelPki.shared().clientFiles().caCertificate();
+    final Path two =
+        Files.writeString(dir.resolve("two.pem"), Files.readString(ca) + Files.readString(ca));
+    final Path none = Files.writeString(dir.resolve("none.pem"), "");
+    for (final Path file : List.of(two, none)) {
+      final String[] withFile = Arrays.copyOf(seal, seal.length + 1);
+      withFile[seal.length] = "--trust-certificate-file=" + file;
+      assertThat(parser.parseCommandLine(withFile)).isNotZero();
+      assertThat(commandError.toString())
+          .contains("--trust-certificate-file must hold exactly one certificate");
+    }
+    assertThat(dir.resolve("out.json")).doesNotExist();
+  }
+
+  @Test
+  void provisionNeedsTheTlsKeystoreAndItsPassword() {
+    final ClientFiles files = TestChannelPki.shared().clientFiles();
+    final String bundle = "--bundle=" + dir.resolve("b.json");
+    assertThat(parser.parseCommandLine("enclave", "provision", address(), bundle)).isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--tls-keystore-file=<FILE>'");
+    assertThat(
+            parser.parseCommandLine(
+                "enclave",
+                "provision",
+                address(),
+                bundle,
+                "--tls-keystore-file=" + files.keyStore()))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--tls-keystore-password-file=<FILE>'");
+    assertThat(
+            parser.parseCommandLine(
+                "enclave",
+                "provision",
+                address(),
+                bundle,
+                "--tls-keystore-file=" + files.keyStore(),
+                "--tls-keystore-password-file=" + files.keyStorePasswordFile()))
+        .isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--enclave-public-key-file=<FILE>'");
+    assertThat(commandOutput.toString()).isEmpty();
   }
 
   @Test
@@ -531,7 +729,8 @@ class CommandlineParserEnclaveTest {
 
   @Test
   void statusSaysWhyTheEnclaveIsUnreachable() {
-    final int result = parser.parseCommandLine("enclave", "status", "--address=tcp:127.0.0.1:1");
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", "--address=tcp:127.0.0.1:1"));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString())
         .startsWith("Error: Enclave signer unavailable: ")
@@ -544,7 +743,11 @@ class CommandlineParserEnclaveTest {
     // .invalid never resolves (RFC 6761)
     final int result =
         parser.parseCommandLine(
-            "enclave", "status", "--address=tcp:no-such-host.invalid:5000", "--wait-seconds=120");
+            withKeystore(
+                "enclave",
+                "status",
+                "--address=tcp:no-such-host.invalid:5000",
+                "--wait-seconds=120"));
     assertThat(result).isEqualTo(1);
     // well short of the wait, which cannot fix the name
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(60));
@@ -558,7 +761,7 @@ class CommandlineParserEnclaveTest {
     final long start = System.nanoTime();
     final int result =
         parser.parseCommandLine(
-            "enclave", "status", "--address=tcp:127.0.0.1:1", "--wait-seconds=2");
+            withKeystore("enclave", "status", "--address=tcp:127.0.0.1:1", "--wait-seconds=2"));
     assertThat(result).isEqualTo(1);
     // a refused connect may succeed later, so the whole wait is used
     assertThat(Duration.ofNanos(System.nanoTime() - start)).isGreaterThan(Duration.ofMillis(1900));
@@ -572,6 +775,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + Files.writeString(dir.resolve("bad-keys.txt"), "not a key\n"),
@@ -594,6 +798,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--keystores-path=" + typo,
@@ -609,11 +814,12 @@ class CommandlineParserEnclaveTest {
   void printsTheStackTraceWhenDebugging() {
     final int result =
         parser.parseCommandLine(
-            "--logging=DEBUG",
-            "enclave",
-            "provision",
-            address(),
-            "--bundle=" + dir.resolve("missing.json"));
+            withTls(
+                "--logging=DEBUG",
+                "enclave",
+                "provision",
+                address(),
+                "--bundle=" + dir.resolve("missing.json")));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("java.nio.file.NoSuchFileException");
   }
@@ -657,7 +863,8 @@ class CommandlineParserEnclaveTest {
 
   @Test
   void statusFailsWhenNothingListens() {
-    final int result = parser.parseCommandLine("enclave", "status", "--address=tcp:127.0.0.1:1");
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", "--address=tcp:127.0.0.1:1"));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("Error:");
   }
@@ -672,14 +879,16 @@ class CommandlineParserEnclaveTest {
   void provisionRefusesAnInvalidTimeout(final String option, final String error) {
     final int result =
         parser.parseCommandLine(
-            "enclave", "provision", address(), "--bundle=" + dir.resolve("b.json"), option);
+            withTls(
+                "enclave", "provision", address(), "--bundle=" + dir.resolve("b.json"), option));
     assertThat(result).isNotZero();
     assertThat(commandError.toString()).contains(error);
   }
 
   @Test
   void statusRefusesANegativeWait() {
-    final int result = parser.parseCommandLine("enclave", "status", address(), "--wait-seconds=-1");
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", address(), "--wait-seconds=-1"));
     assertThat(result).isNotZero();
     assertThat(commandError.toString()).contains("--wait-seconds must be at least 0, not -1");
   }

@@ -115,7 +115,8 @@ final class ScriptedTcpServer implements AutoCloseable {
   }
 
   static byte[] status(final int cpus, final long keyCount) {
-    return Messages.encodeStatus(Protocol.PLATFORM_DEV, cpus, keyCount, new byte[16], "test");
+    return Messages.encodeStatus(
+        Protocol.PLATFORM_DEV, cpus, keyCount, false, new byte[16], "test");
   }
 
   @Override

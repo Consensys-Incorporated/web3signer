@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.LoadKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
@@ -186,7 +187,10 @@ class MessagesTest {
             Messages.encodeUnwrapDekRequest(
                 new UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, new byte[Protocol.MAX_BLOB_SIZE])))
         .hasSize(Protocol.maxRequestBodySize(Protocol.UNWRAP_DEK));
-    assertThat(Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey())))
+    assertThat(
+            Messages.encodeLoadKeysRequest(
+                new LoadKeysRequest(
+                    true, Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey()))))
         .hasSize(Protocol.maxRequestBodySize(Protocol.LOAD_KEYS));
     assertThat(
             Messages.encodeLoadTrustRequest(
@@ -241,7 +245,6 @@ class MessagesTest {
         .isEqualTo("SIGNING_ROOT_MISMATCH");
     assertThat(Protocol.resultName(Protocol.EVIDENCE_FAILED)).isEqualTo("EVIDENCE_FAILED");
     assertThat(Protocol.resultName(Protocol.TRUST_REJECTED)).isEqualTo("TRUST_REJECTED");
-    assertThat(Protocol.resultName(Protocol.UNAUTHORIZED)).isEqualTo("UNAUTHORIZED");
     assertThat(Protocol.opcodeName(Protocol.LOAD_TRUST)).isEqualTo("LOAD_TRUST");
     assertThat(Protocol.resultName(200)).isEqualTo("RESULT_200");
   }
@@ -282,10 +285,10 @@ class MessagesTest {
 
   @Test
   void firstOffsetBeforeOrPastTheFixedPartIsMalformed() {
-    // STATUS has 24 fixed bytes before its offset, so these gaps are whole multiples of 4
+    // STATUS has 25 fixed bytes before its offset; neither 0 nor 2^32 - 8 is the fixed part's size
     for (final long offset : new long[] {0, 0xFFFF_FFF8L}) {
-      final byte[] body = Messages.encodeStatus(0, 1, 0, BOOT_ID, "v1");
-      putUint32(body, 24, offset);
+      final byte[] body = Messages.encodeStatus(0, 1, 0, false, BOOT_ID, "v1");
+      putUint32(body, 25, offset);
       assertThatThrownBy(() -> Messages.decodeStatus(body))
           .isInstanceOf(IOException.class)
           .hasMessageContaining("first offset");
@@ -426,28 +429,52 @@ class MessagesTest {
 
   @Test
   void loadKeysTakesOneToMaxEntries() throws IOException {
-    assertThatThrownBy(() -> Messages.encodeSealedKeys(List.of()))
+    assertThatThrownBy(() -> Messages.encodeLoadKeysRequest(new LoadKeysRequest(true, List.of())))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(
             () ->
-                Messages.encodeSealedKeys(
-                    Collections.nCopies(Protocol.MAX_LOAD_KEYS + 1, sealedKey())))
+                Messages.encodeLoadKeysRequest(
+                    new LoadKeysRequest(
+                        true, Collections.nCopies(Protocol.MAX_LOAD_KEYS + 1, sealedKey()))))
         .isInstanceOf(IllegalArgumentException.class);
 
     final byte[] max =
-        Messages.encodeSealedKeys(Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey()));
-    assertThat(Messages.decodeSealedKeys(max)).hasSize(Protocol.MAX_LOAD_KEYS);
+        Messages.encodeLoadKeysRequest(
+            new LoadKeysRequest(false, Collections.nCopies(Protocol.MAX_LOAD_KEYS, sealedKey())));
+    assertThat(Messages.decodeLoadKeysRequest(max).keys()).hasSize(Protocol.MAX_LOAD_KEYS);
 
-    assertThatThrownBy(() -> Messages.decodeSealedKeys(new byte[0]))
+    final byte[] none = Ssz.writeContainer().bool(true).byteList(new byte[0], 1).toBytes();
+    assertThatThrownBy(() -> Messages.decodeLoadKeysRequest(none))
         .hasMessageContaining("no entries");
 
     final byte[] tooMany = Arrays.copyOf(max, max.length + Protocol.SEALED_KEY_SIZE);
-    assertThatThrownBy(() -> Messages.decodeSealedKeys(tooMany))
+    assertThatThrownBy(() -> Messages.decodeLoadKeysRequest(tooMany))
         .hasMessageContaining("longer than");
 
     final byte[] partial = Arrays.copyOf(max, max.length - 1);
-    assertThatThrownBy(() -> Messages.decodeSealedKeys(partial))
+    assertThatThrownBy(() -> Messages.decodeLoadKeysRequest(partial))
         .hasMessageContaining("shorter than its fixed part");
+  }
+
+  @Test
+  void loadKeysCarriesTheLastFlag() throws IOException {
+    final List<SealedKey> keys = List.of(sealedKey());
+    assertThat(
+            Messages.decodeLoadKeysRequest(
+                    Messages.encodeLoadKeysRequest(new LoadKeysRequest(true, keys)))
+                .last())
+        .isTrue();
+    assertThat(
+            Messages.decodeLoadKeysRequest(
+                    Messages.encodeLoadKeysRequest(new LoadKeysRequest(false, keys)))
+                .last())
+        .isFalse();
+    // an SSZ boolean is 0 or 1
+    final byte[] body = Messages.encodeLoadKeysRequest(new LoadKeysRequest(true, keys));
+    body[0] = 2;
+    assertThatThrownBy(() -> Messages.decodeLoadKeysRequest(body))
+        .isInstanceOf(IOException.class)
+        .hasMessageContaining("boolean is 2");
   }
 
   @Test
@@ -514,7 +541,7 @@ class MessagesTest {
 
   @Test
   void versionRespectsItsLimit() throws IOException {
-    final byte[] status = Messages.encodeStatus(0, 1, 0, BOOT_ID, "v".repeat(300));
+    final byte[] status = Messages.encodeStatus(0, 1, 0, false, BOOT_ID, "v".repeat(300));
     assertThat(Messages.decodeStatus(status).version()).hasSize(Protocol.MAX_VERSION_SIZE);
     final byte[] longVersion =
         Ssz.writeContainer()
@@ -522,6 +549,7 @@ class MessagesTest {
             .uint8(0)
             .uint16(1)
             .uint32(0)
+            .bool(false)
             .vector(BOOT_ID, 16)
             .byteList(new byte[Protocol.MAX_VERSION_SIZE + 1], 1000)
             .toBytes();
@@ -540,10 +568,10 @@ class MessagesTest {
 
   @Test
   void textFromThePeerIsPrintableAscii() throws IOException {
-    final byte[] status = Messages.encodeStatus(0, 1, 0, BOOT_ID, "v1\nfake-log-line\u00e9");
+    final byte[] status = Messages.encodeStatus(0, 1, 0, false, BOOT_ID, "v1\nfake-log-line\u00e9");
     assertThat(Messages.decodeStatus(status).version()).isEqualTo("v1?fake-log-line?");
 
-    final byte[] raw = Messages.encodeStatus(0, 1, 0, BOOT_ID, "ab");
+    final byte[] raw = Messages.encodeStatus(0, 1, 0, false, BOOT_ID, "ab");
     raw[raw.length - 1] = (byte) 0xC3;
     assertThat(Messages.decodeStatus(raw).version()).isEqualTo("a?");
 

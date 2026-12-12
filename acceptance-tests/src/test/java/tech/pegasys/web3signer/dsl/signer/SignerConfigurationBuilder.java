@@ -89,6 +89,7 @@ public class SignerConfigurationBuilder {
   private boolean signingExtEnabled;
   private Pair<Path, Path> commitBoostParameters;
   private String enclaveSignerAddress;
+  private SignerConfiguration.EnclaveSignerTls enclaveSignerTls;
 
   public SignerConfigurationBuilder withLogLevel(final Level logLevel) {
     this.logLevel = logLevel;
@@ -340,6 +341,15 @@ public class SignerConfigurationBuilder {
     return this;
   }
 
+  /** The TLS files of the enclave signer, emitted with its address. */
+  public SignerConfigurationBuilder withEnclaveSignerTls(
+      final Path keyStore, final Path keyStorePasswordFile, final Path enclavePublicKeyFile) {
+    this.enclaveSignerTls =
+        new SignerConfiguration.EnclaveSignerTls(
+            keyStore, keyStorePasswordFile, enclavePublicKeyFile);
+    return this;
+  }
+
   public SignerConfigurationBuilder withSigningExtEnabled(final boolean signingExtEnabled) {
     this.signingExtEnabled = signingExtEnabled;
     return this;
@@ -404,6 +414,7 @@ public class SignerConfigurationBuilder {
         Optional.ofNullable(v3KeystoresBulkloadParameters),
         signingExtEnabled,
         Optional.ofNullable(commitBoostParameters),
-        Optional.ofNullable(enclaveSignerAddress));
+        Optional.ofNullable(enclaveSignerAddress),
+        Optional.ofNullable(enclaveSignerTls));
   }
 }

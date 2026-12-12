@@ -5,6 +5,11 @@
 - Enclave signer: `web3signer enclave provision` sends a fresh nonce with each request for the enclave's evidence and refuses an attestation document that does not carry it, so it no longer asks AWS KMS for the data key with evidence from an earlier request. [#1359][PR_1359]
 - Enclave signer: key bundle errors from the `web3signer enclave` subcommands no longer quote content from the file, and at `--logging=DEBUG` the AWS SDK's request signers no longer log the AWS session token. [#1372][PR_1372]
 
+### Upcoming Breaking Changes
+
+### Breaking Changes
+- Experimental enclave signer: every connection to the enclave, from Web3Signer and from `web3signer enclave provision` and `status`, is TLS 1.3 with a client certificate, and once the enclave has installed the key bundle's trust certificate, it admits only client certificates that the trust certificate accepts: that certificate itself, or for a CA, every client certificate it issues directly. The trust certificate is sealed into the key bundle, whose format is now version 2: seal the keys again with `--trust-certificate-file`. `web3signer enclave provision` and `web3signer enclave status` need `--tls-keystore-file` and `--tls-keystore-password-file`; `provision` checks the enclave's TLS key against its attestation document and writes it to `--enclave-public-key-file`, and Web3Signer pins that key with `--Xenclave-signer-public-key-file` and presents its client certificate from `--Xenclave-signer-tls-keystore-file` and `--Xenclave-signer-tls-keystore-password-file`. The protocol is now version 2: upgrade Web3Signer and the enclave image together; a mix of old and new shows as a timeout or `Connection closed by peer`. See `deployments/aws-nitro/README.md`. [#1360][PR_1360]
+
 ### Bugs Fixed
 - Enclave signer: the enclave opens every key entry it is given, also of keys it already holds, so `web3signer enclave provision` reports a damaged entry of a held key as rejected instead of as a duplicate, and blames the data key only when no entry opened. [#1372][PR_1372]
 - Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`, `EINTR`) is treated as transient and retried, rather than as a permanent configuration error. [#1372][PR_1372]
@@ -14,7 +19,10 @@
 ### Features Added
 - Enclave signer: a watchdog ends the signer, and so its enclave, when a request runs longer than 30 s (5 min for loading keys), so a stuck enclave is restarted and provisioned again instead of hanging. [#1374][PR_1374]
 
+### CI/Build Enhancements
+
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
+[PR_1360]: https://github.com/Consensys-Incorporated/web3signer/pull/1360
 [PR_1372]: https://github.com/Consensys-Incorporated/web3signer/pull/1372
 [PR_1373]: https://github.com/Consensys-Incorporated/web3signer/pull/1373
 [PR_1374]: https://github.com/Consensys-Incorporated/web3signer/pull/1374

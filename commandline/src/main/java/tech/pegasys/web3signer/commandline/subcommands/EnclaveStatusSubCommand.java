@@ -15,7 +15,9 @@ package tech.pegasys.web3signer.commandline.subcommands;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
+import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +40,21 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
       description = "Enclave signer address: vsock:<cid>:<port> or tcp:<host>:<port>.",
       paramLabel = "<ADDRESS>")
   private String address;
+
+  @Option(
+      names = "--tls-keystore-file",
+      description =
+          "PKCS#12 or JKS keystore with a client certificate: the enclave signer admits only"
+              + " connections with one, and once provisioned only one its trust certificate"
+              + " accepts.",
+      paramLabel = "<FILE>")
+  private Path tlsKeyStoreFile;
+
+  @Option(
+      names = "--tls-keystore-password-file",
+      description = "File whose first line is the password of the TLS keystore.",
+      paramLabel = "<FILE>")
+  private Path tlsKeyStorePasswordFile;
 
   @Option(
       names = "--wait-seconds",
@@ -64,6 +81,8 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   @Override
   int execute() throws InterruptedException {
     required(address, "--address=<ADDRESS>");
+    required(tlsKeyStoreFile, "--tls-keystore-file=<FILE>");
+    required(tlsKeyStorePasswordFile, "--tls-keystore-password-file=<FILE>");
     final long deadline = System.nanoTime() + seconds(waitSeconds, "--wait-seconds", 0).toNanos();
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
@@ -75,10 +94,13 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
     // the connect keeps its short timeout, so that --wait-seconds holds when packets are dropped
     try (EnclaveClient client =
         EnclaveClient.create(
-            address(address), new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
+            address(address),
+            // any enclave key: STATUS tells nothing secret
+            EnclaveTlsContexts.provisioner(tlsKeyStoreFile, tlsKeyStorePasswordFile),
+            new EnclaveClient.Options(1, responseTimeout, CONNECT_TIMEOUT))) {
       // With a wait, the response timeout must not carry a request past the deadline: closing the
-      // client there fails the request in flight. Without one, the single request gets the whole
-      // response timeout.
+      // client there fails the request in flight, or the TLS handshake. Without one, the single
+      // request gets the whole response timeout.
       final AtomicBoolean expired = new AtomicBoolean();
       final CompletableFuture<Void> watchdog =
           waitSeconds > 0
@@ -149,12 +171,14 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   private void print(final Status status) {
     out()
         .printf(
-            "address %s%nprotocol version %d%nplatform %s%ncpus %d%nkeys %d%nboot id %s%nversion %s%n",
+            "address %s%nprotocol version %d%nplatform %s%ncpus %d%nkeys %d%ntrust certificate %s%n"
+                + "boot id %s%nversion %s%n",
             address,
             status.protocolVersion(),
             status.platformName(),
             status.cpus(),
             status.keyCount(),
+            status.trustInstalled() ? "installed" : "not installed",
             status.bootId(),
             status.version());
   }
