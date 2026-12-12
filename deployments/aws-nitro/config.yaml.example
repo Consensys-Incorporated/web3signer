@@ -12,10 +12,11 @@ eth2.network: "hoodi"
 eth2.slashing-protection-db-url: "jdbc:postgresql://<db-host>:5432/<db-name>?sslmode=verify-full&sslrootcert=/etc/web3signer/rds-global-bundle.pem"
 eth2.slashing-protection-db-username: "<db-user>"
 eth2.Xenclave-signer-enabled: true
-# CID 16 matches run-enclave.sh and web3signer.service
+# CID 16 matches run-enclave.sh
 eth2.Xenclave-signer-address: "vsock:16:5000"
 # The client certificate that the key bundle's trust certificate accepts
 eth2.Xenclave-signer-tls-keystore-file: "/etc/web3signer/enclave-client.p12"
 eth2.Xenclave-signer-tls-keystore-password-file: "/etc/web3signer/enclave-client.p12.password"
-# Written by `web3signer enclave provision` (run-enclave.sh), read again for every new connection
-eth2.Xenclave-signer-public-key-file: "/var/lib/web3signer/enclave-public-key.pem"
+# Sealed by `web3signer enclave seal`; Web3Signer provisions every new enclave with it, and reads
+# it again on POST /reload
+eth2.Xenclave-signer-bundle-file: "/etc/web3signer/keys.bundle.json"
