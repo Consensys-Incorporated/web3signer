@@ -435,7 +435,9 @@ sequence when the enclave stops. `web3signer.service` starts Web3Signer once the
 What happens next:
 
 - **On a reboot**, the enclave is started and provisioned before Web3Signer starts.
-- **When the enclave stops**, a new one is started and provisioned about 15 to 20 s later.
+- **When the enclave stops**, a new one is started and provisioned about 15 to 20 s later. The
+  signer stops itself when a request runs longer than 30 s (5 min for `LOAD_KEYS`), so a stuck
+  enclave is replaced rather than left hanging.
   Web3Signer keeps running; signing answers 503 `Signer unavailable` until the keys are back.
 - **Web3Signer reloads its signers by itself** within about 10 s of the enclave getting keys, after
   a restart or a `provision`. You never need to restart Web3Signer or call `/reload` for enclave keys.
