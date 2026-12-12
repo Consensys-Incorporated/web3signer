@@ -16,6 +16,7 @@ import static tech.pegasys.web3signer.commandline.DefaultCommandValues.CONFIG_FI
 
 import tech.pegasys.web3signer.commandline.logging.LoggingConfigurator;
 import tech.pegasys.web3signer.commandline.subcommands.EnclaveSubCommand;
+import tech.pegasys.web3signer.commandline.subcommands.Eth2SubCommand;
 import tech.pegasys.web3signer.commandline.subcommands.ModeSubCommand;
 import tech.pegasys.web3signer.commandline.valueprovider.CascadingDefaultProvider;
 import tech.pegasys.web3signer.commandline.valueprovider.EnvironmentVariableDefaultProvider;
@@ -107,10 +108,10 @@ public class CommandlineParser {
           baseCommand.getLoggingFormat(),
           enclaveTool ? errorWriter : outputWriter);
     }
-    if (enclaveTool) {
-      // at DEBUG the HTTP client logs response bodies, and GenerateDataKey's holds the data key;
-      // the headers carry the session token, which the AWS SDK's request signers also log in each
-      // canonical request
+    if (enclaveTool || isEnclaveSignerEnabled(parseResult)) {
+      // at DEBUG the HTTP client logs request headers and response bodies: GenerateDataKey's
+      // holds the data key, an STS AssumeRole answer holds credentials, and the headers carry the
+      // session token, which the AWS SDK's request signers also log in each canonical request
       Configurator.setLevel(
           Map.of(
               "org.apache.hc.client5.http.wire", Level.INFO,
@@ -150,6 +151,19 @@ public class CommandlineParser {
     ParseResult current = parseResult;
     while (current != null) {
       if (current.commandSpec().userObject() instanceof EnclaveSubCommand) {
+        return true;
+      }
+      current = current.hasSubcommand() ? current.subcommand() : null;
+    }
+    return false;
+  }
+
+  /** Whether eth2 runs with the enclave signer, which makes its own KMS and STS calls. */
+  private static boolean isEnclaveSignerEnabled(final ParseResult parseResult) {
+    ParseResult current = parseResult;
+    while (current != null) {
+      if (current.commandSpec().userObject() instanceof Eth2SubCommand eth2
+          && eth2.getEnclaveSignerParameters().isEnabled()) {
         return true;
       }
       current = current.hasSubcommand() ? current.subcommand() : null;

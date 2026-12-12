@@ -63,7 +63,9 @@ public class XHelpSubCommandTest {
           "--Xenclave-signer-request-timeout-ms",
           "--Xenclave-signer-tls-keystore-file",
           "--Xenclave-signer-tls-keystore-password-file",
-          "--Xenclave-signer-public-key-file");
+          "--Xenclave-signer-bundle-file",
+          "--Xenclave-signer-verify-key-policy",
+          "--Xenclave-signer-dev-master-key-file");
 
   /** The only unstable options on the eth1 subtree. */
   private static final List<String> ETH1_OPTIONS =

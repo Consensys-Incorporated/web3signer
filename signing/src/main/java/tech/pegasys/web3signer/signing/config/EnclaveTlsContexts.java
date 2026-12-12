@@ -17,7 +17,6 @@ import tech.pegasys.web3signer.signing.secp256k1.common.PasswordFileUtil;
 
 import java.io.IOException;
 import java.net.Socket;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -29,6 +28,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Optional;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -39,12 +39,14 @@ import javax.net.ssl.X509ExtendedTrustManager;
  * TLS contexts of the host's connections to the enclave signer.
  *
  * <ul>
- *   <li>{@link #webSigner}: Web3Signer presents its client certificate and accepts only the enclave
- *       key in the public key file, read again at every handshake, so that provisioning after an
- *       enclave restart needs no Web3Signer restart.
- *   <li>{@link #provisioner}: {@code web3signer enclave provision} presents its client certificate
- *       and accepts any enclave key, which it then checks against the attestation document. {@code
- *       web3signer enclave status} does the same, and only asks for {@code STATUS}.
+ *   <li>{@link #webSigner}: Web3Signer's signing connections present its client certificate and
+ *       accept only the enclave key that Web3Signer pinned when it last provisioned the enclave,
+ *       looked up at every handshake, so that a provisioning after an enclave restart needs no new
+ *       context.
+ *   <li>{@link #provisioner}: Web3Signer's provisioning and monitoring connections, and {@code
+ *       web3signer enclave provision}, present the client certificate and accept any enclave key.
+ *       Provisioning then checks the key against the attestation document; monitoring only asks for
+ *       {@code STATUS} and never signs; {@code web3signer enclave status} does the same.
  * </ul>
  */
 public final class EnclaveTlsContexts {
@@ -52,17 +54,17 @@ public final class EnclaveTlsContexts {
   private EnclaveTlsContexts() {}
 
   /**
-   * Presents the client certificate of the keystore and accepts the enclave key in {@code
-   * enclavePublicKeyFile}, which need not exist yet.
+   * Presents the client certificate of the keystore and accepts the enclave key that {@code pinned}
+   * holds at the time of each handshake; none while it holds no key.
    *
    * @throws IllegalArgumentException when the keystore does not load or holds no private key with
    *     an X.509 certificate chain
    */
   public static SSLContext webSigner(
-      final Path keyStoreFile, final Path keyStorePasswordFile, final Path enclavePublicKeyFile) {
+      final Path keyStoreFile, final Path keyStorePasswordFile, final PinnedEnclaveKey pinned) {
     return Tls.context(
         keyManagers(keyStoreFile, keyStorePasswordFile),
-        new PinnedEnclaveTrustManager(enclavePublicKeyFile),
+        new PinnedEnclaveTrustManager(pinned),
         null);
   }
 
@@ -192,40 +194,29 @@ public final class EnclaveTlsContexts {
     }
   }
 
-  /** Accepts the enclave key in the public key file, read again for every handshake. */
+  /** Accepts the key that the pin holds at the time of the handshake. */
   private static final class PinnedEnclaveTrustManager extends ServerTrustManager {
-    private final Path enclavePublicKeyFile;
+    private final PinnedEnclaveKey pinned;
 
-    PinnedEnclaveTrustManager(final Path enclavePublicKeyFile) {
-      this.enclavePublicKeyFile = enclavePublicKeyFile;
+    PinnedEnclaveTrustManager(final PinnedEnclaveKey pinned) {
+      this.pinned = pinned;
     }
 
     @Override
     void checkEnclave(final X509Certificate[] chain) throws CertificateException {
-      final byte[] pinned;
-      try {
-        pinned = EnclavePublicKeyFile.read(enclavePublicKeyFile);
-      } catch (final NoSuchFileException e) {
-        // no cause: the log shows the root cause's message, and this one is the actionable text
+      final Optional<byte[]> key = pinned.get();
+      if (key.isEmpty()) {
+        // no cause: the loader and the health check log the root cause's message
         throw new CertificateException(
-            "no enclave signer public key in "
-                + enclavePublicKeyFile
-                + ": provision the enclave first");
-      } catch (final IOException e) {
-        throw new CertificateException(
-            "no enclave signer public key in "
-                + enclavePublicKeyFile
-                + ": provision the enclave first",
-            e);
+            "no enclave signer TLS key is pinned yet: provision the enclave first");
       }
       if (chain == null
           || chain.length == 0
-          || !Arrays.equals(pinned, chain[0].getPublicKey().getEncoded())) {
+          || !Arrays.equals(key.get(), chain[0].getPublicKey().getEncoded())) {
         throw new CertificateException(
-            "the enclave signer's TLS key differs from "
-                + enclavePublicKeyFile
-                + ": the enclave restarted and was not provisioned again, or something else"
-                + " answered");
+            "the enclave signer's TLS key differs from the key pinned when Web3Signer last"
+                + " provisioned it: the enclave restarted and is not provisioned again yet, or"
+                + " something else answered");
       }
     }
   }

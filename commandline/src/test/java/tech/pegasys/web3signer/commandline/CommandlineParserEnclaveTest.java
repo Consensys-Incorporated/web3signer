@@ -21,7 +21,6 @@ import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
-import tech.pegasys.web3signer.signing.config.EnclavePublicKeyFile;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -85,22 +84,14 @@ class CommandlineParserEnclaveTest {
     return "--address=" + enclave.address();
   }
 
-  private Path enclavePublicKeyFile() {
-    return dir.resolve("enclave-public-key.pem");
-  }
-
-  /**
-   * {@code args}, then the TLS options that provision requires: the test PKI's client, and {@link
-   * #enclavePublicKeyFile()}.
-   */
+  /** {@code args}, then the TLS options that provision requires: the test PKI's client. */
   private String[] withTls(final String... args) {
     final ClientFiles files = TestChannelPki.shared().clientFiles();
     return Stream.concat(
             Arrays.stream(args),
             Stream.of(
                 "--tls-keystore-file=" + files.keyStore(),
-                "--tls-keystore-password-file=" + files.keyStorePasswordFile(),
-                "--enclave-public-key-file=" + enclavePublicKeyFile()))
+                "--tls-keystore-password-file=" + files.keyStorePasswordFile()))
         .toArray(String[]::new);
   }
 
@@ -154,12 +145,9 @@ class CommandlineParserEnclaveTest {
                 "--dev-master-key-file=" + masterKeyFile()));
     assertThat(provisioned).as(commandError.toString()).isZero();
     assertThat(commandOutput.toString())
-        .contains(
-            "0 duplicates, 0 rejected of 2; the enclave holds 2 keys; the enclave's TLS public key"
-                + " is in "
-                + enclavePublicKeyFile());
+        .contains("0 duplicates, 0 rejected of 2; the enclave holds 2 keys\n");
     assertThat(keys).allMatch(enclave::holds);
-    assertThat(EnclavePublicKeyFile.read(enclavePublicKeyFile())).isEqualTo(enclave.tlsPublicKey());
+
     assertThat(enclave.trustCertificate()).contains(TestChannelPki.shared().ca());
 
     assertThat(
@@ -187,7 +175,6 @@ class CommandlineParserEnclaveTest {
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("it has no key policy to check");
     assertThat(enclave.keyCount()).isZero();
-    assertThat(enclavePublicKeyFile()).doesNotExist();
   }
 
   @Test
@@ -699,17 +686,6 @@ class CommandlineParserEnclaveTest {
         .isNotZero();
     assertThat(commandError.toString())
         .contains("Missing required option: '--tls-keystore-password-file=<FILE>'");
-    assertThat(
-            parser.parseCommandLine(
-                "enclave",
-                "provision",
-                address(),
-                bundle,
-                "--tls-keystore-file=" + files.keyStore(),
-                "--tls-keystore-password-file=" + files.keyStorePasswordFile()))
-        .isNotZero();
-    assertThat(commandError.toString())
-        .contains("Missing required option: '--enclave-public-key-file=<FILE>'");
     assertThat(commandOutput.toString()).isEmpty();
   }
 
