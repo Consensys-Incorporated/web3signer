@@ -20,16 +20,26 @@ import io.vertx.core.http.HttpMethod;
 public class ReloadRoute implements Web3SignerRoute {
   private static final String RELOAD_PATH = "/reload";
   private final Context context;
+  private final Runnable beforeLoad;
 
   public ReloadRoute(final Context context) {
+    this(context, () -> {});
+  }
+
+  /**
+   * @param beforeLoad runs on every reload before the signers are loaded; see {@link ReloadHandler}
+   */
+  public ReloadRoute(final Context context, final Runnable beforeLoad) {
     this.context = context;
+    this.beforeLoad = beforeLoad;
   }
 
   @Override
   public void register() {
     // Create a single handler instance to share state between GET and POST
     final ReloadHandler reloadHandler =
-        new ReloadHandler(context.getArtifactSignerProviders(), context.reloadWorkerExecutor());
+        new ReloadHandler(
+            context.getArtifactSignerProviders(), beforeLoad, context.reloadWorkerExecutor());
 
     // Register GET endpoint for status
     context

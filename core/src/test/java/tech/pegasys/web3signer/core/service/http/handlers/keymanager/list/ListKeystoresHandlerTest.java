@@ -51,7 +51,7 @@ class ListKeystoresHandlerTest {
     try (EnclaveClient client =
         EnclaveClient.create(
             EnclaveAddress.tcp("127.0.0.1", 1),
-            TestChannelPki.shared().anonymousContext(),
+            TestChannelPki.shared().clientContext(),
             EnclaveClient.Options.DEFAULT)) {
       final ArtifactSigner fileSigner =
           new BlsArtifactSigner(

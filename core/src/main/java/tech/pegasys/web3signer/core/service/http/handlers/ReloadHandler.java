@@ -49,6 +49,7 @@ public class ReloadHandler implements Handler<RoutingContext> {
   }
 
   private final List<ArtifactSignerProvider> orderedArtifactSignerProviders;
+  private final Runnable beforeLoad;
   private final WorkerExecutor workerExecutor;
   private final AtomicBoolean reloadInProgress = new AtomicBoolean(false);
   private final AtomicReference<ReloadStatus> currentStatus =
@@ -56,10 +57,26 @@ public class ReloadHandler implements Handler<RoutingContext> {
   private final AtomicReference<String> lastErrorMessage = new AtomicReference<>();
   private final AtomicReference<Instant> lastOperationTime = new AtomicReference<>();
 
+  /** Outcome of one reload: signer loading errors, and why {@code beforeLoad} failed, if it did. */
+  private record Outcome(long errors, String beforeLoadFailure) {}
+
   public ReloadHandler(
       final List<ArtifactSignerProvider> orderedArtifactSignerProviders,
       final WorkerExecutor workerExecutor) {
+    this(orderedArtifactSignerProviders, () -> {}, workerExecutor);
+  }
+
+  /**
+   * @param beforeLoad runs before the signers are loaded, such as provisioning the enclave signer
+   *     with a reread key bundle. When it throws, the signers are still loaded and the reload
+   *     completes with one more error, reported with its message.
+   */
+  public ReloadHandler(
+      final List<ArtifactSignerProvider> orderedArtifactSignerProviders,
+      final Runnable beforeLoad,
+      final WorkerExecutor workerExecutor) {
     this.orderedArtifactSignerProviders = orderedArtifactSignerProviders;
+    this.beforeLoad = beforeLoad;
     this.workerExecutor = workerExecutor;
   }
 
@@ -114,6 +131,14 @@ public class ReloadHandler implements Handler<RoutingContext> {
           .executeBlocking(
               () -> {
                 long totalErrors = 0L;
+                String beforeLoadFailure = null;
+                try {
+                  beforeLoad.run();
+                } catch (final RuntimeException e) {
+                  LOG.error("Reload: {}", e.getMessage());
+                  beforeLoadFailure = e.getMessage();
+                  totalErrors++;
+                }
                 for (ArtifactSignerProvider signerProvider : orderedArtifactSignerProviders) {
                   try {
                     Long errorCount = signerProvider.load().get();
@@ -127,19 +152,24 @@ public class ReloadHandler implements Handler<RoutingContext> {
                     throw new RuntimeException("Reload failed", e);
                   }
                 }
-                return totalErrors;
+                return new Outcome(totalErrors, beforeLoadFailure);
               },
               false) // unordered is fine since we have pool size 1
           .onSuccess(
-              totalErrors -> {
+              outcome -> {
                 lastOperationTime.set(Instant.now());
+                final long totalErrors = outcome.errors();
 
                 if (totalErrors > 0) {
                   // Completed with errors
                   currentStatus.set(ReloadStatus.COMPLETED_WITH_ERRORS);
-                  lastErrorMessage.set(
+                  final String summary =
                       String.format(
-                          "Reload completed with %d signer loading error(s)", totalErrors));
+                          "Reload completed with %d signer loading error(s)", totalErrors);
+                  lastErrorMessage.set(
+                      outcome.beforeLoadFailure() == null
+                          ? summary
+                          : summary + ": " + outcome.beforeLoadFailure());
                   LOG.warn("Reload operation completed with {} errors", totalErrors);
                 } else {
                   // Completed successfully
