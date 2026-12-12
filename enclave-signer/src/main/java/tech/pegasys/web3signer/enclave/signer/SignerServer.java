@@ -28,6 +28,7 @@ public final class SignerServer implements AutoCloseable {
 
   private final Listener listener;
   private final SignerContext context;
+  private final Watchdog watchdog;
   private final Set<Connection> active = ConcurrentHashMap.newKeySet();
 
   /** Only the accept thread starts connection threads, so the builder needs no locking. */
@@ -37,9 +38,14 @@ public final class SignerServer implements AutoCloseable {
   private volatile boolean closed;
   private Thread acceptThread;
 
-  public SignerServer(final Listener listener, final SignerContext context) {
+  /**
+   * @param watchdog records the requests of every connection; started, or not, by the caller
+   */
+  public SignerServer(
+      final Listener listener, final SignerContext context, final Watchdog watchdog) {
     this.listener = listener;
     this.context = context;
+    this.watchdog = watchdog;
   }
 
   public synchronized void start() {
@@ -120,7 +126,7 @@ public final class SignerServer implements AutoCloseable {
 
   private void serve(final Connection connection) {
     try {
-      new ConnectionHandler(connection, context).run();
+      new ConnectionHandler(connection, context, watchdog).run();
     } catch (final IOException e) {
       if (!closed) {
         // peer-triggerable; these messages are fixed text and numbers

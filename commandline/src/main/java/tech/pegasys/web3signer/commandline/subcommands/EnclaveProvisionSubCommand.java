@@ -77,7 +77,7 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
           "How long each enclave signer reply may take, for example while it loads a large"
               + " bundle (default: ${DEFAULT-VALUE}).",
       paramLabel = "<SECONDS>")
-  private int responseTimeoutSeconds = 30;
+  private int responseTimeoutSeconds = (int) EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT.toSeconds();
 
   @Option(
       names = "--Xdump-release-blob",

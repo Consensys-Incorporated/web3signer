@@ -51,7 +51,12 @@ import java.util.concurrent.atomic.AtomicInteger;
  * </ul>
  */
 public final class EnclaveClient implements Closeable {
-  public static final Duration DEFAULT_PROVISIONING_TIMEOUT = Duration.ofSeconds(30);
+  /**
+   * How long a provisioning reply may take: a reply may be that of a full {@code LOAD_KEYS}, which
+   * the signer may run for up to {@link Protocol#LOAD_KEYS_TIME_LIMIT}, plus a margin.
+   */
+  public static final Duration DEFAULT_PROVISIONING_TIMEOUT =
+      Protocol.LOAD_KEYS_TIME_LIMIT.plusSeconds(10);
 
   /**
    * Client settings.

@@ -34,6 +34,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
@@ -45,6 +46,9 @@ public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
   // the shortest wait for the first STATUS of a session, whatever is left of connectWait
   private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
+  // how long a request other than LOAD_KEYS may take: the enclave ends itself on one that runs
+  // longer than REQUEST_TIME_LIMIT, plus a margin for the network
+  private static final Duration REQUEST_TIMEOUT = Protocol.REQUEST_TIME_LIMIT.plusSeconds(10);
 
   // A fresh nonce per provisioning, checked in the evidence before the broker asks for the data
   // key. Without it, whatever answers at the enclave's address, holding the release key of an
@@ -58,7 +62,8 @@ public final class KeyProvisioner {
    * Provisioning options.
    *
    * @param connectWait how long to retry while the enclave is not reachable
-   * @param responseTimeout how long each provisioning response may take
+   * @param responseTimeout how long each {@code LOAD_KEYS} response may take; every other response
+   *     gets at most {@link Protocol#REQUEST_TIME_LIMIT} and 10 seconds
    * @param verifyKeyPolicy run the negative key policy check first
    * @param dumpReleaseBlob file for the release blob, for parser debugging; null for none
    */
@@ -87,12 +92,29 @@ public final class KeyProvisioner {
   private final KeyReleaseBroker broker;
   private final EnclaveClient client;
   private final Options options;
+  private final Duration requestTimeout;
 
   public KeyProvisioner(
       final KeyReleaseBroker broker, final EnclaveClient client, final Options options) {
+    this(
+        broker,
+        client,
+        options,
+        options.responseTimeout().compareTo(REQUEST_TIMEOUT) < 0
+            ? options.responseTimeout()
+            : REQUEST_TIMEOUT);
+  }
+
+  /** With {@code requestTimeout} for every response but {@code LOAD_KEYS}, for tests. */
+  KeyProvisioner(
+      final KeyReleaseBroker broker,
+      final EnclaveClient client,
+      final Options options,
+      final Duration requestTimeout) {
     this.broker = broker;
     this.client = client;
     this.options = options;
+    this.requestTimeout = requestTimeout;
   }
 
   /**
@@ -114,18 +136,33 @@ public final class KeyProvisioner {
     if (options.verifyKeyPolicy()) {
       broker.assertEvidenceRequired(bundle.dek());
     }
-    try (Connected connected = connect()) {
+    // Removes a watchdog when it is cancelled: otherwise each one would keep its session and
+    // connection until its time has passed.
+    final ScheduledThreadPoolExecutor watchdogs =
+        new ScheduledThreadPoolExecutor(
+            1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
+    watchdogs.setRemoveOnCancelPolicy(true);
+    try (Connected connected = connect(watchdogs)) {
       final ProvisioningSession session = connected.session();
       broker.checkPlatform(connected.status().platform());
       final byte[] nonce = new byte[NONCE_SIZE];
       RANDOM.nextBytes(nonce);
-      final Evidence evidence = session.evidence(nonce);
+      final Evidence evidence =
+          request(session, "GET_EVIDENCE", watchdogs, () -> session.evidence(nonce));
       final byte[] blob = broker.release(bundle.dek(), evidence, nonce);
       dumpReleaseBlob(blob);
-      session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
+      request(
+          session,
+          "UNWRAP_DEK",
+          watchdogs,
+          () -> {
+            session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
+            return null;
+          });
+      // the one request with the response timeout
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
       checkCounts(counts, bundle.keys().size());
-      return new Result(counts, keyCount(session));
+      return new Result(counts, keyCount(session, watchdogs));
     } catch (final PartialLoadException e) {
       throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
     } catch (final EnclaveException e) {
@@ -134,13 +171,56 @@ public final class KeyProvisioner {
       throw new EnclaveHostException("Enclave connection failed: " + e.getMessage(), e);
     } catch (final UnsupportedProtocolVersionException e) {
       throw new EnclaveHostException(e.getMessage(), e);
+    } finally {
+      watchdogs.shutdownNow();
     }
   }
 
-  /** Every key is in by now, so a failure here only costs the count. */
-  private OptionalLong keyCount(final ProvisioningSession session) {
+  /**
+   * Sends a request other than {@code LOAD_KEYS}. The session reads with the response timeout,
+   * sized for {@code LOAD_KEYS}, so it is closed from another thread once the answer takes longer
+   * than the request timeout.
+   *
+   * @throws EnclaveUnavailableException (transient) when the answer did not come in time
+   */
+  private <T> T request(
+      final ProvisioningSession session,
+      final String name,
+      final ScheduledExecutorService watchdogs,
+      final Supplier<T> request) {
+    final AtomicBoolean waiting = new AtomicBoolean(true);
+    final ScheduledFuture<?> watchdog =
+        watchdogs.schedule(
+            () -> {
+              if (waiting.compareAndSet(true, false)) {
+                session.close();
+              }
+            },
+            requestTimeout.toNanos(),
+            TimeUnit.NANOSECONDS);
     try {
-      return OptionalLong.of(session.status().keyCount());
+      final T answer = request.get();
+      if (waiting.compareAndSet(true, false)) {
+        return answer;
+      }
+      // the watchdog won the race and closed the session after the answer came in
+    } catch (final EnclaveUnavailableException e) {
+      if (waiting.get()) {
+        throw e;
+      }
+      // the watchdog closed the session: the enclave was slow, the connection did not drop
+    } finally {
+      watchdog.cancel(false);
+    }
+    throw new EnclaveUnavailableException(
+        "The enclave did not answer " + name + " within " + requestTimeout.toMillis() + " ms");
+  }
+
+  /** Every key is in by now, so a failure here, or a late answer, only costs the count. */
+  private OptionalLong keyCount(
+      final ProvisioningSession session, final ScheduledExecutorService watchdogs) {
+    try {
+      return OptionalLong.of(request(session, "STATUS", watchdogs, session::status).keyCount());
     } catch (final EnclaveException | EnclaveUnavailableException e) {
       return OptionalLong.empty();
     }
@@ -188,29 +268,19 @@ public final class KeyProvisioner {
    * Opens a provisioning session, retrying until the enclave answers or the wait expires. There is
    * always one attempt, and none starts once the wait is over.
    */
-  private Connected connect() {
+  private Connected connect(final ScheduledExecutorService watchdogs) {
     final long deadline = System.nanoTime() + options.connectWait().toNanos();
-    // Removes a watchdog when it is cancelled: otherwise each failed attempt would keep its
-    // session and connection until the rest of the wait has passed.
-    final ScheduledThreadPoolExecutor watchdogs =
-        new ScheduledThreadPoolExecutor(
-            1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
-    watchdogs.setRemoveOnCancelPolicy(true);
-    try {
-      EnclaveUnavailableException failure;
-      // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
-      // as a missing vsock driver or a host name that does not resolve: that one is reported now.
-      do {
-        try {
-          return open(deadline, watchdogs);
-        } catch (final EnclaveUnavailableException e) {
-          failure = e;
-        }
-      } while (!failure.isPermanent() && pauseBeforeRetry(deadline));
-      throw failure;
-    } finally {
-      watchdogs.shutdownNow();
-    }
+    EnclaveUnavailableException failure;
+    // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
+    // as a missing vsock driver or a host name that does not resolve: that one is reported now.
+    do {
+      try {
+        return open(deadline, watchdogs);
+      } catch (final EnclaveUnavailableException e) {
+        failure = e;
+      }
+    } while (!failure.isPermanent() && pauseBeforeRetry(deadline));
+    throw failure;
   }
 
   /**
