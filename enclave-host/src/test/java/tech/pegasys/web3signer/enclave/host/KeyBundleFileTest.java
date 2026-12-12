@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.host;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
@@ -318,14 +319,14 @@ class KeyBundleFileTest {
   @CsvSource(
       delimiter = '|',
       value = {
-        "version as a string | \"1\" | \"dev\" | {} | 0x010203 | Unsupported key bundle version: \"1\"",
-        "version true | true | \"dev\" | {} | 0x010203 | Unsupported key bundle version: true",
-        "version 1.9 | 1.9 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: 1.9",
-        "version 1.0 | 1.0 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: 1.0",
-        "version null | null | \"dev\" | {} | 0x010203 | Unsupported key bundle version: null",
+        "version as a string | \"1\" | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
+        "version true | true | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
+        "version 1.9 | 1.9 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
+        "version 1.0 | 1.0 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
+        "version null | null | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
         "provider null | 1 | null | {} | 0x010203"
             + " | Key bundle is not valid at `dek.provider`:",
-        "unknown provider | 1 | \"bogus\" | {} | 0x010203 | Unknown key bundle provider: bogus",
+        "unknown provider | 1 | \"bogus\" | {} | 0x010203 | Unknown key bundle provider: expected",
         "empty wrapped key | 1 | \"dev\" | {} | '' | The wrapped data key is empty",
         "dev with a context | 1 | \"dev\" | {\"a\":\"b\"} | 0x010203"
             + " | A dev data key needs keyId dev and an empty encryption context",
@@ -334,11 +335,11 @@ class KeyBundleFileTest {
         "context as a string | 1 | \"dev\" | \"a\" | 0x010203"
             + " | Key bundle is not valid at `dek.encryptionContext`:",
         "context object value | 1 | \"dev\" | {\"a\":{}} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.a`:",
+            + " | Key bundle is not valid at `dek.encryptionContext.?`:",
         "context number value | 1 | \"dev\" | {\"a\":12} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.a`:",
+            + " | Key bundle is not valid at `dek.encryptionContext.?`:",
         "context null value | 1 | \"dev\" | {\"a\":null} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.a`:",
+            + " | Key bundle is not valid at `dek.encryptionContext.?`:",
       })
   void looseFieldsAreRefused(
       final String name,
@@ -492,15 +493,49 @@ class KeyBundleFileTest {
     assertThat(KeyBundleFile.read(file)).isEqualTo(bundle);
   }
 
+  private static final String SECRET = "deadbeefsecretdeadbeefsecret";
+
+  static Stream<Arguments> filesWithASecret() {
+    return Stream.of(
+        Arguments.of("a bare token", SECRET),
+        Arguments.of("a token after a line", "{\n" + SECRET),
+        Arguments.of("a string", "\"" + SECRET + "\""),
+        Arguments.of("as the version", bundle("\"" + SECRET + "\"", "{}", "", "")),
+        Arguments.of(
+            "as the provider", bundle("1", dek("\"" + SECRET + "\"", "{}", "0x01"), "", "")),
+        Arguments.of("as hex", bundle("1", dek("\"dev\"", "{}", SECRET), "", "")),
+        Arguments.of(
+            "as a context key",
+            bundle("1", dek("\"dev\"", "{\"" + SECRET + "\":1}", "0x01"), "", "")),
+        Arguments.of(
+            "as a field given twice",
+            bundle(
+                "1",
+                dek("\"dev\"", "{\"" + SECRET + "\":\"a\",\"" + SECRET + "\":\"b\"}", "0x01"),
+                "",
+                "")),
+        Arguments.of("after the bundle", BASELINE + " " + SECRET));
+  }
+
+  /** A key or password file installed as the bundle by mistake must not reach the logs. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("filesWithASecret")
+  void errorsQuoteNothingFromTheFile(
+      final String name, final String content, @TempDir final Path dir) throws Exception {
+    final Path file = Files.writeString(dir.resolve("keys.bundle.json"), content);
+    final Throwable thrown = catchThrowable(() -> KeyBundleFile.read(file));
+    assertThat(thrown).as(name).isInstanceOf(IllegalArgumentException.class);
+    for (Throwable t = thrown; t != null; t = t.getCause()) {
+      assertThat(t.getMessage()).as(name).doesNotContain(SECRET).doesNotContain("deadbeef");
+    }
+  }
+
   @Test
-  void untrustedValuesInParseErrorsAreEscapedAndShort() {
-    final String longVersion = bundle("\"" + "9".repeat(1000) + "\"", "{}", "", "");
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(longVersion))
-        .hasMessage("Unsupported key bundle version: \"" + "9".repeat(63) + "...");
-    final String newlineKey =
-        bundle("1", dek("\"dev\"", "{\"a\\nINFO forged\":1}", "0x010203"), KEY, "");
-    assertThatThrownBy(() -> KeyBundleFile.fromJson(newlineKey))
-        .hasMessageStartingWith(
-            "Key bundle is not valid at `dek.encryptionContext.a\\u000aINFO forged`:");
+  void aFileThatIsNotJsonGivesWhereAndWhatOnly(@TempDir final Path dir) throws Exception {
+    final Path file = Files.writeString(dir.resolve("keys.bundle.json"), "{\n  " + SECRET);
+    assertThatThrownBy(() -> KeyBundleFile.read(file))
+        .hasMessage(file + ": Key bundle is not valid at line 2, column 3: not well-formed JSON")
+        .rootCause()
+        .hasMessage("Key bundle is not valid at line 2, column 3: not well-formed JSON");
   }
 }

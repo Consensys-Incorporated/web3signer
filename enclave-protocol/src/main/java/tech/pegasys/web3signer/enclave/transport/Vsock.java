@@ -57,8 +57,12 @@ final class Vsock {
 
   private static final int EINTR = 4;
   private static final int EAGAIN = 11;
+  private static final int ENOMEM = 12;
+  private static final int ENFILE = 23;
+  private static final int EMFILE = 24;
   private static final int EPIPE = 32;
   private static final int ECONNRESET = 104;
+  private static final int ENOBUFS = 105;
   private static final int ENOTCONN = 107;
   static final int ETIMEDOUT = 110;
   static final int ECONNREFUSED = 111;
@@ -78,12 +82,18 @@ final class Vsock {
 
   /**
    * Whether a connect that failed with {@code errno} may succeed later: {@code ECONNREFUSED} when
-   * nothing listens on the port yet, {@code ETIMEDOUT} when no enclave runs at that CID yet, and
-   * {@code ECONNRESET}. Not {@code ENODEV}, {@code ENETUNREACH}, {@code EAFNOSUPPORT}, {@code
-   * EACCES} or {@code EPERM}: the driver, the transport or the permission is missing.
+   * nothing listens on the port yet, {@code ETIMEDOUT} when no enclave runs at that CID yet, {@code
+   * ECONNRESET}, and a local shortage that clears by itself: {@code EMFILE}, {@code ENFILE}, {@code
+   * ENOBUFS}, {@code ENOMEM}, {@code EAGAIN} and {@code EINTR}. Not {@code ENODEV}, {@code
+   * ENETUNREACH}, {@code EAFNOSUPPORT}, {@code EACCES} or {@code EPERM}: the driver, the transport
+   * or the permission is missing.
    */
   static boolean mayConnectLater(final int errno) {
-    return errno == ECONNREFUSED || errno == ETIMEDOUT || errno == ECONNRESET;
+    return switch (errno) {
+      case ECONNREFUSED, ETIMEDOUT, ECONNRESET, EMFILE, ENFILE, ENOBUFS, ENOMEM, EAGAIN, EINTR ->
+          true;
+      default -> false;
+    };
   }
 
   /** An {@link IOException} that carries the {@code errno} of the failed call, and names it. */
@@ -107,12 +117,16 @@ final class Vsock {
             case 1 -> "EPERM (operation not permitted)";
             case 13 -> "EACCES (permission denied)";
             case 19 -> "ENODEV (no such device: is the vsock driver loaded?)";
-            case 24 -> "EMFILE (too many open files)";
+            case EAGAIN -> "EAGAIN (resource temporarily unavailable)";
+            case ENOMEM -> "ENOMEM (out of memory)";
+            case ENFILE -> "ENFILE (too many open files in the system)";
+            case EMFILE -> "EMFILE (too many open files)";
             case EPIPE -> "EPIPE (broken pipe)";
             case 97 -> "EAFNOSUPPORT (address family not supported: no vsock support)";
             case 98 -> "EADDRINUSE (address already in use)";
             case ENETUNREACH -> "ENETUNREACH (network unreachable: no vsock transport to that CID)";
             case ECONNRESET -> "ECONNRESET (connection reset by peer)";
+            case ENOBUFS -> "ENOBUFS (no buffer space available)";
             case ENOTCONN -> "ENOTCONN (not connected)";
             case ETIMEDOUT -> "ETIMEDOUT (connection timed out: is the enclave running?)";
             case ECONNREFUSED -> "ECONNREFUSED (connection refused: nothing listens on that port)";

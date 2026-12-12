@@ -494,11 +494,12 @@ Response Content:
 
 Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. The data key from `UNWRAP_DEK`
 encrypts each 32-byte secret with AES-256-GCM, with the public key as additional data; `ciphertext`
-is the encrypted secret followed by the tag. `loaded` counts the keys added, `duplicates` the
-entries whose public key was already loaded, by an earlier request or an earlier entry of this one,
-and `rejected` the entries that did not open or whose secret does not match its public key. Without
-a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer past
-`MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
+is the encrypted secret followed by the tag. The signer opens every entry, also those of keys it
+already holds. `loaded` counts the keys added, `duplicates` the entries that open and match a public
+key already loaded, by an earlier request or an earlier entry of this one, and `rejected` the
+entries that did not open or whose secret does not match its public key, held keys included.
+Without a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer
+past `MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
 `loaded + duplicates + rejected` always equals the number of entries, and the client treats any
 other answer as malformed.
 

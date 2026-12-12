@@ -25,6 +25,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -134,9 +135,12 @@ public final class KeyBundleFile {
       }
       final JsonNode version = tree.path("version");
       if (!version.isInt() || version.intValue() != VERSION) {
+        // only a number is shown: any other value could be text from a file put here by mistake
         throw new IllegalArgumentException(
             "Unsupported key bundle version: "
-                + (version.isMissingNode() ? "none" : KeyBundle.shown(version.toString())));
+                + (version.isMissingNode()
+                    ? "none"
+                    : version.isInt() ? version.intValue() : "not an integer"));
       }
       file = MAPPER.treeToValue(tree, FileJson.class);
     } catch (final JsonProcessingException e) {
@@ -149,23 +153,49 @@ public final class KeyBundleFile {
             .toList());
   }
 
+  /**
+   * Says where and what kind of error, never Jackson's message nor the exception as cause: both
+   * quote the text that could not be read, which can be a secret when a key or password file is
+   * installed as the bundle by mistake.
+   */
   private static IllegalArgumentException invalid(final JsonProcessingException e) {
-    return new IllegalArgumentException(
-        "Key bundle is not valid" + where(e) + ": " + e.getOriginalMessage(), e);
+    final String what;
+    if (!(e instanceof JsonMappingException mapping)) {
+      what = "not well-formed JSON";
+    } else if (!mapping.getPath().isEmpty()) {
+      what = "missing, null or of the wrong type";
+    } else {
+      what = "a field given twice, or content after the bundle";
+    }
+    return new IllegalArgumentException("Key bundle is not valid" + where(e) + ": " + what);
   }
+
+  /** The bundle's own field names; any other name, such as an encryption context key, is data. */
+  private static final Set<String> FIELD_NAMES =
+      Set.of(
+          "version",
+          "dek",
+          "keys",
+          "provider",
+          "keyId",
+          "encryptionContext",
+          "wrapped",
+          "nonce",
+          "pubkey",
+          "ciphertext");
 
   /**
    * Where the error is: the field path if there is one, since a tree has no line numbers, otherwise
-   * the line and column.
+   * the line and column. A name that is not one of the bundle's fields shows as {@code ?}.
    */
   private static String where(final JsonProcessingException e) {
     if (e instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
       return mapping.getPath().stream()
           .map(
               r ->
-                  r.getFieldName() != null
-                      ? KeyBundle.shown(r.getFieldName())
-                      : String.valueOf(r.getIndex()))
+                  r.getFieldName() == null
+                      ? String.valueOf(r.getIndex())
+                      : FIELD_NAMES.contains(r.getFieldName()) ? r.getFieldName() : "?")
           .collect(Collectors.joining(".", " at `", "`"));
     }
     final JsonLocation location = e.getLocation();
@@ -178,7 +208,10 @@ public final class KeyBundleFile {
     return "0x" + HexFormat.of().formatHex(bytes);
   }
 
-  /** ASCII hex digits only: tuweni's parser also takes other Unicode digits. */
+  /**
+   * ASCII hex digits only: tuweni's parser also takes other Unicode digits. The parser's message
+   * quotes the value, so it is dropped.
+   */
   private static byte[] unhex(final String path, final String value) {
     try {
       return HexFormat.of().parseHex(value.startsWith("0x") ? value.substring(2) : value);
@@ -186,7 +219,7 @@ public final class KeyBundleFile {
       throw invalidAt(
           path,
           new IllegalArgumentException(
-              "not hex: expected pairs of 0-9, a-f or A-F after an optional 0x", e));
+              "not hex: expected pairs of 0-9, a-f or A-F after an optional 0x"));
     }
   }
 

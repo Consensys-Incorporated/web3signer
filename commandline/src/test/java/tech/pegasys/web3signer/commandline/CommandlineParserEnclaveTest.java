@@ -37,6 +37,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import com.sun.net.httpserver.HttpServer;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
@@ -614,6 +616,29 @@ class CommandlineParserEnclaveTest {
             "--bundle=" + dir.resolve("missing.json"));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("java.nio.file.NoSuchFileException");
+  }
+
+  @Test
+  void debugLeavesTheLoggersThatShowAwsSecretsAtInfo() {
+    parser.parseCommandLine(
+        "--logging=DEBUG",
+        "enclave",
+        "provision",
+        address(),
+        "--bundle=" + dir.resolve("missing.json"));
+    assertThat(LogManager.getRootLogger().getLevel()).isEqualTo(Level.DEBUG);
+    // the AWS SDK's HTTP client logs the data key and the session token at DEBUG, and its request
+    // signers log the session token in each canonical request (seen on a Nitro instance)
+    for (final String logger :
+        List.of(
+            "org.apache.hc.client5.http.wire",
+            "org.apache.hc.client5.http.headers",
+            "org.apache.http.wire",
+            "org.apache.http.headers",
+            "software.amazon.awssdk.http.auth.aws.internal.signer.DefaultV4RequestSigner",
+            "software.amazon.awssdk.auth.signer.internal.AbstractAws4Signer")) {
+      assertThat(LogManager.getLogger(logger).getLevel()).as(logger).isEqualTo(Level.INFO);
+    }
   }
 
   @Test

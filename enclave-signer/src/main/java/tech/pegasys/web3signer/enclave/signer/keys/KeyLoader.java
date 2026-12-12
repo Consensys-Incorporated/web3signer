@@ -72,9 +72,10 @@ public final class KeyLoader {
   }
 
   /**
-   * Opens {@code entries} and adds the valid ones to the table. A key the table already holds, or
-   * that an earlier entry of the same call opened, is a duplicate. An entry that does not open does
-   * not claim its key, so it cannot keep a valid entry for the same key out.
+   * Opens {@code entries} and adds the valid ones to the table. Every entry is opened and checked,
+   * a duplicate included: a key the table already holds, or that an earlier entry of the same call
+   * opened, is a duplicate when its entry opens, and rejected otherwise. An entry that does not
+   * open does not claim its key, so it cannot keep a valid entry for the same key out.
    *
    * @return how many keys were added, were duplicates, and were rejected
    * @throws KeyTable.LimitReachedException if the table would hold more than {@code MAX_KEYS} keys
@@ -99,7 +100,8 @@ public final class KeyLoader {
   private record Opened(List<OpenedKey> keys, int duplicates, int rejected) {}
 
   /**
-   * Opens every entry that is not a duplicate, each scalar into its own slot of {@code scalars}.
+   * Opens every entry, each scalar into the next free slot of {@code scalars}. The scalar of a
+   * duplicate is zeroed at once and its slot reused.
    */
   private Opened openAll(final List<SealedKey> entries, final MemorySegment scalars) {
     final Set<ByteBuffer> seen = new HashSet<>();
@@ -110,13 +112,14 @@ public final class KeyLoader {
       final ByteBuffer publicKey = ByteBuffer.wrap(entry.pubKey());
       final MemorySegment scalar =
           scalars.asSlice((long) opened.size() * Blst.SCALAR_SIZE, Blst.SCALAR_SIZE);
-      if (keys.contains(entry.pubKey()) || seen.contains(publicKey)) {
+      if (!open(entry, scalar)) {
+        rejected++;
+      } else if (keys.contains(entry.pubKey()) || seen.contains(publicKey)) {
+        scalar.fill((byte) 0);
         duplicates++;
-      } else if (open(entry, scalar)) {
+      } else {
         seen.add(publicKey);
         opened.add(new OpenedKey(entry.pubKey(), scalar));
-      } else {
-        rejected++;
       }
     }
     return new Opened(opened, duplicates, rejected);
@@ -126,7 +129,7 @@ public final class KeyLoader {
    * Replaces the data key in the cipher by a zero key. The JDK's AES code keeps the last key and
    * its expanded schedule, and overwrites both with zeros when it is initialised with another key.
    * The cipher gets the nonce it had: it decrypts only and is not used again. A cipher that never
-   * held the key (every entry was a duplicate) has nothing to clear.
+   * held the key (there was no entry) has nothing to clear.
    */
   private void wipe() {
     if (lastNonce == null) {

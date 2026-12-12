@@ -147,8 +147,9 @@ public final class KeyProvisioner {
   }
 
   private void checkCounts(final KeyLoadCounts counts, final int expected) {
-    // entries already held count as duplicates, so a wrong data key can still leave some in
-    if (counts.loaded() == 0 && counts.rejected() > 0) {
+    // the enclave opens every entry, also of keys it holds, so a wrong data key rejects them all;
+    // an entry that opened (loaded or duplicate) shows that the data key is the bundle's
+    if (counts.loaded() == 0 && counts.duplicates() == 0 && counts.rejected() > 0) {
       throw new EnclaveHostException(
           "The enclave loaded no key and rejected "
               + counts.rejected()

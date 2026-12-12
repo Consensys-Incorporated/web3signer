@@ -161,6 +161,13 @@ class EnclaveAddressTest {
   }
 
   @ParameterizedTest
+  // EMFILE, ENFILE, ENOBUFS, ENOMEM, EAGAIN, EINTR: local shortages that clear without any change
+  @ValueSource(ints = {24, 23, 105, 12, 11, 4})
+  void aVsockConnectThatRanOutOfLocalResourcesMaySucceedLater(final int errno) {
+    assertThat(EnclaveAddress.mayConnectLater(new Vsock.ErrnoException("connect", errno))).isTrue();
+  }
+
+  @ParameterizedTest
   // EPERM, EACCES, ENODEV, EAFNOSUPPORT, ENETUNREACH, and one that is not known
   @ValueSource(ints = {1, 13, 19, 97, 101, 9999})
   void otherVsockConnectFailuresStayTheSame(final int errno) {
