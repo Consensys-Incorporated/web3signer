@@ -108,13 +108,17 @@ public class CommandlineParser {
           enclaveTool ? errorWriter : outputWriter);
     }
     if (enclaveTool) {
-      // at DEBUG the HTTP client logs response bodies, and GenerateDataKey's holds the data key
+      // at DEBUG the HTTP client logs response bodies, and GenerateDataKey's holds the data key;
+      // the headers carry the session token, which the AWS SDK's request signers also log in each
+      // canonical request
       Configurator.setLevel(
           Map.of(
               "org.apache.hc.client5.http.wire", Level.INFO,
               "org.apache.hc.client5.http.headers", Level.INFO,
               "org.apache.http.wire", Level.INFO,
-              "org.apache.http.headers", Level.INFO));
+              "org.apache.http.headers", Level.INFO,
+              "software.amazon.awssdk.http.auth.aws.internal.signer", Level.INFO,
+              "software.amazon.awssdk.auth.signer", Level.INFO));
     }
 
     // Don't log startup message for any help/version requests, or for the enclave tools

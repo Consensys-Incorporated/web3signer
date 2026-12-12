@@ -3,6 +3,7 @@
 ## Unreleased
 ### Security
 - Enclave signer: `web3signer enclave provision` sends a fresh nonce with each request for the enclave's evidence and refuses an attestation document that does not carry it, so it no longer asks AWS KMS for the data key with evidence from an earlier request. [#1359][PR_1359]
+- Enclave signer: key bundle errors from the `web3signer enclave` subcommands no longer quote content from the file, and at `--logging=DEBUG` the AWS SDK's request signers no longer log the AWS session token.
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 
