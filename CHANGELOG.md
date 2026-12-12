@@ -7,6 +7,7 @@
 
 ### Bugs Fixed
 - Enclave signer: the enclave opens every key entry it is given, also of keys it already holds, so `web3signer enclave provision` reports a damaged entry of a held key as rejected instead of as a duplicate, and blames the data key only when no entry opened.
+- Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`, `EINTR`) is treated as transient and retried, rather than as a permanent configuration error.
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 
