@@ -54,6 +54,7 @@ import tech.pegasys.web3signer.signing.config.DefaultArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 import tech.pegasys.web3signer.signing.config.GcpSecretManagerParameters;
 import tech.pegasys.web3signer.signing.config.KeystoresParameters;
+import tech.pegasys.web3signer.signing.config.PinnedEnclaveKey;
 import tech.pegasys.web3signer.signing.config.SignerLoader;
 import tech.pegasys.web3signer.signing.config.metadata.AbstractArtifactSignerFactory;
 import tech.pegasys.web3signer.signing.config.metadata.BlsArtifactSignerFactory;
@@ -100,6 +101,8 @@ public class Eth2Runner extends Runner {
   private final KeyManagerApiConfig keyManagerApiConfig;
   private final boolean signingExtEnabled;
   private final KeystoresParameters commitBoostApiParameters;
+  private final EnclaveSignerParameters enclaveSignerParameters;
+  private final PinnedEnclaveKey pinnedEnclaveKey = new PinnedEnclaveKey();
   private final Optional<BlsEnclaveBulkLoader> enclaveBulkLoader;
 
   public Eth2Runner(
@@ -126,10 +129,12 @@ public class Eth2Runner extends Runner {
     this.gcpSecretManagerParameters = gcpSecretManagerParameters;
     this.signingExtEnabled = signingExtEnabled;
     this.commitBoostApiParameters = commitBoostApiParameters;
-    // connects on demand, so nothing to close if run() is never called
+    this.enclaveSignerParameters = enclaveSignerParameters;
+    // connects on demand, so nothing to close if run() is never called; signs once the supervisor
+    // has provisioned the enclave signer and pinned its key
     this.enclaveBulkLoader =
         enclaveSignerParameters.isEnabled()
-            ? Optional.of(new BlsEnclaveBulkLoader(enclaveSignerParameters))
+            ? Optional.of(new BlsEnclaveBulkLoader(enclaveSignerParameters, pinnedEnclaveKey))
             : Optional.empty();
   }
 
@@ -148,14 +153,28 @@ public class Eth2Runner extends Runner {
 
   @Override
   public void populateRouter(final Context context) {
-    enclaveBulkLoader.ifPresent(
-        loader -> {
-          registerEnclaveSignerHealthCheck(context, loader);
-          scheduleEnclaveSignerReload(context, loader);
-        });
+    final Optional<EnclaveSignerSupervisor> supervisor =
+        enclaveBulkLoader.map(
+            loader -> {
+              final EnclaveSignerSupervisor enclaveSupervisor =
+                  EnclaveSignerSupervisor.create(
+                      enclaveSignerParameters,
+                      pinnedEnclaveKey,
+                      loader,
+                      context.getArtifactSignerProviders());
+              registerEnclaveSignerHealthCheck(context, loader, enclaveSupervisor);
+              scheduleEnclaveSignerSupervisor(enclaveSupervisor);
+              return enclaveSupervisor;
+            });
     new PublicKeysListRoute(context, "eth2").register();
     new Eth2SignRoute(context, eth2Spec, slashingProtectionContext).register();
-    new ReloadRoute(context).register();
+    // a reload first provisions the reread key bundle, so that keys added to it are loaded
+    new ReloadRoute(
+            context,
+            supervisor
+                .<Runnable>map(enclaveSupervisor -> enclaveSupervisor::provisionBundleFile)
+                .orElse(() -> {}))
+        .register();
     new HighWatermarkRoute(context, slashingProtectionContext).register();
     if (signingExtEnabled) {
       new Eth2SignExtensionRoute(context).register();
@@ -340,24 +359,23 @@ public class Eth2Runner extends Runner {
   }
 
   private void registerEnclaveSignerHealthCheck(
-      final Context context, final BlsEnclaveBulkLoader loader) {
+      final Context context,
+      final BlsEnclaveBulkLoader loader,
+      final EnclaveSignerSupervisor supervisor) {
     final WorkerExecutor executor =
         context.getVertx().createSharedWorkerExecutor("enclave-signer-health-check", 1);
     registerClose(executor::close);
     registerHealthCheckProcedure(
         ENCLAVE_SIGNER,
         EnclaveSignerHealthCheck.TIMEOUT_MILLIS,
-        new EnclaveSignerHealthCheck(loader, executor));
+        new EnclaveSignerHealthCheck(loader, supervisor::provisioning, executor));
   }
 
-  private void scheduleEnclaveSignerReload(
-      final Context context, final BlsEnclaveBulkLoader loader) {
-    createSingleThreadScheduledExecutor("enclave-signer-reload")
+  /** Provisions the enclave signer at once, then polls it. */
+  private void scheduleEnclaveSignerSupervisor(final EnclaveSignerSupervisor supervisor) {
+    createSingleThreadScheduledExecutor("enclave-signer-supervisor")
         .scheduleWithFixedDelay(
-            new EnclaveSignerReloader(loader, context.getArtifactSignerProviders()),
-            EnclaveSignerReloader.POLL_INTERVAL_MILLIS,
-            EnclaveSignerReloader.POLL_INTERVAL_MILLIS,
-            TimeUnit.MILLISECONDS);
+            supervisor, 0, EnclaveSignerSupervisor.POLL_INTERVAL.toMillis(), TimeUnit.MILLISECONDS);
   }
 
   private void scheduleDbHealthCheck(final SlashingProtectionContext protectionContext) {

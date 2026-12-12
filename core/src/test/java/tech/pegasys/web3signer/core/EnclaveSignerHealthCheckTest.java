@@ -19,6 +19,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import tech.pegasys.web3signer.TrackingLogAppender;
+import tech.pegasys.web3signer.core.EnclaveSignerSupervisor.Provisioning;
+import tech.pegasys.web3signer.core.EnclaveSignerSupervisor.ProvisioningState;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
@@ -27,7 +29,9 @@ import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveS
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSigners;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -46,6 +50,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 class EnclaveSignerHealthCheckTest {
+  private static final Provisioning PROVISIONED =
+      new Provisioning(ProvisioningState.PROVISIONED, Optional.empty(), Optional.empty());
+
   private final Vertx vertx = Vertx.vertx();
   private final WorkerExecutor executor =
       vertx.createSharedWorkerExecutor("enclave-signer-health-check", 1);
@@ -59,10 +66,13 @@ class EnclaveSignerHealthCheckTest {
   void upWithKeysAndBootIdWhileTheEnclaveAnswersThenDownOnceItIsStopped() throws Exception {
     final FakeEnclaveSigner enclave = new FakeEnclaveSigner();
     try (BlsEnclaveBulkLoader loader =
-        new BlsEnclaveBulkLoader(new TestEnclaveSignerParameters(enclave.address().toString()))) {
+        new BlsEnclaveBulkLoader(
+            new TestEnclaveSignerParameters(enclave.address().toString()),
+            FakeEnclaveSigner.pinnedKey())) {
       enclave.load(FakeEnclaveSigner.randomKeys(2));
       loader.load();
-      final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+      final EnclaveSignerHealthCheck check =
+          new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor);
 
       final Status up = run(check);
       assertThat(up.isOk()).isTrue();
@@ -86,8 +96,9 @@ class EnclaveSignerHealthCheckTest {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         BlsEnclaveBulkLoader loader =
             new BlsEnclaveBulkLoader(
-                new TestEnclaveSignerParameters(enclave.address().toString()))) {
-      final Status status = run(new EnclaveSignerHealthCheck(loader, executor));
+                new TestEnclaveSignerParameters(enclave.address().toString()),
+                FakeEnclaveSigner.pinnedKey())) {
+      final Status status = run(new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor));
 
       assertThat(status.isOk()).isFalse();
       assertThat(status.getData().getLong("keys")).isZero();
@@ -101,10 +112,66 @@ class EnclaveSignerHealthCheckTest {
     final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
     when(loader.status()).thenReturn(new EnclaveSignerStatus(3, "00", loadedSigners));
 
-    final Status status = run(new EnclaveSignerHealthCheck(loader, executor));
+    final Status status = run(new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor));
 
     assertThat(status.isOk()).isEqualTo(up);
     assertThat(status.getData().getString("loaded-signers")).isEqualTo(loadedSigners.name());
+  }
+
+  @Test
+  void downWithTheReasonAndNextAttemptWhileProvisioningFailedThoughTheEnclaveStillSigns()
+      throws Exception {
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    when(loader.status()).thenReturn(new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT));
+    final Instant nextAttempt = Instant.parse("2026-12-11T10:00:30Z");
+    final Provisioning failed =
+        new Provisioning(
+            ProvisioningState.FAILED, Optional.of("KMS refused"), Optional.of(nextAttempt));
+
+    final Status status = run(new EnclaveSignerHealthCheck(loader, () -> failed, executor));
+
+    assertThat(status.isOk()).isFalse();
+    assertThat(status.getData().getString("provisioning")).isEqualTo("FAILED");
+    assertThat(status.getData().getString("last-error")).isEqualTo("KMS refused");
+    assertThat(status.getData().getString("next-attempt")).isEqualTo("2026-12-11T10:00:30Z");
+    assertThat(status.getData().getLong("keys")).isEqualTo(3);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"NOT_PROVISIONED", "PROVISIONING"})
+  void downUntilProvisioned(final ProvisioningState state) throws Exception {
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    when(loader.status()).thenReturn(new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT));
+
+    final Status status =
+        run(
+            new EnclaveSignerHealthCheck(
+                loader,
+                () -> new Provisioning(state, Optional.empty(), Optional.empty()),
+                executor));
+
+    assertThat(status.isOk()).isFalse();
+    assertThat(status.getData().getString("provisioning")).isEqualTo(state.name());
+    assertThat(status.getData().containsKey("last-error")).isFalse();
+  }
+
+  @Test
+  void anUnreachableEnclaveStillReportsTheProvisioningOutcome() throws Exception {
+    final BlsEnclaveBulkLoader loader = mock(BlsEnclaveBulkLoader.class);
+    when(loader.status())
+        .thenThrow(new SignerUnavailableException(new IOException("Connection refused")));
+    final Provisioning failed =
+        new Provisioning(
+            ProvisioningState.FAILED,
+            Optional.of("Enclave connection failed"),
+            Optional.of(Instant.EPOCH));
+
+    final Status status = run(new EnclaveSignerHealthCheck(loader, () -> failed, executor));
+
+    assertThat(status.isOk()).isFalse();
+    assertThat(status.getData().getString("error")).isEqualTo("Signer unavailable");
+    assertThat(status.getData().getString("provisioning")).isEqualTo("FAILED");
+    assertThat(status.getData().getString("last-error")).isEqualTo("Enclave connection failed");
   }
 
   @Test
@@ -113,7 +180,8 @@ class EnclaveSignerHealthCheckTest {
     when(loader.status())
         .thenThrow(new ExceptionInInitializerError("probe failed"))
         .thenReturn(new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT));
-    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+    final EnclaveSignerHealthCheck check =
+        new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor);
 
     final Status failed = run(check);
     assertThat(failed.isOk()).isFalse();
@@ -128,7 +196,9 @@ class EnclaveSignerHealthCheckTest {
   void downOnceTheExecutorIsClosed() throws Exception {
     executor.close().await(5, TimeUnit.SECONDS);
     final Status status =
-        run(new EnclaveSignerHealthCheck(mock(BlsEnclaveBulkLoader.class), executor));
+        run(
+            new EnclaveSignerHealthCheck(
+                mock(BlsEnclaveBulkLoader.class), () -> PROVISIONED, executor));
 
     assertThat(status.isOk()).isFalse();
     assertThat(status.getData().getString("error")).isEqualTo("Signer unavailable");
@@ -146,7 +216,8 @@ class EnclaveSignerHealthCheckTest {
               release.await();
               return new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT);
             });
-    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+    final EnclaveSignerHealthCheck check =
+        new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor);
 
     final CompletableFuture<Status> first = start(check);
     assertThat(probing.await(5, TimeUnit.SECONDS)).isTrue();
@@ -176,7 +247,8 @@ class EnclaveSignerHealthCheckTest {
               release.await();
               return new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT);
             });
-    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+    final EnclaveSignerHealthCheck check =
+        new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor);
     final List<Throwable> uncaught = new CopyOnWriteArrayList<>();
     vertx.exceptionHandler(uncaught::add);
 
@@ -201,7 +273,8 @@ class EnclaveSignerHealthCheckTest {
         .thenThrow(down, down)
         .thenReturn(new EnclaveSignerStatus(3, "00", LoadedSigners.CURRENT))
         .thenThrow(down);
-    final EnclaveSignerHealthCheck check = new EnclaveSignerHealthCheck(loader, executor);
+    final EnclaveSignerHealthCheck check =
+        new EnclaveSignerHealthCheck(loader, () -> PROVISIONED, executor);
 
     final Logger logger = (Logger) LogManager.getLogger(EnclaveSignerHealthCheck.class);
     final Level level = logger.getLevel();

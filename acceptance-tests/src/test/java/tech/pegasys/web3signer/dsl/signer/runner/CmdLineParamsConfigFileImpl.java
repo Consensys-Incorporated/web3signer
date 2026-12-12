@@ -169,25 +169,30 @@ public class CmdLineParamsConfigFileImpl implements CmdLineParamsBuilder {
                             PicoCliEnclaveSignerParameters.ENCLAVE_SIGNER_ADDRESS_OPTION),
                     address);
                 signerConfig
-                    .getEnclaveSignerTls()
+                    .getEnclaveSignerFiles()
                     .ifPresent(
-                        tls -> {
+                        files -> {
                           yamlConfigMap.put(
                               "eth2."
                                   + PrefixUtil.stripPrefix(
                                       PicoCliEnclaveSignerParameters.TLS_KEYSTORE_FILE_OPTION),
-                              tls.keyStore().toString());
+                              files.keyStore().toString());
                           yamlConfigMap.put(
                               "eth2."
                                   + PrefixUtil.stripPrefix(
                                       PicoCliEnclaveSignerParameters
                                           .TLS_KEYSTORE_PASSWORD_FILE_OPTION),
-                              tls.keyStorePasswordFile().toString());
+                              files.keyStorePasswordFile().toString());
                           yamlConfigMap.put(
                               "eth2."
                                   + PrefixUtil.stripPrefix(
-                                      PicoCliEnclaveSignerParameters.PUBLIC_KEY_FILE_OPTION),
-                              tls.enclavePublicKeyFile().toString());
+                                      PicoCliEnclaveSignerParameters.BUNDLE_FILE_OPTION),
+                              files.bundleFile().toString());
+                          yamlConfigMap.put(
+                              "eth2."
+                                  + PrefixUtil.stripPrefix(
+                                      PicoCliEnclaveSignerParameters.DEV_MASTER_KEY_FILE_OPTION),
+                              files.devMasterKeyFile().toString());
                         });
               });
 

@@ -89,7 +89,7 @@ public class SignerConfigurationBuilder {
   private boolean signingExtEnabled;
   private Pair<Path, Path> commitBoostParameters;
   private String enclaveSignerAddress;
-  private SignerConfiguration.EnclaveSignerTls enclaveSignerTls;
+  private SignerConfiguration.EnclaveSignerFiles enclaveSignerFiles;
 
   public SignerConfigurationBuilder withLogLevel(final Level logLevel) {
     this.logLevel = logLevel;
@@ -341,12 +341,18 @@ public class SignerConfigurationBuilder {
     return this;
   }
 
-  /** The TLS files of the enclave signer, emitted with its address. */
-  public SignerConfigurationBuilder withEnclaveSignerTls(
-      final Path keyStore, final Path keyStorePasswordFile, final Path enclavePublicKeyFile) {
-    this.enclaveSignerTls =
-        new SignerConfiguration.EnclaveSignerTls(
-            keyStore, keyStorePasswordFile, enclavePublicKeyFile);
+  /**
+   * The TLS keystore, and the dev bundle and its master key that Web3Signer provisions the enclave
+   * signer with, emitted with its address.
+   */
+  public SignerConfigurationBuilder withEnclaveSignerFiles(
+      final Path keyStore,
+      final Path keyStorePasswordFile,
+      final Path bundleFile,
+      final Path devMasterKeyFile) {
+    this.enclaveSignerFiles =
+        new SignerConfiguration.EnclaveSignerFiles(
+            keyStore, keyStorePasswordFile, bundleFile, devMasterKeyFile);
     return this;
   }
 
@@ -415,6 +421,6 @@ public class SignerConfigurationBuilder {
         signingExtEnabled,
         Optional.ofNullable(commitBoostParameters),
         Optional.ofNullable(enclaveSignerAddress),
-        Optional.ofNullable(enclaveSignerTls));
+        Optional.ofNullable(enclaveSignerFiles));
   }
 }

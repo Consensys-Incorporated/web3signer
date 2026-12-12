@@ -12,9 +12,11 @@
  */
 package tech.pegasys.web3signer.commandline.config;
 
+import tech.pegasys.web3signer.core.EnclaveBundleSource;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
 import java.nio.file.Path;
+import java.util.Optional;
 
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
@@ -30,7 +32,9 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   public static final String TLS_KEYSTORE_FILE_OPTION = "--Xenclave-signer-tls-keystore-file";
   public static final String TLS_KEYSTORE_PASSWORD_FILE_OPTION =
       "--Xenclave-signer-tls-keystore-password-file";
-  public static final String PUBLIC_KEY_FILE_OPTION = "--Xenclave-signer-public-key-file";
+  public static final String BUNDLE_FILE_OPTION = "--Xenclave-signer-bundle-file";
+  public static final String VERIFY_KEY_POLICY_OPTION = "--Xenclave-signer-verify-key-policy";
+  public static final String DEV_MASTER_KEY_FILE_OPTION = "--Xenclave-signer-dev-master-key-file";
 
   @Spec private CommandSpec commandSpec; // injected by picocli
 
@@ -92,14 +96,36 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   private Path tlsKeyStorePasswordFile;
 
   @Option(
-      names = PUBLIC_KEY_FILE_OPTION,
+      names = BUNDLE_FILE_OPTION,
       description =
-          "File with the enclave signer's TLS public key, written by `web3signer enclave"
-              + " provision`; read again for every new connection.",
+          "Key bundle written by `web3signer enclave seal`. Web3Signer provisions the enclave"
+              + " signer with it whenever the enclave signer starts, and again on each reload,"
+              + " which reads the file again.",
       paramLabel = "<FILE>",
       arity = "1",
       hidden = true)
-  private Path enclavePublicKeyFile;
+  private Path bundleFile;
+
+  @Option(
+      names = VERIFY_KEY_POLICY_OPTION,
+      description =
+          "Before each release of the data key, check that this principal cannot decrypt it"
+              + " without the enclave's evidence (default: true for bundles sealed with AWS KMS;"
+              + " the dev platform has no key policy).",
+      paramLabel = "<BOOL>",
+      arity = "1",
+      hidden = true)
+  private Boolean verifyKeyPolicy;
+
+  @Option(
+      names = DEV_MASTER_KEY_FILE_OPTION,
+      description =
+          "File with the master key, for a bundle sealed with the dev platform, which has no KMS:"
+              + " Web3Signer releases the data key itself. Insecure, for tests and local runs.",
+      paramLabel = "<FILE>",
+      arity = "1",
+      hidden = true)
+  private Path devMasterKeyFile;
 
   @Override
   public boolean isEnabled() {
@@ -132,8 +158,18 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   }
 
   @Override
-  public Path getEnclavePublicKeyFile() {
-    return enclavePublicKeyFile;
+  public Path getBundleFile() {
+    return bundleFile;
+  }
+
+  @Override
+  public Optional<Boolean> getVerifyKeyPolicy() {
+    return Optional.ofNullable(verifyKeyPolicy);
+  }
+
+  @Override
+  public Path getDevMasterKeyFile() {
+    return devMasterKeyFile;
   }
 
   /** Fails the command line when the enclave signer is enabled with invalid options. */
@@ -149,10 +185,12 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
     check(ENCLAVE_SIGNER_ADDRESS_OPTION, this::validateAddress);
     requireOption(tlsKeyStoreFile, TLS_KEYSTORE_FILE_OPTION);
     requireOption(tlsKeyStorePasswordFile, TLS_KEYSTORE_PASSWORD_FILE_OPTION);
-    requireOption(enclavePublicKeyFile, PUBLIC_KEY_FILE_OPTION);
+    requireOption(bundleFile, BUNDLE_FILE_OPTION);
     check(MAX_CONNECTIONS_OPTION, this::validateMaxConnections);
     check(REQUEST_TIMEOUT_OPTION, this::validateRequestTimeout);
     check(TLS_KEYSTORE_FILE_OPTION, this::validateTls);
+    // reads the bundle, and the dev master key file of a dev bundle; KMS is not asked
+    check(BUNDLE_FILE_OPTION, () -> EnclaveBundleSource.of(this).validate());
   }
 
   private void requireOption(final Object value, final String option) {
