@@ -464,6 +464,37 @@ class ProvisioningTest {
   }
 
   @Test
+  void anEntryOfAKeyAlreadyHeldIsADuplicateOnlyWhenItOpens() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final List<BLSKeyPair> keys = TestKeys.random(2);
+    final SealedKey held = TestEnvelopes.seal(dek, publicKey(keys.get(0)), secret(keys.get(0)));
+    final SealedKey added = TestEnvelopes.seal(dek, publicKey(keys.get(1)), secret(keys.get(1)));
+    try (ProvisioningSession session = client.openProvisioningSession(TIMEOUT)) {
+      release(session, dek);
+      assertThat(session.loadKeys(List.of(held))).isEqualTo(new KeyLoadCounts(1, 0, 0));
+      // of a key the table holds: a wrong tag, the secret of another key, then a valid entry
+      assertThat(
+              session.loadKeys(
+                  List.of(
+                      withFlippedTag(held),
+                      TestEnvelopes.seal(dek, publicKey(keys.get(0)), secret(keys.get(1))),
+                      held)))
+          .isEqualTo(new KeyLoadCounts(0, 1, 2));
+      // of a key an earlier entry of the same call opened
+      assertThat(session.loadKeys(List.of(added, withFlippedTag(added), added)))
+          .isEqualTo(new KeyLoadCounts(1, 1, 1));
+    }
+    assertThat(client.publicKeys()).hasSize(2);
+  }
+
+  /** {@code entry} with a bit of its GCM tag flipped. */
+  private static SealedKey withFlippedTag(final SealedKey entry) {
+    final byte[] ciphertext = entry.ciphertext().clone();
+    ciphertext[ciphertext.length - 1] ^= 1;
+    return new SealedKey(entry.pubKey(), entry.nonce(), ciphertext);
+  }
+
+  @Test
   void concurrentLoadsOfTheSameKeysAddEachKeyOnce() throws Exception {
     final int n = Protocol.MAX_LOAD_KEYS;
     final List<BLSKeyPair> keys = TestKeys.random(n);
