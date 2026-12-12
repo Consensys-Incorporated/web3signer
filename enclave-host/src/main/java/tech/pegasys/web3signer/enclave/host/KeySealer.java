@@ -62,6 +62,8 @@ public final class KeySealer {
   // trailing content means a damaged file, not a second value to ignore
   private static final ObjectMapper JSON =
       new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+  private static final int KEY_CERT_SIGN = 5;
+  private static final String KEY_USAGE_OID = "2.5.29.15";
 
   private final KeyReleaseBroker broker;
 
@@ -410,8 +412,9 @@ public final class KeySealer {
   }
 
   /**
-   * The DER of {@code certificate}, once it fits a {@code LOAD_TRUST} request and is valid now: the
-   * enclave refuses it otherwise, and only after the bundle is sealed and released.
+   * The DER of {@code certificate}, once it fits a {@code LOAD_TRUST} request, is valid now, has a
+   * key usage that can be read if it has one and, as a CA with key usage, may sign certificates:
+   * the enclave refuses it otherwise, and only after the bundle is sealed and released.
    */
   private static byte[] trustCertificateDer(final X509Certificate certificate) {
     final byte[] der;
@@ -433,6 +436,15 @@ public final class KeySealer {
               + " to "
               + certificate.getNotAfter().toInstant()
               + ")");
+    }
+    final boolean[] keyUsage = certificate.getKeyUsage();
+    // a key usage extension that does not parse reads as absent, which would allow everything
+    if (keyUsage == null && certificate.getExtensionValue(KEY_USAGE_OID) != null) {
+      throw new EnclaveHostException("The trust certificate has a key usage that cannot be read");
+    }
+    if (certificate.getBasicConstraints() >= 0 && keyUsage != null && !keyUsage[KEY_CERT_SIGN]) {
+      throw new EnclaveHostException(
+          "The trust certificate is a CA whose key usage does not allow certificate signing");
     }
     return der;
   }

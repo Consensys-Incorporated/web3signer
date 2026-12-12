@@ -117,6 +117,13 @@ public final class SignerServer implements AutoCloseable {
       connection.close();
       return;
     }
+    if (!trusted && context.trust().isInstalled()) {
+      // a trust installed between the check and the put: the install may have closed the untrusted
+      // connections before this one was added
+      active.remove(connection);
+      connection.close();
+      return;
+    }
     try {
       connectionThreads.start(() -> serve(connection, trusted));
     } catch (final RuntimeException | Error e) {
@@ -153,7 +160,12 @@ public final class SignerServer implements AutoCloseable {
       final X509Certificate client =
           Tls.peerCertificate(secure.tlsSession().orElseThrow()).orElseThrow();
       new ConnectionHandler(
-              secure, context, client, trusted, this::closeUntrustedConnections, watchdog)
+              secure,
+              context,
+              client,
+              trusted,
+              () -> closeUntrustedConnections(connection),
+              watchdog)
           .run();
     } catch (final SSLException e) {
       if (!closed) {
@@ -183,19 +195,23 @@ public final class SignerServer implements AutoCloseable {
   }
 
   /**
-   * Closes every connection accepted before the trust certificate was installed, once the first
-   * install is answered. A connection accepted since did its handshake against the trust
-   * certificate, and may be the installer's new one.
+   * Closes every connection accepted before the trust certificate was installed except {@code
+   * installer}, before the first install is answered, so that none waits on the installer's answer.
+   * A connection accepted since did its handshake against the trust certificate, and may be the
+   * installer's new one.
+   *
+   * @param installer the connection whose LOAD_TRUST installed the trust certificate; it ends after
+   *     its answer
    */
-  void closeUntrustedConnections() {
+  void closeUntrustedConnections(final Connection installer) {
     int count = 0;
     for (final Map.Entry<Connection, Boolean> entry : active.entrySet()) {
-      if (!entry.getValue()) {
+      if (!entry.getValue() && !entry.getKey().equals(installer)) {
         entry.getKey().close();
         count++;
       }
     }
-    Log.info("trust certificate installed: closed " + count + " connections accepted before");
+    Log.info("trust certificate installed: closed " + count + " other connections accepted before");
   }
 
   @Override

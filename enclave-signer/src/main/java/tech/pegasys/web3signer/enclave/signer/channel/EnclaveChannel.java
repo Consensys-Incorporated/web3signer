@@ -40,6 +40,9 @@ import javax.net.ssl.X509ExtendedTrustManager;
  * installed it accepts any client chain; afterwards only one whose certificate the {@link
  * TrustCertificate} accepts, checked at the handshake. Either way JSSE verifies the client's
  * CertificateVerify, so the certificate belongs to the peer.
+ *
+ * <p>No session is ever resumed, since a resumed session skips that check: the channel turns TLS
+ * session tickets off and refuses to be created in a JVM that still issues them.
  */
 public final class EnclaveChannel {
   private static final String ALIAS = "channel";
@@ -51,8 +54,12 @@ public final class EnclaveChannel {
 
   /**
    * @param trust decides which client certificates the handshake accepts once it is installed
+   * @throws IllegalStateException when TLS sessions can be resumed in this JVM: it used TLS before
+   *     the first channel turned session tickets off
    */
   public EnclaveChannel(final SecureRandom random, final TrustCertificate trust) {
+    // before this JVM's first TLS use, else the JDK ignores it; checked once the context exists
+    SessionTickets.turnOff();
     try {
       final KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
       generator.initialize(new ECGenParameterSpec("secp256r1"), random);
@@ -66,6 +73,7 @@ public final class EnclaveChannel {
             new KeyManager[] {new ChannelKeyManager(keyPair.getPrivate(), certificate)},
             new ClientTrustManager(trust),
             random);
+    SessionTickets.requireOff(context, random);
   }
 
   /** A server engine for one connection, which needs a client certificate. */

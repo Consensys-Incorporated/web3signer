@@ -89,8 +89,7 @@ public final class TestChannelPki {
   }
 
   /** The files that Web3Signer's TLS options point at. */
-  public record ClientFiles(
-      Path keyStore, Path keyStorePasswordFile, Path enclavePublicKeyFile, Path caCertificate) {}
+  public record ClientFiles(Path keyStore, Path keyStorePasswordFile, Path caCertificate) {}
 
   private final Identity ca;
   private final Identity client;
@@ -233,7 +232,7 @@ public final class TestChannelPki {
   /**
    * The files of {@link #client()}, written once to a temporary directory that is deleted when the
    * JVM exits: {@code client.p12} (alias {@code identity}, chain client and CA), {@code
-   * client.p12.password}, {@code enclave-public-key.pem} and {@code channel-ca.pem}.
+   * client.p12.password} and {@code channel-ca.pem}.
    */
   public synchronized ClientFiles clientFiles() {
     if (clientFiles == null) {
@@ -241,15 +240,9 @@ public final class TestChannelPki {
         final Path directory = Files.createTempDirectory("channel-pki");
         directory.toFile().deleteOnExit();
         final Path keyStore = writeKeyStore(client, directory.resolve("client.p12"));
-        final Path publicKey = directory.resolve("enclave-public-key.pem");
-        Files.writeString(
-            publicKey,
-            pem("PUBLIC KEY", enclave.certificate().getPublicKey().getEncoded()),
-            US_ASCII);
-        publicKey.toFile().deleteOnExit();
         final Path caCertificate = writeCertificatePem(ca(), directory.resolve("channel-ca.pem"));
         caCertificate.toFile().deleteOnExit();
-        clientFiles = new ClientFiles(keyStore, passwordFile(keyStore), publicKey, caCertificate);
+        clientFiles = new ClientFiles(keyStore, passwordFile(keyStore), caCertificate);
       } catch (final IOException e) {
         throw new UncheckedIOException(e);
       }

@@ -245,7 +245,6 @@ class MessagesTest {
         .isEqualTo("SIGNING_ROOT_MISMATCH");
     assertThat(Protocol.resultName(Protocol.EVIDENCE_FAILED)).isEqualTo("EVIDENCE_FAILED");
     assertThat(Protocol.resultName(Protocol.TRUST_REJECTED)).isEqualTo("TRUST_REJECTED");
-    assertThat(Protocol.resultName(Protocol.UNAUTHORIZED)).isEqualTo("UNAUTHORIZED");
     assertThat(Protocol.opcodeName(Protocol.LOAD_TRUST)).isEqualTo("LOAD_TRUST");
     assertThat(Protocol.resultName(200)).isEqualTo("RESULT_200");
   }

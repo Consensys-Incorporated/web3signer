@@ -163,6 +163,24 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void refusesAReconnectToAnotherTlsKeyUnderTheSameBootId() {
+    // the same boot id, trust certificate and data key behind another TLS key: not the attested
+    // enclave, so it must not receive the keys
+    enclave.afterFirstInstall(enclave::replaceTlsKey);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    assertThatThrownBy(() -> provision(bundle, dev))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage(
+            "The enclave answering the reconnect does not hold the TLS key of its attestation"
+                + " document")
+        // permanent: retrying reaches the same endpoint
+        .hasNoCause();
+    // a LOAD_KEYS would have loaded the key and, as the last one, used up the data key
+    assertThat(enclave.keyCount()).isZero();
+    assertThat(enclave.hasStoredDataKey()).isTrue();
+  }
+
+  @Test
   void anEnclaveThatRefusesTheClientCertificateFailsAtOnce() {
     enclave.installTrust(TestChannelPki.create().ca());
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
