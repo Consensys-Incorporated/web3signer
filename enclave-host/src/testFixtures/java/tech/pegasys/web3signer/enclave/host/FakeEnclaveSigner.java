@@ -68,6 +68,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final AtomicInteger unwrapRequests = new AtomicInteger();
   private volatile int loadRequestLimit = Integer.MAX_VALUE;
   private volatile boolean dropAfterLoadKeys;
+  private volatile boolean silentAfterLoadKeys;
+  private final Set<Integer> unanswered = ConcurrentHashMap.newKeySet();
+  private volatile Duration loadKeysDelay = Duration.ZERO;
   private volatile boolean answering = true;
   private volatile boolean silent;
   private volatile int protocolVersion = Protocol.VERSION;
@@ -142,6 +145,24 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   }
 
   /**
+   * Keeps the connection open but answers nothing more on it after each {@code LOAD_KEYS}, as an
+   * enclave that hangs once the keys are in.
+   */
+  public void stopAnsweringAfterLoadKeys() {
+    silentAfterLoadKeys = true;
+  }
+
+  /** Reads requests of {@code kind} and never answers them, keeping the connection open. */
+  public void neverAnswer(final int kind) {
+    unanswered.add(kind);
+  }
+
+  /** Answers each {@code LOAD_KEYS} only after {@code delay}, as a large batch takes time. */
+  public void delayLoadKeys(final Duration delay) {
+    loadKeysDelay = delay;
+  }
+
+  /**
    * Refuses every {@code LOAD_KEYS} request after the first {@code requests}, as a full enclave.
    */
   public void refuseLoadKeysAfter(final int requests) {
@@ -174,14 +195,26 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
     void serve() {
       try (connection) {
+        // whether this connection stopped answering after a LOAD_KEYS
+        boolean stalled = false;
         while (answering) {
           final Frame request = Frames.readRequest(connection);
-          if (silent) {
+          if (silent || stalled || unanswered.contains(request.kind())) {
             continue;
           }
+          if (request.kind() == Protocol.LOAD_KEYS && loadKeysDelay.isPositive()) {
+            try {
+              Thread.sleep(loadKeysDelay);
+            } catch (final InterruptedException e) {
+              return;
+            }
+          }
           Frames.write(connection, answer(request));
-          if (dropAfterLoadKeys && request.kind() == Protocol.LOAD_KEYS) {
-            return;
+          if (request.kind() == Protocol.LOAD_KEYS) {
+            if (dropAfterLoadKeys) {
+              return;
+            }
+            stalled = silentAfterLoadKeys;
           }
         }
       } catch (final IOException e) {
