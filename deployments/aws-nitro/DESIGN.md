@@ -13,7 +13,7 @@ What you get:
 | Only the enclave image you approved can open the keys | KMS hands out the key that opens your keys only to an enclave that proves, with a document signed by AWS, that it runs the image named in the KMS key policy. The answer is encrypted to a key that exists only inside that enclave. |
 | An enclave started in debug mode gets nothing | Debug mode makes the enclave report a measurement of all zeros, which the key policy does not accept. |
 | Only one instance can open the keys | The key policy also names the instance id (PCR4). A second instance started from the same image, for example a replacement with its own slashing database, gets nothing until the policy is moved to it, so two instances never sign with the same keys. |
-| Only Web3Signer can use the keys in the enclave | Every connection to the enclave is TLS. The bundle names Web3Signer's client certificate, and once it holds keys the enclave answers nothing but its status to any other client. Web3Signer talks only to the enclave key that the enclave's attestation document carries ([how](#the-connection-to-the-enclave)). |
+| Only Web3Signer can use the keys in the enclave | Every connection to the enclave is TLS with a client certificate. The bundle names Web3Signer's client certificate, and once the enclave has installed it, the enclave admits no connection with any other certificate. That holds for a client certificate sealed as the trust certificate; a CA sealed instead admits every client certificate it issued ([how](#the-connection-to-the-enclave)). Web3Signer talks only to the enclave key that the enclave's attestation document carries. |
 
 What you do not get:
 
@@ -72,37 +72,55 @@ Where each secret exists:
 | Item | Machine that seals | Parent instance | Enclave |
 |---|---|---|---|
 | BLS secret keys | In memory, during sealing only | Encrypted, in the bundle | Plaintext, in memory |
-| Data key | In memory, during sealing only | Wrapped by KMS, then encrypted to the enclave | Plaintext, only while a bundle is being loaded |
+| Data key | In memory, during sealing only | Wrapped by KMS, then encrypted to the enclave | Plaintext, in memory, from provisioning until its last key batch is loaded |
 | AWS credentials | Your own | The instance role | None |
 | Web3Signer's TLS client key | None, only its certificate | In `/etc/web3signer/enclave-client.p12`, readable by `web3signer` | None |
 | The enclave's TLS key | None | Its public key, in `/var/lib/web3signer/enclave-public-key.pem` | Plaintext, in memory, new at every start |
 
 ## The connection to the enclave
 
-Web3Signer and `provision` reach the enclave over vsock, and every connection is TLS 1.3. One check
-runs in each direction.
+Web3Signer and `provision` reach the enclave over vsock, and every connection is TLS 1.3 with a
+client certificate. One check runs in each direction.
 
-**Which enclave Web3Signer talks to.** The enclave makes a new TLS key at every start and puts its
-public key into its attestation document, together with a nonce that `provision` sends. KMS checks
-the document before it releases the data key. `provision` then checks that the document carries
-its nonce and the key of its own TLS connection, before the enclave gets the data key, and writes
-that key to `/var/lib/web3signer/enclave-public-key.pem`. Web3Signer accepts no other enclave key
-and reads the file again for every new connection, so it follows an enclave restart without a
-restart of its own.
+**Which enclave Web3Signer talks to.** The enclave makes a new TLS key at every start, in a
+self-signed X.509 v3 certificate, and puts its public key into its attestation document, together
+with a nonce that `provision` sends. Before it asks KMS for the data key, `provision` checks that
+the document carries its nonce and the key of its own TLS connection; KMS then checks the document
+before it releases the data key to the enclave. `provision` writes that key to
+`/var/lib/web3signer/enclave-public-key.pem` once every key is in. Web3Signer accepts no other
+enclave key, its health check included, and reads the file again for every new connection, so it
+follows an enclave restart without a restart of its own. `web3signer enclave status` accepts any
+enclave key, since the status is not secret, so it can succeed while the health check is DOWN.
 
 **Who may use the keys.** The bundle carries a trust certificate, authenticated under the data
-key, so only whoever sealed the bundle chose it. `provision` hands it to the enclave before the
-keys. From then on the enclave answers every request but `STATUS` only for a client certificate
-that the trust certificate accepts:
+key, so only whoever sealed the bundle chose it.
 
-- a client certificate as trust certificate: exactly that certificate, while it is valid;
-- a CA certificate: a certificate it issued directly, with the extended key usage `clientAuth`
-  (and the key usage `digitalSignature` if it has key usages), while it is valid.
+- Before a trust certificate is installed, the enclave admits any client certificate, but such a
+  connection may only ask for the status, the evidence, unwrap the data key and hand over the trust
+  certificate. It cannot sign, list or load keys.
+- `LOAD_TRUST` installs the trust certificate only if its tag verifies under the data key that the
+  same connection unwrapped, it is valid, and it accepts that connection's own client certificate.
+  The enclave then closes every other connection opened before the install, then answers the
+  installing connection and closes it too. `provision` reconnects and checks that the enclave
+  presents the same attested TLS key before it loads keys.
+- From then on the TLS handshake admits only a client certificate that the trust certificate
+  accepts, checked when the connection opens:
+  - a client certificate as trust certificate: exactly that certificate, while it is valid;
+  - a CA certificate: every certificate it issued directly that is not a CA itself, with the
+    extended key usage `clientAuth` (and the key usage `digitalSignature` if it has key usages),
+    while both are valid. A CA with key usages must allow `keyCertSign`.
 
-An enclave keeps the first trust certificate it accepts until it stops; a bundle with another one
-is refused with `TRUST_REJECTED`. There is no revocation: to stop a client certificate, seal the
-keys again for a new one and restart the enclave. A CA keeps accepting every certificate it issued
-until it expires.
+  A trust or client certificate whose key usage extension cannot be read is refused, by `seal` and
+  by the enclave. The enclave sends no session tickets, and checks the client certificate against
+  the installed trust certificate once more when it starts serving a trusted connection, since a
+  resumed TLS session would skip the handshake's check.
+
+Validity is checked against the enclave's clock when a connection opens and when the trust
+certificate is installed; a connection that is already open keeps working past an expiry until it
+closes. An enclave keeps the first trust certificate it installs until it stops; a bundle with
+another one is refused with `TRUST_REJECTED`. There is no revocation: to stop a client
+certificate, seal the keys again for a new one and restart the enclave. A CA keeps admitting every
+client certificate it issued directly until it or they expire.
 
 The guide makes one self-signed client certificate on the instance. With a CA of your own instead,
 Web3Signer's certificate can be replaced without sealing again: seal the CA certificate with
@@ -110,13 +128,27 @@ Web3Signer's certificate can be replaced without sealing again: seal the CA cert
 `keytool -certreq` on the instance and
 `keytool -gencert -ext EKU=clientAuth -ext KU=digitalSignature` where the CA key is kept.
 
+**One data key at a time.** Between provisioning steps the enclave holds one stored data key for
+the whole enclave, and at most one pending data key per connection, from `UNWRAP_DEK` until its
+`LOAD_TRUST`. A `LOAD_TRUST` that passes stores the connection's pending key for the enclave,
+replacing and zeroing the one before; a refused or malformed one zeroes it. The last key batch of
+a provisioning deletes the stored key, whatever its outcome, unless the request does not decode. A
+closed connection discards only the keys that connection had not stored yet.
+
+**A stuck enclave ends.** A request that runs longer than 30 s (5 min for loading keys) halts the
+signer, as running out of memory or a failed accept loop does. The enclave then stops, the unit
+starts a new one and provisions it.
+
 What it does not stop:
 
 - Root on the instance can read Web3Signer's keystore and use the keys as Web3Signer does.
-- `STATUS` answers any client: the number of keys, the boot id and the version are not secret,
-  and `web3signer.service` waits on it.
-- After an enclave restart, a local process that provisions a bundle of its own first blocks yours
-  until the next restart. That is an outage, never use of your keys.
+- Before a trust certificate is installed, any local process can reach the enclave. After an
+  enclave restart, one that provisions a bundle of its own first, sealed for another certificate,
+  blocks yours until the next restart: `provision` reports that the enclave does not accept its
+  client certificate (or `TRUST_REJECTED`, when that other trust certificate happens to accept
+  Web3Signer's). That is an outage, never use of your keys.
+- `STATUS` answers every admitted connection: the number of keys, whether a trust certificate is
+  installed, the boot id and the version are not secret, and `web3signer.service` waits on it.
 
 ## The key policy
 
