@@ -220,6 +220,11 @@ public final class TestChannelPki {
     return Tls.context(keyManagers(identity), new AcceptingTrustManager(null), null);
   }
 
+  /** Presents {@code identity} and accepts {@code enclaveKey} only. */
+  public SSLContext clientContext(final Identity identity, final PublicKey enclaveKey) {
+    return Tls.context(keyManagers(identity), new AcceptingTrustManager(enclaveKey), null);
+  }
+
   /** Presents no certificate and accepts any enclave key. */
   public SSLContext anonymousContext() {
     return Tls.context(null, new AcceptingTrustManager(null), null);
@@ -287,7 +292,8 @@ public final class TestChannelPki {
     return keyStore.resolveSibling(keyStore.getFileName() + ".password");
   }
 
-  private static KeyManager[] keyManagers(final Identity identity) {
+  /** Key managers that present {@code identity}. */
+  public static KeyManager[] keyManagers(final Identity identity) {
     try {
       final KeyManagerFactory factory = KeyManagerFactory.getInstance("PKIX");
       factory.init(keyStore(identity), PASSWORD.toCharArray());

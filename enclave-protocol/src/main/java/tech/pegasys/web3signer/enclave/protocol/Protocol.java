@@ -190,7 +190,8 @@ public final class Protocol {
       case SIGN_OBJECT_ROOT -> SIGN_REQUEST_COMMON_SIZE + 1 + ROOT_SIZE;
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob
-      case LOAD_KEYS -> MAX_LOAD_KEYS * SEALED_KEY_SIZE;
+      // last, keys offset, keys
+      case LOAD_KEYS -> 1 + 4 + MAX_LOAD_KEYS * SEALED_KEY_SIZE;
       // nonce, tag, certificate offset, certificate
       case LOAD_TRUST -> SEALED_NONCE_SIZE + TRUST_TAG_SIZE + 4 + MAX_CERTIFICATE_SIZE;
       default -> -1;

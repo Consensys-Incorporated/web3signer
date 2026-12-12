@@ -24,6 +24,7 @@ import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_RELEASE_KEY_
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.MAX_VERSION_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.PUBLIC_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_CIPHERTEXT_SIZE;
+import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_KEY_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SEALED_NONCE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNATURE_SIZE;
 import static tech.pegasys.web3signer.enclave.protocol.Protocol.SIGNING_ROOT_SIZE;
@@ -57,11 +58,19 @@ public final class Messages {
    * @param platform {@link Protocol#PLATFORM_DEV} or {@link Protocol#PLATFORM_AWS_NITRO}
    * @param cpus processors available to the signer
    * @param keyCount number of loaded keys
+   * @param trustInstalled whether a trust certificate is installed: from then on the signer admits
+   *     only connections with a client certificate that it accepts
    * @param bootId 16 random bytes chosen at signer start, as hex
    * @param version implementation version of the signer, printable ASCII
    */
   public record Status(
-      int protocolVersion, int platform, int cpus, long keyCount, String bootId, String version) {
+      int protocolVersion,
+      int platform,
+      int cpus,
+      long keyCount,
+      boolean trustInstalled,
+      String bootId,
+      String version) {
 
     public String platformName() {
       return Protocol.platformName(platform);
@@ -139,6 +148,20 @@ public final class Messages {
     @Override
     public String toString() {
       return "SealedKey[pubKey=0x" + HexFormat.of().formatHex(pubKey) + "]";
+    }
+  }
+
+  /**
+   * A {@code LOAD_KEYS} request.
+   *
+   * @param last whether this is the provisioning's last request: the signer deletes its data key
+   *     once it has handled it, whatever the outcome
+   * @param keys 1 to {@value Protocol#MAX_LOAD_KEYS} sealed keys
+   */
+  public record LoadKeysRequest(boolean last, List<SealedKey> keys) {
+
+    public LoadKeysRequest {
+      keys = List.copyOf(keys);
     }
   }
 
@@ -257,6 +280,7 @@ public final class Messages {
       final int platform,
       final long cpus,
       final long keyCount,
+      final boolean trustInstalled,
       final byte[] bootId,
       final String version) {
     return Ssz.writeContainer()
@@ -264,6 +288,7 @@ public final class Messages {
         .uint8(platform)
         .uint16(Math.clamp(cpus, 0, 0xffff))
         .uint32(keyCount)
+        .bool(trustInstalled)
         .vector(bootId, BOOT_ID_SIZE)
         .byteList(printableAscii(version, MAX_VERSION_SIZE), MAX_VERSION_SIZE)
         .toBytes();
@@ -289,6 +314,7 @@ public final class Messages {
               in.uint8(),
               in.uint16(),
               in.uint32(),
+              in.bool(),
               HexFormat.of().formatHex(in.vector(BOOT_ID_SIZE)),
               printableAscii(in.byteList(MAX_VERSION_SIZE)));
         });
@@ -409,33 +435,46 @@ public final class Messages {
 
   // ------------------------------------------------------------------ LOAD_KEYS
 
-  /** A {@code List[SealedKey, 4096]} with 1 to 4,096 entries. */
-  public static byte[] encodeSealedKeys(final List<SealedKey> keys) {
-    if (keys.isEmpty()) {
+  /**
+   * {@code LoadKeysRequest(last: boolean, keys: List[SealedKey, 4096])} with 1 to 4,096 entries.
+   */
+  public static byte[] encodeLoadKeysRequest(final LoadKeysRequest request) {
+    if (request.keys().isEmpty()) {
       throw new IllegalArgumentException("LOAD_KEYS takes at least one entry");
     }
-    return Ssz.writeList(
-        keys,
-        MAX_LOAD_KEYS,
-        (out, key) ->
-            out.vector(key.pubKey(), PUBLIC_KEY_SIZE)
-                .vector(key.nonce(), SEALED_NONCE_SIZE)
-                .vector(key.ciphertext(), SEALED_CIPHERTEXT_SIZE));
+    final byte[] keys =
+        Ssz.writeList(
+            request.keys(),
+            MAX_LOAD_KEYS,
+            (out, key) ->
+                out.vector(key.pubKey(), PUBLIC_KEY_SIZE)
+                    .vector(key.nonce(), SEALED_NONCE_SIZE)
+                    .vector(key.ciphertext(), SEALED_CIPHERTEXT_SIZE));
+    return Ssz.writeContainer()
+        .bool(request.last())
+        .byteList(keys, MAX_LOAD_KEYS * SEALED_KEY_SIZE)
+        .toBytes();
   }
 
-  public static List<SealedKey> decodeSealedKeys(final byte[] body) throws IOException {
-    final List<SealedKey> keys =
-        Ssz.readList(
-            body,
-            MAX_LOAD_KEYS,
-            "LOAD_KEYS request",
-            in ->
-                new SealedKey(
-                    in.vector(PUBLIC_KEY_SIZE),
-                    in.vector(SEALED_NONCE_SIZE),
-                    in.vector(SEALED_CIPHERTEXT_SIZE)));
-    Ssz.checkBody(!keys.isEmpty(), "LOAD_KEYS request", "no entries");
-    return keys;
+  public static LoadKeysRequest decodeLoadKeysRequest(final byte[] body) throws IOException {
+    return Ssz.readContainer(
+        body,
+        "LOAD_KEYS request",
+        in -> {
+          final boolean last = in.bool();
+          final List<SealedKey> keys =
+              Ssz.readList(
+                  in.byteList(MAX_LOAD_KEYS * SEALED_KEY_SIZE),
+                  MAX_LOAD_KEYS,
+                  "LOAD_KEYS request",
+                  item ->
+                      new SealedKey(
+                          item.vector(PUBLIC_KEY_SIZE),
+                          item.vector(SEALED_NONCE_SIZE),
+                          item.vector(SEALED_CIPHERTEXT_SIZE)));
+          in.checkBody(!keys.isEmpty(), "no entries");
+          return new LoadKeysRequest(last, keys);
+        });
   }
 
   public static byte[] encodeKeyLoadCounts(final KeyLoadCounts counts) {

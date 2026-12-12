@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.signer.channel;
 
+import tech.pegasys.web3signer.enclave.signer.Log;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 
 import java.net.Socket;
@@ -35,10 +36,10 @@ import javax.net.ssl.X509ExtendedTrustManager;
  * {@code CN=web3signer enclave signer}. The host learns the key from the attestation document of
  * {@code GET_EVIDENCE}, which carries it in {@code user_data}.
  *
- * <p>The server asks every client for a certificate but does not require one, and accepts any
- * client chain: JSSE still verifies the client's CertificateVerify, so a presented certificate
- * belongs to the peer. Whether it may use the keys is decided per request, by the trust
- * certificate.
+ * <p>The server requires a client certificate on every connection. While no trust certificate is
+ * installed it accepts any client chain; afterwards only one whose certificate the {@link
+ * TrustCertificate} accepts, checked at the handshake. Either way JSSE verifies the client's
+ * CertificateVerify, so the certificate belongs to the peer.
  */
 public final class EnclaveChannel {
   private static final String ALIAS = "channel";
@@ -48,7 +49,10 @@ public final class EnclaveChannel {
   private final X509Certificate certificate;
   private final SSLContext context;
 
-  public EnclaveChannel(final SecureRandom random) {
+  /**
+   * @param trust decides which client certificates the handshake accepts once it is installed
+   */
+  public EnclaveChannel(final SecureRandom random, final TrustCertificate trust) {
     try {
       final KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
       generator.initialize(new ECGenParameterSpec("secp256r1"), random);
@@ -60,13 +64,15 @@ public final class EnclaveChannel {
     this.context =
         Tls.context(
             new KeyManager[] {new ChannelKeyManager(keyPair.getPrivate(), certificate)},
-            new AnyClientTrustManager(),
+            new ClientTrustManager(trust),
             random);
   }
 
-  /** A server engine for one connection. */
+  /** A server engine for one connection, which needs a client certificate. */
   public SSLEngine newServerEngine() {
-    return Tls.serverEngine(context);
+    final SSLEngine engine = Tls.serverEngine(context);
+    engine.setNeedClientAuth(true);
+    return engine;
   }
 
   /** The DER SubjectPublicKeyInfo of the channel key. */
@@ -134,21 +140,47 @@ public final class EnclaveChannel {
   }
 
   /**
-   * Accepts any client chain; the trust certificate decides per request. Names no issuers, so that
-   * clients send their certificate whoever issued it.
+   * Accepts any client chain while no trust certificate is installed, afterwards a chain whose
+   * first certificate the trust certificate accepts. Names no issuers, so that clients send their
+   * certificate whoever issued it.
    */
-  private static final class AnyClientTrustManager extends X509ExtendedTrustManager {
+  private static final class ClientTrustManager extends X509ExtendedTrustManager {
+    private final TrustCertificate trust;
+
+    ClientTrustManager(final TrustCertificate trust) {
+      this.trust = trust;
+    }
+
+    private void checkClient(final X509Certificate[] chain) throws CertificateException {
+      if (chain == null || chain.length == 0) {
+        throw new CertificateException("no client certificate");
+      }
+      final String rejection = trust.rejection(chain[0]);
+      if (rejection != null) {
+        Log.warn("client certificate refused: " + rejection);
+        throw new CertificateException(rejection);
+      }
+    }
 
     @Override
-    public void checkClientTrusted(final X509Certificate[] chain, final String authType) {}
+    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      checkClient(chain);
+    }
 
     @Override
     public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket) {}
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      checkClient(chain);
+    }
 
     @Override
     public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine) {}
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      checkClient(chain);
+    }
 
     @Override
     public void checkServerTrusted(final X509Certificate[] chain, final String authType)

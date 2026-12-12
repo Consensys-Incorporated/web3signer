@@ -20,6 +20,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,13 +29,14 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
 /** The handler on a scripted connection, for what a real one cannot time. */
 class ConnectionHandlerTest {
+  private static final TestChannelPki PKI = TestChannelPki.shared();
+
   private final AtomicLong clock = new AtomicLong();
   private final List<Integer> halts = new ArrayList<>();
   private final Watchdog watchdog = new Watchdog(clock::get, halts::add);
@@ -84,6 +86,35 @@ class ConnectionHandlerTest {
     public void close() {}
   }
 
+  private SignerContext context(final EvidenceProvider evidence) {
+    return SignerContext.create(
+        BlstTestLibrary.blst(), evidence, Map.of(), Protocol.PLATFORM_DEV, "test");
+  }
+
+  private void serve(
+      final SignerContext context, final boolean trusted, final ScriptedConnection connection)
+      throws IOException {
+    new ConnectionHandler(
+            connection, context, PKI.client().certificate(), trusted, () -> {}, watchdog)
+        .run();
+  }
+
+  @Test
+  void aConnectionOpenedBeforeTheInstallIsClosedAtItsNextRequestWithoutAnAnswer() throws Exception {
+    final SignerContext context = context(new DevEvidenceProvider());
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    context.trust().load(TestEnvelopes.sealTrust(dek, PKI.ca()), dek, PKI.client().certificate());
+    final Frame status = new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest());
+
+    final ScriptedConnection untrusted = new ScriptedConnection(status, status);
+    serve(context, false, untrusted);
+    assertThat(untrusted.out.size()).isZero();
+
+    final ScriptedConnection trusted = new ScriptedConnection(status, status);
+    serve(context, true, trusted);
+    assertThat(trusted.out.size()).isGreaterThan(2 * Frames.HEADER_SIZE);
+  }
+
   @Test
   void aStuckRequestHaltsTheSigner() throws IOException {
     // evidence that takes 31 s, during which the watchdog looks
@@ -102,15 +133,12 @@ class ConnectionHandlerTest {
             return releaseKeySpki.clone();
           }
         };
-    final SignerContext context =
-        SignerContext.create(
-            BlstTestLibrary.blst(), stuck, Map.of(), Protocol.PLATFORM_DEV, "test");
-    final ScriptedConnection connection =
+    serve(
+        context(stuck),
+        false,
         new ScriptedConnection(
-            new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])));
-    new ConnectionHandler(connection, context, Optional.empty(), watchdog).run();
+            new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]))));
     assertThat(halts).containsExactly(Watchdog.HALT_STATUS);
-    assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
 
     // once the connection ended, nothing halts
     halts.clear();
@@ -121,13 +149,7 @@ class ConnectionHandlerTest {
 
   @Test
   void aPeerThatDoesNotReadDoesNotHaltTheSigner() throws IOException {
-    final SignerContext context =
-        SignerContext.create(
-            BlstTestLibrary.blst(),
-            new DevEvidenceProvider(),
-            Map.of(),
-            Protocol.PLATFORM_DEV,
-            "test");
+    final SignerContext context = context(new DevEvidenceProvider());
     final ScriptedConnection connection =
         new ScriptedConnection(new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest()));
     connection.beforeWrite =
@@ -135,7 +157,7 @@ class ConnectionHandlerTest {
           clock.addAndGet(Duration.ofMinutes(10).toNanos());
           watchdog.check();
         };
-    new ConnectionHandler(connection, context, Optional.empty(), watchdog).run();
+    serve(context, false, connection);
     assertThat(halts).isEmpty();
     assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
   }

@@ -41,8 +41,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param channel the TLS key of this signer instance, which every connection's handshake presents
  *     and GET_EVIDENCE binds into the evidence
  * @param trust the trust certificate, installed by the first LOAD_TRUST that verifies and kept
- *     until the signer restarts; once installed, every request but STATUS needs a client
- *     certificate that it accepts
+ *     until the signer restarts; once installed, the handshake admits only client certificates that
+ *     it accepts
+ * @param dataKey the data key that LOAD_KEYS opens entries with, stored by LOAD_TRUST
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(
@@ -56,11 +57,12 @@ public record SignerContext(
     SecureRandom random,
     AtomicBoolean initialized,
     EnclaveChannel channel,
-    TrustCertificate trust) {
+    TrustCertificate trust,
+    StoredDataKey dataKey) {
 
   /**
-   * A context with no keys and no trust certificate, a new boot id, a new TLS key and a new source
-   * of randomness.
+   * A context with no keys, no trust certificate and no data key, a new boot id, a new TLS key and
+   * a new source of randomness.
    */
   public static SignerContext create(
       final Blst blst,
@@ -71,6 +73,7 @@ public record SignerContext(
     final SecureRandom random = new SecureRandom();
     final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
     random.nextBytes(bootId);
+    final TrustCertificate trust = new TrustCertificate();
     return new SignerContext(
         new KeyTable(),
         blst,
@@ -81,7 +84,8 @@ public record SignerContext(
         bootId,
         random,
         new AtomicBoolean(),
-        new EnclaveChannel(random),
-        new TrustCertificate());
+        new EnclaveChannel(random, trust),
+        trust,
+        new StoredDataKey());
   }
 }

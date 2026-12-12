@@ -41,12 +41,16 @@ import java.util.function.Supplier;
  * the broker check that the evidence carries the nonce and binds the TLS key of this connection
  * (where the provider's evidence can carry them) and release the data key to the release key the
  * evidence binds, unwrap the data key there, hand over the trust certificate, load the sealed keys.
- * Additive; never retried once the enclave answers.
+ * The first trust certificate an enclave installs closes every connection to it, so the keys are
+ * then loaded on a new connection, which the enclave admits by the trust certificate. One release
+ * per provisioning; additive; never retried once the enclave answers.
  */
 public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
-  // the shortest wait for the first STATUS of a session, whatever is left of connectWait
+  // the shortest wait for the handshake and first STATUS of a session, whatever is left of the wait
   private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
+  // the longest handshake timeout the client takes
+  private static final Duration MAX_BOUND = Duration.ofMillis(Integer.MAX_VALUE);
   // how long a request other than LOAD_KEYS may take: the enclave ends itself on one that runs
   // longer than REQUEST_TIME_LIMIT, plus a margin for the network
   private static final Duration REQUEST_TIMEOUT = Protocol.REQUEST_TIME_LIMIT.plusSeconds(10);
@@ -81,10 +85,11 @@ public final class KeyProvisioner {
    * @param enclaveKeyCount keys held by the enclave afterwards; empty when it did not say
    * @param enclavePublicKey DER SubjectPublicKeyInfo of the enclave's TLS key, checked against its
    *     evidence, for Web3Signer to pin
+   * @param bootId the boot id of the enclave signer that was provisioned, as STATUS reports it
    */
   @SuppressWarnings("ArrayRecordComponent")
   public record Result(
-      KeyLoadCounts counts, OptionalLong enclaveKeyCount, byte[] enclavePublicKey) {}
+      KeyLoadCounts counts, OptionalLong enclaveKeyCount, byte[] enclavePublicKey, String bootId) {}
 
   /** A provisioning session and the status the enclave answered when it was opened. */
   private record Connected(ProvisioningSession session, Status status) implements AutoCloseable {
@@ -128,10 +133,13 @@ public final class KeyProvisioner {
    * @throws IllegalArgumentException when the bundle, the enclave's platform or its evidence is not
    *     for this broker, or the evidence cannot be read
    * @throws IllegalStateException when the broker fails the key policy check or refuses the release
-   * @throws EnclaveHostException when the enclave cannot be reached, its evidence does not carry
-   *     this provisioning's nonce or bind this connection's TLS key (where the provider's evidence
-   *     can carry them), it refuses a step (such as {@code TRUST_REJECTED} or {@code
-   *     UNAUTHORIZED}), speaks another protocol version, or does not load every key
+   * @throws EnclaveHostException when the enclave cannot be reached (caused by an {@link
+   *     EnclaveUnavailableException}, permanent when the enclave refuses the client certificate),
+   *     restarted between installing the trust certificate and loading the keys (caused by a
+   *     transient one), its evidence does not carry this provisioning's nonce or bind this
+   *     connection's TLS key (where the provider's evidence can carry them), it refuses a step
+   *     (such as {@code TRUST_REJECTED}), speaks another protocol version, or does not load every
+   *     key
    */
   public Result provision(final KeyBundle bundle) {
     if (bundle.keys().isEmpty()) {
@@ -142,15 +150,17 @@ public final class KeyProvisioner {
     if (options.verifyKeyPolicy()) {
       broker.assertEvidenceRequired(bundle.dek());
     }
+    final long deadline = System.nanoTime() + options.connectWait().toNanos();
     // Removes a watchdog when it is cancelled: otherwise each one would keep its session and
     // connection until its time has passed.
     final ScheduledThreadPoolExecutor watchdogs =
         new ScheduledThreadPoolExecutor(
             1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
     watchdogs.setRemoveOnCancelPolicy(true);
-    try (Connected connected = connect(watchdogs)) {
+    try (Connected connected = connect(deadline, watchdogs)) {
       final ProvisioningSession session = connected.session();
-      broker.checkPlatform(connected.status().platform());
+      final Status status = connected.status();
+      broker.checkPlatform(status.platform());
       final byte[] enclavePublicKey =
           session
               .enclavePublicKey()
@@ -187,10 +197,17 @@ public final class KeyProvisioner {
             session.loadTrust(bundle.trust());
             return null;
           });
-      // the one request with the response timeout
-      final KeyLoadCounts counts = session.loadKeys(bundle.keys());
-      checkCounts(counts, bundle.keys().size());
-      return new Result(counts, keyCount(session, watchdogs), enclavePublicKey);
+      if (status.trustInstalled()) {
+        return loadKeys(bundle, session, enclavePublicKey, status, watchdogs);
+      }
+      // The first install: the enclave closes every connection, this one included, and keeps the
+      // data key. A new connection passes its handshake only with a client certificate that the
+      // trust certificate accepts.
+      session.close();
+      try (Connected reconnected = connect(deadline, watchdogs)) {
+        checkSameBoot(status, reconnected.status());
+        return loadKeys(bundle, reconnected.session(), enclavePublicKey, status, watchdogs);
+      }
     } catch (final PartialLoadException e) {
       throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
     } catch (final EnclaveException e) {
@@ -204,12 +221,24 @@ public final class KeyProvisioner {
     }
   }
 
+  /** Loads the keys with the response timeout, the one request that gets it. */
+  private Result loadKeys(
+      final KeyBundle bundle,
+      final ProvisioningSession session,
+      final byte[] enclavePublicKey,
+      final Status status,
+      final ScheduledExecutorService watchdogs) {
+    final KeyLoadCounts counts = session.loadKeys(bundle.keys());
+    checkCounts(counts, bundle.keys().size());
+    return new Result(counts, keyCount(session, watchdogs), enclavePublicKey, status.bootId());
+  }
+
   /**
    * Sends a request other than {@code LOAD_KEYS}. The session reads with the response timeout,
    * sized for {@code LOAD_KEYS}, so it is closed from another thread once the answer takes longer
    * than {@code timeout}.
    *
-   * @param lateMessage the start of the error for a late answer; the time limit is appended
+   * @param lateMessage the error for a late answer
    * @throws EnclaveUnavailableException (transient) when the answer did not come in time
    */
   private <T> T request(
@@ -242,11 +271,28 @@ public final class KeyProvisioner {
     } finally {
       watchdog.cancel(false);
     }
-    throw new EnclaveUnavailableException(lateMessage + " within " + timeout.toMillis() + " ms");
+    throw new EnclaveUnavailableException(lateMessage);
   }
 
   private String lateAnswer(final String name) {
-    return "The enclave did not answer " + name;
+    return "The enclave did not answer " + name + " within " + requestTimeout.toMillis() + " ms";
+  }
+
+  /**
+   * Fails unless the enclave after the reconnect is the one that installed the trust certificate: a
+   * restarted one holds neither the trust certificate nor the data key. Transient, as provisioning
+   * the new instance can work.
+   */
+  private static void checkSameBoot(final Status installed, final Status now) {
+    if (!now.trustInstalled() || !now.bootId().equals(installed.bootId())) {
+      final String message =
+          "The enclave restarted during provisioning (boot id "
+              + installed.bootId()
+              + " installed the trust certificate, "
+              + now.bootId()
+              + " answered the reconnect)";
+      throw new EnclaveHostException(message, new EnclaveUnavailableException(message));
+    }
   }
 
   /** Every key is in by now, so a failure here, or a late answer, only costs the count. */
@@ -300,11 +346,10 @@ public final class KeyProvisioner {
   }
 
   /**
-   * Opens a provisioning session, retrying until the enclave answers or the wait expires. There is
-   * always one attempt, and none starts once the wait is over.
+   * Opens a provisioning session, retrying until the enclave answers or {@code deadline} (a {@link
+   * System#nanoTime()}) passes. There is always one attempt, and none starts once the wait is over.
    */
-  private Connected connect(final ScheduledExecutorService watchdogs) {
-    final long deadline = System.nanoTime() + options.connectWait().toNanos();
+  private Connected connect(final long deadline, final ScheduledExecutorService watchdogs) {
     EnclaveUnavailableException failure;
     // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
     // as a missing vsock driver or a host name that does not resolve: that one is reported now.
@@ -341,20 +386,25 @@ public final class KeyProvisioner {
   /**
    * Opens a session and asks for its status, since a proxy in front may accept before the enclave
    * is up. The session reads with the response timeout, which can be far longer than the wait, so
-   * the session is closed from another thread if this first status outlasts the wait (or {@link
-   * #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try); the retry loop then gives up or
-   * tries again.
+   * the TLS handshake and this first status together get only what is left of the wait (or {@link
+   * #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try): the client ends a handshake that
+   * takes longer, and the session is closed from another thread if the status does; the retry loop
+   * then gives up or tries again.
    */
   private Connected open(final long deadline, final ScheduledExecutorService watchdogs) {
-    final ProvisioningSession session = client.openProvisioningSession(options.responseTimeout());
-    final Duration bound =
-        Duration.ofNanos(Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos()));
+    final long start = System.nanoTime();
+    final long bound =
+        Math.min(Math.max(deadline - start, MIN_STATUS_WAIT.toNanos()), MAX_BOUND.toNanos());
+    final ProvisioningSession session =
+        client.openProvisioningSession(options.responseTimeout(), Duration.ofNanos(bound));
     try {
       final Status status =
           request(
               session,
-              "The enclave accepted the connection but did not answer STATUS",
-              bound,
+              "The enclave accepted the connection but did not answer STATUS within "
+                  + TimeUnit.NANOSECONDS.toMillis(bound)
+                  + " ms",
+              Duration.ofNanos(Math.max(0, bound - (System.nanoTime() - start))),
               watchdogs,
               session::status);
       return new Connected(session, status);

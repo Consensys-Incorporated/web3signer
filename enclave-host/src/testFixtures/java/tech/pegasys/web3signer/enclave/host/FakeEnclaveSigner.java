@@ -19,6 +19,7 @@ import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.LoadKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
@@ -27,20 +28,25 @@ import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.Identity;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.net.Socket;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -50,6 +56,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -63,23 +71,45 @@ import org.bouncycastle.cms.jcajce.JceKeyTransEnvelopedRecipient;
  * {@code GET_EVIDENCE}, {@code UNWRAP_DEK}, {@code LOAD_TRUST} and {@code LOAD_KEYS}. It does the
  * same crypto as the real one: a fresh RSA release key per {@code GET_EVIDENCE}, a CMS unwrap of
  * the data key, an AES-GCM check of the trust certificate's tag, and an AES-GCM open of each sealed
- * key, checked against its public key. It records the trust certificate but does not authorize
- * requests. Like the real one it speaks TLS, with {@link TestChannelPki#enclave()}'s key, which
- * {@link TestChannelPki#clientContext()} pins.
+ * key, checked against its public key.
+ *
+ * <p>It follows the real signer's connection rules:
+ *
+ * <ul>
+ *   <li>TLS with a fresh self-signed key per start and per {@link #restart()}; every client must
+ *       present a certificate. Before a trust certificate is installed any certificate passes the
+ *       handshake and the connection is untrusted: it may only call {@code STATUS}, {@code
+ *       GET_EVIDENCE}, {@code UNWRAP_DEK} and {@code LOAD_TRUST} (key calls answer {@code
+ *       NOT_INITIALIZED}, {@code LOAD_KEYS} {@code INVALID_STATE}). Afterwards only certificates
+ *       the trust certificate accepts pass the handshake.
+ *   <li>{@code UNWRAP_DEK} leaves the data key pending on its connection. {@code LOAD_TRUST} checks
+ *       the trust certificate under it, and that the certificate accepts the connection's own
+ *       client certificate, then stores the key for the whole signer, replacing the stored one.
+ *       {@code LOAD_KEYS} needs a trusted connection and the stored key; the request marked last
+ *       deletes it, whatever its outcome.
+ *   <li>The first install answers {@code OK}, then closes every connection. A connection accepted
+ *       before it is closed unanswered at its next request.
+ * </ul>
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
-  private static final SSLContext TLS = TestChannelPki.shared().enclaveContext();
+  private static final String ENCLAVE_NAME = "web3signer enclave signer";
+  private static final int DIGITAL_SIGNATURE = 0;
+
+  /** The TLS context of one start, and the public key it presents. */
+  private record Channel(SSLContext context, PublicKey publicKey) {}
 
   private final Listener listener;
   private final Thread acceptThread;
   private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
   private final Set<Thread> serveThreads = ConcurrentHashMap.newKeySet();
   private final Map<Bytes, BLSSecretKey> keys = new ConcurrentHashMap<>();
-  private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
   private final AtomicInteger loadRequests = new AtomicInteger();
   private final List<byte[]> evidenceNonces = new CopyOnWriteArrayList<>();
   private final AtomicInteger unwrapRequests = new AtomicInteger();
+  private final AtomicInteger acceptedConnections = new AtomicInteger();
+  private volatile byte[] bootId;
+  private volatile Channel channel;
   private volatile int loadRequestLimit = Integer.MAX_VALUE;
   private volatile boolean dropAfterLoadKeys;
   private volatile boolean silentAfterLoadKeys;
@@ -88,10 +118,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private volatile boolean answering = true;
   private volatile boolean silent;
   private volatile int protocolVersion = Protocol.VERSION;
-  private volatile X509Certificate trustCertificate;
+  private volatile Runnable afterFirstInstall = () -> {};
+  // guarded by this
+  private X509Certificate trustCertificate;
+  private byte[] storedDek;
 
   public FakeEnclaveSigner() {
-    RANDOM.nextBytes(bootId);
+    bootId = newBootId();
+    channel = newChannel();
     try {
       listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
     } catch (final IOException e) {
@@ -106,6 +140,20 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   public EnclaveAddress address() {
     return listener.address();
+  }
+
+  /** The DER SubjectPublicKeyInfo of the TLS key of this start. */
+  public byte[] tlsPublicKey() {
+    return channel.publicKey().getEncoded();
+  }
+
+  /**
+   * A client context that presents {@link TestChannelPki#client()} and accepts the TLS key of this
+   * start only, as Web3Signer pins the provisioned key.
+   */
+  public SSLContext clientContext() {
+    final TestChannelPki pki = TestChannelPki.shared();
+    return pki.clientContext(pki.client(), channel.publicKey());
   }
 
   /** Whether a loaded key opened to the secret of {@code key}. */
@@ -128,14 +176,56 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return unwrapRequests.get();
   }
 
-  /** The trust certificate of the last {@code LOAD_TRUST} that verified. */
-  public Optional<X509Certificate> trustCertificate() {
+  /** The number of connections accepted so far, whatever became of them. */
+  public int acceptedConnections() {
+    return acceptedConnections.get();
+  }
+
+  /** The installed trust certificate. */
+  public synchronized Optional<X509Certificate> trustCertificate() {
     return Optional.ofNullable(trustCertificate);
+  }
+
+  /** Whether a data key is stored for {@code LOAD_KEYS}. */
+  public synchronized boolean hasStoredDataKey() {
+    return storedDek != null;
   }
 
   /** Holds {@code key} as if it had been provisioned. */
   public void hold(final BLSKeyPair key) {
     keys.put(key.getPublicKey().toBytesCompressed(), key.getSecretKey());
+  }
+
+  /**
+   * Installs {@code certificate} as if another provisioning had, without a data key. Connections
+   * open now stay untrusted.
+   */
+  public synchronized void installTrust(final X509Certificate certificate) {
+    trustCertificate = certificate;
+  }
+
+  /**
+   * Runs {@code action} once the first install has answered and closed every connection, before a
+   * new connection starts its TLS handshake: for example {@link #restart()}, an enclave restart
+   * between the install and the provisioner's reconnect.
+   */
+  public void afterFirstInstall(final Runnable action) {
+    afterFirstInstall = action;
+  }
+
+  /**
+   * Restarts the signer at the same address: a new boot id and TLS key, no keys, no trust
+   * certificate, no data key; every open connection is closed.
+   */
+  public void restart() {
+    synchronized (this) {
+      bootId = newBootId();
+      channel = newChannel();
+      keys.clear();
+      trustCertificate = null;
+      zeroStoredDek();
+    }
+    connections.forEach(Connection::close);
   }
 
   /**
@@ -189,6 +279,34 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     loadRequestLimit = requests;
   }
 
+  private static byte[] newBootId() {
+    final byte[] id = new byte[Protocol.BOOT_ID_SIZE];
+    RANDOM.nextBytes(id);
+    return id;
+  }
+
+  private Channel newChannel() {
+    final Identity identity = TestChannelPki.shared().selfSigned(ENCLAVE_NAME);
+    return new Channel(
+        Tls.context(TestChannelPki.keyManagers(identity), new ClientTrust(), null),
+        identity.certificate().getPublicKey());
+  }
+
+  private synchronized boolean trustInstalled() {
+    return trustCertificate != null;
+  }
+
+  private synchronized X509Certificate installedTrust() {
+    return trustCertificate;
+  }
+
+  private void zeroStoredDek() {
+    if (storedDek != null) {
+      Arrays.fill(storedDek, (byte) 0);
+      storedDek = null;
+    }
+  }
+
   private void acceptLoop() {
     while (true) {
       final Connection connection;
@@ -198,6 +316,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         return;
       }
       connections.add(connection);
+      acceptedConnections.incrementAndGet();
       serveThreads.add(
           Thread.ofPlatform().daemon(true).start(() -> new Session(connection).serve()));
     }
@@ -206,9 +325,13 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   /** Provisioning state of one connection, as in the real enclave signer. */
   private final class Session {
     private final Connection raw;
+    // whether a trust certificate was installed before the handshake, which then checked the
+    // client certificate against it
+    private boolean trusted;
+    private X509Certificate clientCertificate;
     private KeyPair releaseKey;
-    private byte[] dek;
-    private boolean trustLoaded;
+    private byte[] pendingDek;
+    private boolean closeAllAfterAnswer;
 
     /**
      * @param raw the accepted connection, which {@code connections} holds
@@ -219,11 +342,23 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
     void serve() {
       try (raw) {
-        final Connection connection = TlsConnection.handshake(raw, Tls.serverEngine(TLS));
+        final Channel current;
+        synchronized (FakeEnclaveSigner.this) {
+          trusted = trustCertificate != null;
+          current = channel;
+        }
+        final SSLEngine engine = Tls.serverEngine(current.context());
+        engine.setNeedClientAuth(true);
+        final TlsConnection connection = TlsConnection.handshake(raw, engine);
+        clientCertificate =
+            Tls.peerCertificate(connection.tlsSession().orElseThrow()).orElseThrow();
         // whether this connection stopped answering after a LOAD_KEYS
         boolean stalled = false;
         while (answering) {
           final Frame request = Frames.readRequest(connection);
+          if (!trusted && trustInstalled()) {
+            return; // accepted before the install: closed unanswered
+          }
           if (silent || stalled || unanswered.contains(request.kind())) {
             continue;
           }
@@ -234,18 +369,30 @@ public final class FakeEnclaveSigner implements AutoCloseable {
               return;
             }
           }
-          Frames.write(connection, answer(request));
-          if (request.kind() == Protocol.LOAD_KEYS) {
-            if (dropAfterLoadKeys) {
-              return;
+          final Frame answer = answer(request);
+          if (closeAllAfterAnswer) {
+            // under the lock, so that no new connection starts its handshake before the action
+            synchronized (FakeEnclaveSigner.this) {
+              // the connections open now, before the answer: the provisioner's reconnect comes
+              // after the install and must not be closed with them
+              final List<Connection> open = List.copyOf(connections);
+              Frames.write(connection, answer);
+              open.forEach(Connection::close);
+              afterFirstInstall.run();
             }
-            stalled = silentAfterLoadKeys;
+            return;
           }
+          Frames.write(connection, answer);
+          if (dropAfterLoadKeys && request.kind() == Protocol.LOAD_KEYS) {
+            return;
+          }
+          stalled = silentAfterLoadKeys && request.kind() == Protocol.LOAD_KEYS;
         }
       } catch (final IOException e) {
-        // peer gone, or closed by close()
+        // peer gone, refused at the handshake, or closed by close()
       } finally {
         connections.remove(raw);
+        discardPendingDek();
       }
     }
 
@@ -256,22 +403,37 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         case Protocol.UNWRAP_DEK -> unwrapDek(request);
         case Protocol.LOAD_TRUST -> loadTrust(request);
         case Protocol.LOAD_KEYS -> loadKeys(request);
+        case Protocol.GET_PUBLIC_KEYS,
+            Protocol.SIGN,
+            Protocol.SIGN_BLOCK,
+            Protocol.SIGN_ATTESTATION,
+            Protocol.SIGN_OBJECT_ROOT ->
+            trusted
+                ? error(request, Protocol.UNSUPPORTED, "not supported by the fake")
+                : error(request, Protocol.NOT_INITIALIZED, "provision the enclave first");
         default -> error(request, Protocol.UNSUPPORTED, "not supported by the fake");
       };
     }
 
     private byte[] status() {
       final byte[] body =
-          Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake");
+          Messages.encodeStatus(
+              Protocol.PLATFORM_DEV, 1, keys.size(), trustInstalled(), bootId, "fake");
       // the protocol version is the first byte of a STATUS answer
       body[0] = (byte) protocolVersion;
       return body;
     }
 
+    private void discardPendingDek() {
+      if (pendingDek != null) {
+        Arrays.fill(pendingDek, (byte) 0);
+        pendingDek = null;
+      }
+    }
+
     private Frame evidence(final Frame request) throws IOException {
       evidenceNonces.add(Messages.decodeNonce(request.body()));
-      dek = null;
-      trustLoaded = false;
+      discardPendingDek();
       try {
         final KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(2048, RANDOM);
@@ -292,8 +454,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       // one attempt per release key, whatever its outcome
       final KeyPair key = releaseKey;
       releaseKey = null;
-      dek = null;
-      trustLoaded = false;
+      discardPendingDek();
       final UnwrapDekRequest unwrap = Messages.decodeUnwrapDekRequest(request.body());
       try {
         final RecipientInformation recipient =
@@ -307,7 +468,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         if (opened.length != Protocol.DEK_SIZE) {
           return error(request, Protocol.UNWRAP_FAILED, "the release blob did not open");
         }
-        dek = opened;
+        pendingDek = opened;
       } catch (final CMSException | RuntimeException e) {
         return error(request, Protocol.UNWRAP_FAILED, "the release blob did not open");
       }
@@ -315,72 +476,233 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
 
     private Frame loadTrust(final Frame request) throws IOException {
+      final byte[] dek = pendingDek;
+      // used up whatever the outcome: stored on success, discarded otherwise
+      pendingDek = null;
       if (dek == null) {
         return error(request, Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
       }
       final SealedTrust trust = Messages.decodeLoadTrustRequest(request.body());
-      try (AesGcm gcm = new AesGcm(dek)) {
-        gcm.open(trust.certificate(), new AesGcm.Sealed(trust.nonce(), trust.tag()));
-      } catch (final GeneralSecurityException | RuntimeException e) {
-        return error(
-            request,
-            Protocol.TRUST_REJECTED,
-            "the trust certificate is not sealed under this data key");
-      }
+      final X509Certificate certificate;
       try {
-        trustCertificate =
+        certificate = checkedTrust(trust, dek);
+      } catch (final TrustRejected e) {
+        Arrays.fill(dek, (byte) 0);
+        return error(request, Protocol.TRUST_REJECTED, e.getMessage());
+      }
+      synchronized (FakeEnclaveSigner.this) {
+        if (trustCertificate != null && !trustCertificate.equals(certificate)) {
+          Arrays.fill(dek, (byte) 0);
+          return error(request, Protocol.TRUST_REJECTED, "another trust certificate is installed");
+        }
+        zeroStoredDek();
+        storedDek = dek;
+        if (trustCertificate == null) {
+          trustCertificate = certificate;
+          closeAllAfterAnswer = true;
+        }
+      }
+      return ok(request, Messages.encodeLoadTrustResponse());
+    }
+
+    private X509Certificate checkedTrust(final SealedTrust trust, final byte[] dek)
+        throws TrustRejected {
+      try (AesGcm gcm = new AesGcm(dek)) {
+        gcm.open(
+            SealedTrust.additionalData(trust.certificate()),
+            new AesGcm.Sealed(trust.nonce(), trust.tag()));
+      } catch (final GeneralSecurityException | RuntimeException e) {
+        throw new TrustRejected("the trust certificate is not sealed under this data key");
+      }
+      final X509Certificate certificate;
+      try {
+        certificate =
             (X509Certificate)
                 CertificateFactory.getInstance("X.509")
                     .generateCertificate(new ByteArrayInputStream(trust.certificate()));
       } catch (final CertificateException e) {
-        return error(request, Protocol.TRUST_REJECTED, "the trust certificate does not parse");
+        throw new TrustRejected("the trust certificate does not parse");
       }
-      trustLoaded = true;
-      return ok(request, Messages.encodeLoadTrustResponse());
+      final String rejection = rejection(certificate, clientCertificate);
+      if (rejection != null) {
+        throw new TrustRejected(
+            "the trust certificate does not accept this connection: " + rejection);
+      }
+      return certificate;
     }
 
     private Frame loadKeys(final Frame request) throws IOException {
-      if (dek == null) {
-        return error(request, Protocol.INVALID_STATE, "no data key: UNWRAP_DEK first");
+      if (!trusted) {
+        return error(
+            request, Protocol.INVALID_STATE, "untrusted connection: reconnect after LOAD_TRUST");
       }
-      if (!trustLoaded) {
-        return error(request, Protocol.INVALID_STATE, "no trust certificate: LOAD_TRUST first");
-      }
-      if (loadRequests.incrementAndGet() > loadRequestLimit) {
-        return error(request, Protocol.KEY_LIMIT_REACHED, "refused by the fake");
-      }
-      long loaded = 0;
-      long duplicates = 0;
-      long rejected = 0;
-      for (final SealedKey entry : Messages.decodeSealedKeys(request.body())) {
-        final Bytes publicKey = Bytes.wrap(entry.pubKey());
-        // opened even when held, as the real signer does: a damaged entry is rejected either way
-        final BLSSecretKey secret = open(entry);
-        if (secret == null) {
-          rejected++;
-        } else if (keys.putIfAbsent(publicKey, secret) == null) {
-          loaded++;
-        } else {
-          duplicates++;
+      final LoadKeysRequest load = Messages.decodeLoadKeysRequest(request.body());
+      synchronized (FakeEnclaveSigner.this) {
+        if (storedDek == null) {
+          return error(request, Protocol.INVALID_STATE, "no data key: LOAD_TRUST first");
+        }
+        try {
+          if (loadRequests.incrementAndGet() > loadRequestLimit) {
+            return error(request, Protocol.KEY_LIMIT_REACHED, "refused by the fake");
+          }
+          return ok(request, Messages.encodeKeyLoadCounts(load(load.keys(), storedDek)));
+        } finally {
+          if (load.last()) {
+            zeroStoredDek();
+          }
         }
       }
-      return ok(
-          request, Messages.encodeKeyLoadCounts(new KeyLoadCounts(loaded, duplicates, rejected)));
+    }
+  }
+
+  private KeyLoadCounts load(final List<SealedKey> entries, final byte[] dek) {
+    long loaded = 0;
+    long duplicates = 0;
+    long rejected = 0;
+    for (final SealedKey entry : entries) {
+      final Bytes publicKey = Bytes.wrap(entry.pubKey());
+      // opened even when held, as the real signer does: a damaged entry is rejected either way
+      final BLSSecretKey secret = open(entry, dek);
+      if (secret == null) {
+        rejected++;
+      } else if (keys.putIfAbsent(publicKey, secret) == null) {
+        loaded++;
+      } else {
+        duplicates++;
+      }
+    }
+    return new KeyLoadCounts(loaded, duplicates, rejected);
+  }
+
+  /** The secret, or null when the entry does not open or does not match its public key. */
+  private static BLSSecretKey open(final SealedKey entry, final byte[] dek) {
+    try (AesGcm gcm = new AesGcm(dek)) {
+      final byte[] secret =
+          gcm.open(entry.pubKey(), new AesGcm.Sealed(entry.nonce(), entry.ciphertext()));
+      final BLSSecretKey key = BLSSecretKey.fromBytes(Bytes32.wrap(secret));
+      final boolean matches =
+          !key.toBytes().isZero()
+              && key.toPublicKey().toBytesCompressed().equals(Bytes.wrap(entry.pubKey()));
+      return matches ? key : null;
+    } catch (final GeneralSecurityException | RuntimeException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Why {@code trust} does not accept {@code client}, or null when it does, as the real signer
+   * decides: a CA certificate accepts a certificate it issued with extended key usage clientAuth,
+   * any other certificate only itself; both must be valid now.
+   */
+  private static String rejection(final X509Certificate trust, final X509Certificate client) {
+    try {
+      trust.checkValidity();
+    } catch (final CertificateException e) {
+      return "the trust certificate is not valid now";
+    }
+    try {
+      client.checkValidity();
+    } catch (final CertificateException e) {
+      return "the client certificate is not valid now";
+    }
+    if (trust.getBasicConstraints() < 0) {
+      return trust.equals(client) ? null : "the client certificate is not the trust certificate";
+    }
+    try {
+      final List<String> usages = client.getExtendedKeyUsage();
+      if (usages == null || !usages.contains(Tls.CLIENT_AUTH)) {
+        return "the client certificate does not allow TLS client authentication";
+      }
+    } catch (final CertificateParsingException e) {
+      return "the client certificate does not allow TLS client authentication";
+    }
+    final boolean[] keyUsage = client.getKeyUsage();
+    if (keyUsage != null && !keyUsage[DIGITAL_SIGNATURE]) {
+      return "the client certificate key usage does not allow digital signatures";
+    }
+    try {
+      if (!client.getIssuerX500Principal().equals(trust.getSubjectX500Principal())) {
+        throw new CertificateException("another issuer");
+      }
+      client.verify(trust.getPublicKey());
+      return null;
+    } catch (final GeneralSecurityException e) {
+      return "the client certificate is not issued by the trust certificate";
+    }
+  }
+
+  /** The trust certificate was not installed; the message says why. */
+  private static final class TrustRejected extends Exception {
+    private static final long serialVersionUID = 1L;
+
+    TrustRejected(final String message) {
+      super(message, null, false, false);
+    }
+  }
+
+  /**
+   * Accepts any client chain while no trust certificate is installed, afterwards only one the trust
+   * certificate accepts.
+   */
+  private final class ClientTrust extends X509ExtendedTrustManager {
+
+    private void checkClient(final X509Certificate[] chain) throws CertificateException {
+      if (chain == null || chain.length == 0) {
+        throw new CertificateException("no client certificate");
+      }
+      final X509Certificate trust = installedTrust();
+      if (trust == null) {
+        return;
+      }
+      final String rejection = rejection(trust, chain[0]);
+      if (rejection != null) {
+        throw new CertificateException(rejection);
+      }
     }
 
-    /** The secret, or null when the entry does not open or does not match its public key. */
-    private BLSSecretKey open(final SealedKey entry) {
-      try (AesGcm gcm = new AesGcm(dek)) {
-        final byte[] secret =
-            gcm.open(entry.pubKey(), new AesGcm.Sealed(entry.nonce(), entry.ciphertext()));
-        final BLSSecretKey key = BLSSecretKey.fromBytes(Bytes32.wrap(secret));
-        final boolean matches =
-            !key.toBytes().isZero()
-                && key.toPublicKey().toBytesCompressed().equals(Bytes.wrap(entry.pubKey()));
-        return matches ? key : null;
-      } catch (final GeneralSecurityException | RuntimeException e) {
-        return null;
-      }
+    @Override
+    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      throw new CertificateException("not a client");
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      throw new CertificateException("not a client");
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      throw new CertificateException("not a client");
+    }
+
+    @Override
+    public X509Certificate[] getAcceptedIssuers() {
+      return new X509Certificate[0];
     }
   }
 
