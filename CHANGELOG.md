@@ -8,9 +8,11 @@
 ### Bugs Fixed
 - Enclave signer: the enclave opens every key entry it is given, also of keys it already holds, so `web3signer enclave provision` reports a damaged entry of a held key as rejected instead of as a duplicate, and blames the data key only when no entry opened. [#1372][PR_1372]
 - Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`, `EINTR`) is treated as transient and retried, rather than as a permanent configuration error. [#1372][PR_1372]
+- Validators whose slashing protection registration failed during a key reload (for example while the database was briefly unavailable) are registered again at the next reload, instead of failing to sign with 'Unregistered validator'. [#1373][PR_1373]
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 [PR_1372]: https://github.com/Consensys-Incorporated/web3signer/pull/1372
+[PR_1373]: https://github.com/Consensys-Incorporated/web3signer/pull/1373
 
 ---
 ## 26.12.1

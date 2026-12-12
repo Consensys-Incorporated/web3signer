@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.signing.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -35,6 +36,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.stream.IntStream;
@@ -322,6 +325,51 @@ class DefaultArtifactSignerProviderTest {
     // Second load: all removed
     assertThat(addedCaptures.get(1)).isEmpty();
     assertThat(removedCaptures.get(1)).containsExactlyInAnyOrder(PUBLIC_KEY1, PUBLIC_KEY2);
+  }
+
+  @Test
+  void keysOfAFailedCallbackAreGivenToItAgainAtTheNextLoad() throws Exception {
+    final ArtifactSigner mockSigner1 = mock(ArtifactSigner.class);
+    when(mockSigner1.getIdentifier()).thenReturn(PUBLIC_KEY1);
+    final ArtifactSigner mockSigner2 = mock(ArtifactSigner.class);
+    when(mockSigner2.getIdentifier()).thenReturn(PUBLIC_KEY2);
+
+    final List<Set<String>> addedCaptures = new ArrayList<>();
+    final List<Set<String>> removedCaptures = new ArrayList<>();
+    final AtomicBoolean failNext = new AtomicBoolean();
+    final BiConsumer<Set<String>, Set<String>> callback =
+        (added, removed) -> {
+          addedCaptures.add(Set.copyOf(added));
+          removedCaptures.add(Set.copyOf(removed));
+          if (failNext.getAndSet(false)) {
+            throw new IllegalStateException("slashing protection database unavailable");
+          }
+        };
+
+    final AtomicReference<List<ArtifactSigner>> signersRef =
+        new AtomicReference<>(List.of(mockSigner1));
+    signerProvider =
+        new DefaultArtifactSignerProvider(
+            () -> MappedResults.newInstance(signersRef.get(), 0),
+            Optional.of(callback),
+            Optional.empty());
+    signerProvider.load().get();
+
+    signersRef.set(List.of(mockSigner2));
+    failNext.set(true);
+    assertThatThrownBy(() -> signerProvider.load().get())
+        .isInstanceOf(ExecutionException.class)
+        .hasRootCauseMessage("slashing protection database unavailable");
+    // the new signers are available all the same
+    assertThat(signerProvider.availableIdentifiers()).containsExactly(PUBLIC_KEY2);
+
+    signerProvider.load().get();
+    assertThat(addedCaptures.get(2)).containsExactly(PUBLIC_KEY2);
+    assertThat(removedCaptures.get(2)).containsExactly(PUBLIC_KEY1);
+
+    signerProvider.load().get();
+    assertThat(addedCaptures.get(3)).isEmpty();
+    assertThat(removedCaptures.get(3)).isEmpty();
   }
 
   private List<BLSKeyPair> randomBLSV4Keystores(final String identifier) throws IOException {
