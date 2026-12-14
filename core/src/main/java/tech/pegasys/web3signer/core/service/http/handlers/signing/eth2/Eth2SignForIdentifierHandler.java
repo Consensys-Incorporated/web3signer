@@ -55,7 +55,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
   private final Optional<SlashingProtection> slashingProtection;
   private final ObjectMapper objectMapper;
   private final Eth2SigningRoots signingRoots;
-  private final Eth2SigningDataMapper signingDataMapper;
+  private final Eth2SigningInputsMapper signingInputsMapper;
 
   public static final int NOT_FOUND = 404;
   public static final int BAD_REQUEST = 400;
@@ -75,7 +75,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
         slashingProtection,
         objectMapper,
         new Eth2SigningRoots(eth2Spec),
-        new Eth2SigningDataMapper(eth2Spec));
+        new Eth2SigningInputsMapper(eth2Spec));
   }
 
   Eth2SignForIdentifierHandler(
@@ -85,14 +85,14 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       final Optional<SlashingProtection> slashingProtection,
       final ObjectMapper objectMapper,
       final Eth2SigningRoots signingRoots,
-      final Eth2SigningDataMapper signingDataMapper) {
+      final Eth2SigningInputsMapper signingInputsMapper) {
     this.signerProvider = signerProvider;
     this.httpMetrics = httpMetrics;
     this.slashingMetrics = slashingMetrics;
     this.slashingProtection = slashingProtection;
     this.objectMapper = objectMapper;
     this.signingRoots = signingRoots;
-    this.signingDataMapper = signingDataMapper;
+    this.signingInputsMapper = signingInputsMapper;
   }
 
   @Override
@@ -118,9 +118,10 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       }
 
       final String normalisedIdentifier = normaliseIdentifier(identifier);
-      // the data is built only for a signer that asks for it
+      // the inputs are built only for a signer that asks for them
       final Eth2SigningMessage message =
-          new Eth2SigningMessage(signingRoot, () -> signingDataMapper.map(eth2SigningRequestBody));
+          new Eth2SigningMessage(
+              signingRoot, () -> signingInputsMapper.map(eth2SigningRequestBody));
       if (slashingProtection.isPresent()) {
         handleSigning(
             routingContext,

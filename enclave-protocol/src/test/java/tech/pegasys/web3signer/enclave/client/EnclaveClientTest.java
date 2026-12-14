@@ -120,7 +120,7 @@ class EnclaveClientTest {
     return ScriptedTcpServer.fakeSignature(root(i));
   }
 
-  /** Answers every SIGN after {@code delayMillis}. */
+  /** Answers every signing request after {@code delayMillis}. */
   private ScriptedTcpServer answeringServer(final long delayMillis) throws IOException {
     return server(
         (server, connection, index) -> {

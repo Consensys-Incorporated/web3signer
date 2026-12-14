@@ -48,31 +48,24 @@ public class Eth2SignRoute implements Web3SignerRoute {
         slashingProtectionContext.map(SlashingProtectionContext::getSlashingProtection);
     // there should be only one ArtifactSignerProvider in eth2 mode at the moment which is of BLS
     // types.
-    final ArtifactSignerProvider artifactSignerProvider =
+    signerProvider =
         context.getArtifactSignerProviders().stream()
             .findFirst()
             .orElseThrow(
                 () ->
                     new IllegalStateException(
                         "No ArtifactSignerProvider found in Context for eth2 mode"));
-
-    signerProvider = artifactSignerProvider;
   }
 
   @Override
   public void register() {
-    // there should be only one ArtifactSignerProvider in eth2 mode at the moment which is of BLS
-    // types.
-    final ArtifactSignerProvider artifactSignerProvider =
-        context.getArtifactSignerProviders().stream().findFirst().orElseThrow();
-
     context
         .getRouter()
         .route(HttpMethod.POST, SIGN_PATH)
         .blockingHandler(
             new Eth2SignForIdentifierHandler(
                 signerProvider,
-                new HttpApiMetrics(context.getMetricsSystem(), BLS, artifactSignerProvider),
+                new HttpApiMetrics(context.getMetricsSystem(), BLS, signerProvider),
                 new SlashingProtectionMetrics(context.getMetricsSystem()),
                 slashingProtection,
                 objectMapper,

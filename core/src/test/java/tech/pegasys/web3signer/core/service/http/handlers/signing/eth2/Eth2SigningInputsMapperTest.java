@@ -79,7 +79,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-class Eth2SigningDataMapperTest {
+class Eth2SigningInputsMapperTest {
   private static final Bytes PUB_KEY =
       Bytes.fromHexString(
           "0x8f82597c919c056571a05dfe83e6a7d32acf9ad8931be04d11384e95468cd68b40129864ae12745f774654bbac09b057");
@@ -274,7 +274,7 @@ class Eth2SigningDataMapperTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("networksWithForks")
   void forkVersionMatchesTekuAcrossForks(final Spec spec) {
-    final Eth2SigningDataMapper mapper = new Eth2SigningDataMapper(spec);
+    final Eth2SigningInputsMapper mapper = new Eth2SigningInputsMapper(spec);
     final List<tech.pegasys.teku.spec.datastructures.state.Fork> forks =
         spec.getForkSchedule().getFullForkList().stream()
             .filter(fork -> !fork.getEpoch().equals(UInt64.MAX_VALUE))
@@ -303,7 +303,7 @@ class Eth2SigningDataMapperTest {
   /** The request an enclave key signs for {@code body}: the mapped data as the enclave gets it. */
   private SignRequest enclaveRequest(
       final Spec spec, final Eth2SigningRequestBody body, final Bytes signingRoot) {
-    final Eth2SigningDataMapper mapper = new Eth2SigningDataMapper(spec);
+    final Eth2SigningInputsMapper mapper = new Eth2SigningInputsMapper(spec);
     return new EnclaveSignRequestMapper()
         .map(PUB_KEY.toArray(), new Eth2SigningMessage(signingRoot, () -> mapper.map(body)));
   }

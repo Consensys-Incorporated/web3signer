@@ -321,7 +321,7 @@ public final class Messages {
         body, MAX_PUBLIC_KEYS_PAGE, "GET_PUBLIC_KEYS response", in -> in.vector(PUBLIC_KEY_SIZE));
   }
 
-  // ------------------------------------------------------------------ SIGN
+  // ------------------------------------------------------------------ signatures
 
   /** The answer to every signing opcode: the 96-byte compressed signature. */
   public static byte[] encodeSignature(final byte[] signature) {

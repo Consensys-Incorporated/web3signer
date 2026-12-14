@@ -170,8 +170,6 @@ class Eth2SigningRoots {
         yield signingRootUtil.signingRootForSignBuilderRequestAuth(
             request.data().asInternalBuilderRequestAuth());
       }
-      default ->
-          throw new IllegalStateException("Signing root unimplemented for type " + body.type());
     };
   }
 

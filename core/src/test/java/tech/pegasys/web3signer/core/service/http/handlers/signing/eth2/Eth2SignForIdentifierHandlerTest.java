@@ -55,13 +55,13 @@ class Eth2SignForIdentifierHandlerTest {
   private final ObjectMapper objectMapper = SigningObjectMapperFactory.createObjectMapper();
 
   @Test
-  void aFileKeySignsTheSigningRootWithoutBuildingTheSigningData() throws Exception {
+  void aFileKeySignsTheSigningRootWithoutBuildingTheSigningInputs() throws Exception {
     final BlsArtifactSigner signer =
         new BlsArtifactSigner(BLSKeyPair.random(new SecureRandom()), SignerOrigin.FILE_KEYSTORE);
     final ArtifactSignerProvider provider = mock(ArtifactSignerProvider.class);
     when(provider.getSigner(signer.getIdentifier())).thenReturn(Optional.of(signer));
     final Eth2SigningRoots signingRoots = new Eth2SigningRoots(spec);
-    final Eth2SigningDataMapper signingDataMapper = mock(Eth2SigningDataMapper.class);
+    final Eth2SigningInputsMapper signingInputsMapper = mock(Eth2SigningInputsMapper.class);
     final RoutingContext context = mock(RoutingContext.class, RETURNS_DEEP_STUBS);
     when(context.pathParam("identifier")).thenReturn(signer.getIdentifier());
     when(context.body().asString()).thenReturn(RANDAO_REVEAL);
@@ -74,13 +74,13 @@ class Eth2SignForIdentifierHandlerTest {
             Optional.empty(),
             objectMapper,
             signingRoots,
-            signingDataMapper)
+            signingInputsMapper)
         .handle(context);
 
     final Bytes signingRoot =
         signingRoots.compute(objectMapper.readValue(RANDAO_REVEAL, Eth2SigningRequestBody.class));
     verify(context.response().putHeader(CONTENT_TYPE, (CharSequence) TEXT_PLAIN_UTF_8))
         .end(signer.sign(signingRoot).asHex());
-    verifyNoInteractions(signingDataMapper);
+    verifyNoInteractions(signingInputsMapper);
   }
 }

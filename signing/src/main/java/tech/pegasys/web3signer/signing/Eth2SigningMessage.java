@@ -19,23 +19,23 @@ import org.apache.tuweni.bytes.Bytes;
 /** An eth2 message to sign: its signing root, and what the root was computed from. */
 public class Eth2SigningMessage {
   private final Bytes signingRoot;
-  private final Supplier<Eth2SigningData> data;
+  private final Supplier<Eth2SigningInputs> inputs;
 
   /**
    * @param signingRoot The signing root.
-   * @param data What the root was computed from; called only for a signer that needs it, because
+   * @param inputs What the root was computed from; called only for a signer that needs it, because
    *     building it hashes the signed object again.
    */
-  public Eth2SigningMessage(final Bytes signingRoot, final Supplier<Eth2SigningData> data) {
+  public Eth2SigningMessage(final Bytes signingRoot, final Supplier<Eth2SigningInputs> inputs) {
     this.signingRoot = signingRoot;
-    this.data = data;
+    this.inputs = inputs;
   }
 
   public Bytes signingRoot() {
     return signingRoot;
   }
 
-  public Eth2SigningData data() {
-    return data.get();
+  public Eth2SigningInputs inputs() {
+    return inputs.get();
   }
 }

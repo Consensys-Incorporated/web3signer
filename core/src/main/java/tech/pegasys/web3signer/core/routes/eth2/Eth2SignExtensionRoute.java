@@ -14,7 +14,6 @@ package tech.pegasys.web3signer.core.routes.eth2;
 
 import tech.pegasys.web3signer.core.Context;
 import tech.pegasys.web3signer.core.routes.Web3SignerRoute;
-import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.SigningExtensionHandler;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 
@@ -24,22 +23,20 @@ public class Eth2SignExtensionRoute implements Web3SignerRoute {
   public static final String SIGN_EXT_PATH = "/api/v1/eth2/ext/sign/:identifier";
 
   private final Context context;
-  private final SignerForIdentifier blsSigner;
+  private final ArtifactSignerProvider signerProvider;
 
   public Eth2SignExtensionRoute(final Context context) {
     this.context = context;
 
     // there should be only one ArtifactSignerProvider in eth2 mode at the moment which is of BLS
     // types.
-    final ArtifactSignerProvider artifactSignerProvider =
+    signerProvider =
         context.getArtifactSignerProviders().stream()
             .findFirst()
             .orElseThrow(
                 () ->
                     new IllegalStateException(
                         "No ArtifactSignerProvider found in Context for eth2 mode"));
-
-    blsSigner = new SignerForIdentifier(artifactSignerProvider);
   }
 
   @Override
@@ -47,6 +44,6 @@ public class Eth2SignExtensionRoute implements Web3SignerRoute {
     context
         .getRouter()
         .route(HttpMethod.POST, SIGN_EXT_PATH)
-        .blockingHandler(new SigningExtensionHandler(blsSigner), false);
+        .blockingHandler(new SigningExtensionHandler(signerProvider), false);
   }
 }

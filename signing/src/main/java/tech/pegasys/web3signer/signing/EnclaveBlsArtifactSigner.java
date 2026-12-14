@@ -70,8 +70,8 @@ public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
   }
 
   /**
-   * Signs the message's data, not its signing root. The enclave computes the signing root itself
-   * and refuses a message whose root differs.
+   * Sends the message's inputs, so the enclave computes the signing root itself and refuses a
+   * message whose root differs.
    *
    * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
    *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)

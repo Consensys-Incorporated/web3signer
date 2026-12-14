@@ -18,8 +18,9 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
-import tech.pegasys.web3signer.signing.Eth2SigningData.Attestation;
-import tech.pegasys.web3signer.signing.Eth2SigningData.BlockHeader;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.Attestation;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.BlockHeader;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.DomainObjectRoot;
 
 /** Maps an eth2 message to the typed request an enclave key signs. */
 public class EnclaveSignRequestMapper {
@@ -31,16 +32,16 @@ public class EnclaveSignRequestMapper {
    * @throws IllegalArgumentException when the enclave signs nothing under the message's domain
    */
   public SignRequest map(final byte[] publicKey, final Eth2SigningMessage message) {
-    final Eth2SigningData data = message.data();
+    final Eth2SigningInputs inputs = message.inputs();
     return new SignRequest(
         publicKey,
-        data.forkVersion().getWrappedBytes().toArray(),
-        data.genesisValidatorsRoot().toArray(),
-        payload(data.object()),
+        inputs.forkVersion().getWrappedBytes().toArray(),
+        inputs.genesisValidatorsRoot().toArray(),
+        payload(inputs.object()),
         message.signingRoot().toArray());
   }
 
-  private SignPayload payload(final Eth2SigningData.SignedObject object) {
+  private SignPayload payload(final Eth2SigningInputs.SignedObject object) {
     return switch (object) {
       case BlockHeader(var header) ->
           new Containers.BeaconBlockHeader(
@@ -56,7 +57,7 @@ public class EnclaveSignRequestMapper {
               data.getBeaconBlockRoot().toArray(),
               checkpoint(data.getSource()),
               checkpoint(data.getTarget()));
-      case Eth2SigningData.ObjectRoot(var domainType, var root) ->
+      case DomainObjectRoot(var domainType, var root) ->
           new ObjectRoot(
               SignType.fromDomainType(domainType.getWrappedBytes().toArray()), root.toArray());
     };

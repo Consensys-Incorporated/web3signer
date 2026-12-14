@@ -22,27 +22,27 @@ import tech.pegasys.teku.spec.constants.Domain;
 import tech.pegasys.teku.spec.datastructures.blocks.BeaconBlockHeader;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.ContributionAndProof;
-import tech.pegasys.web3signer.signing.Eth2SigningData;
-import tech.pegasys.web3signer.signing.Eth2SigningData.Attestation;
-import tech.pegasys.web3signer.signing.Eth2SigningData.BlockHeader;
-import tech.pegasys.web3signer.signing.Eth2SigningData.ObjectRoot;
-import tech.pegasys.web3signer.signing.Eth2SigningData.SignedObject;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.Attestation;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.BlockHeader;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.DomainObjectRoot;
+import tech.pegasys.web3signer.signing.Eth2SigningInputs.SignedObject;
 
 import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * Maps an eth2 signing request to what its signing root is computed from. A signer that recomputes
- * the root uses it, so the objects and fork versions match what Teku signs for the handler.
+ * the root uses it, so the objects and fork versions match what Teku signs for the handler. The
+ * request must already have passed {@link Eth2SigningRoots#compute}, which rejects a malformed one.
  */
-class Eth2SigningDataMapper {
+class Eth2SigningInputsMapper {
   private final Spec spec;
 
-  Eth2SigningDataMapper(final Spec spec) {
+  Eth2SigningInputsMapper(final Spec spec) {
     this.spec = spec;
   }
 
-  @SuppressWarnings("deprecation")
-  Eth2SigningData map(final Eth2SigningRequestBody body) {
+  Eth2SigningInputs map(final Eth2SigningRequestBody body) {
     final ForkInfo forkInfo = body.forkInfo();
     return switch (body.type()) {
       case BLOCK, BLOCK_V2 -> {
@@ -56,7 +56,9 @@ class Eth2SigningDataMapper {
       case AGGREGATION_SLOT -> {
         final UInt64 slot = body.aggregationSlot().getSlot();
         yield atEpoch(
-            forkInfo, epochAtSlot(slot), new ObjectRoot(Domain.SELECTION_PROOF, uint64Root(slot)));
+            forkInfo,
+            epochAtSlot(slot),
+            new DomainObjectRoot(Domain.SELECTION_PROOF, uint64Root(slot)));
       }
       case AGGREGATE_AND_PROOF, AGGREGATE_AND_PROOF_V2 -> {
         final var aggregateAndProof =
@@ -64,25 +66,25 @@ class Eth2SigningDataMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(aggregateAndProof.getAggregate().getData().getSlot()),
-            new ObjectRoot(Domain.AGGREGATE_AND_PROOF, aggregateAndProof.hashTreeRoot()));
+            new DomainObjectRoot(Domain.AGGREGATE_AND_PROOF, aggregateAndProof.hashTreeRoot()));
       }
       case RANDAO_REVEAL -> {
         final UInt64 epoch = body.randaoReveal().getEpoch();
-        yield atEpoch(forkInfo, epoch, new ObjectRoot(Domain.RANDAO, uint64Root(epoch)));
+        yield atEpoch(forkInfo, epoch, new DomainObjectRoot(Domain.RANDAO, uint64Root(epoch)));
       }
       case SYNC_COMMITTEE_MESSAGE -> {
         final SyncCommitteeMessage message = body.syncCommitteeMessage();
         yield atEpoch(
             forkInfo,
             epochAtSlot(message.getSlot()),
-            new ObjectRoot(Domain.SYNC_COMMITTEE, message.getBeaconBlockRoot()));
+            new DomainObjectRoot(Domain.SYNC_COMMITTEE, message.getBeaconBlockRoot()));
       }
       case SYNC_COMMITTEE_SELECTION_PROOF -> {
         final SyncAggregatorSelectionData selectionData = body.syncAggregatorSelectionData();
         yield atEpoch(
             forkInfo,
             epochAtSlot(selectionData.getSlot()),
-            new ObjectRoot(
+            new DomainObjectRoot(
                 Domain.SYNC_COMMITTEE_SELECTION_PROOF,
                 selectionData.asInternalSyncAggregatorSelectionData().hashTreeRoot()));
       }
@@ -91,7 +93,7 @@ class Eth2SigningDataMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(contributionAndProof.contribution.slot),
-            new ObjectRoot(
+            new DomainObjectRoot(
                 Domain.CONTRIBUTION_AND_PROOF,
                 contributionAndProof.asInternalContributionAndProof(spec).hashTreeRoot()));
       }
@@ -102,7 +104,7 @@ class Eth2SigningDataMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(data.getSlot()),
-            new ObjectRoot(Domain.PTC_ATTESTER, data.hashTreeRoot()));
+            new DomainObjectRoot(Domain.PTC_ATTESTER, data.hashTreeRoot()));
       }
       case PROPOSER_PREFERENCES -> {
         final var request = body.proposerPreferences();
@@ -111,31 +113,31 @@ class Eth2SigningDataMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(preferences.getProposalSlot()),
-            new ObjectRoot(Domain.PROPOSER_PREFERENCES, preferences.hashTreeRoot()));
+            new DomainObjectRoot(Domain.PROPOSER_PREFERENCES, preferences.hashTreeRoot()));
       }
       case VOLUNTARY_EXIT -> {
         final var exit = body.voluntaryExit().asInternalVoluntaryExit();
-        yield new Eth2SigningData(
+        yield new Eth2SigningInputs(
             voluntaryExitForkVersion(forkInfo, exit.getEpoch()),
             forkInfo.getGenesisValidatorsRoot(),
-            new ObjectRoot(Domain.VOLUNTARY_EXIT, exit.hashTreeRoot()));
+            new DomainObjectRoot(Domain.VOLUNTARY_EXIT, exit.hashTreeRoot()));
       }
       case VALIDATOR_REGISTRATION ->
           atGenesis(
               spec.getGenesisSpecConfig().getGenesisForkVersion(),
-              new ObjectRoot(
+              new DomainObjectRoot(
                   Domain.APPLICATION_BUILDER,
                   body.validatorRegistration().asInternalValidatorRegistration().hashTreeRoot()));
       // a deposit names its own genesis fork version, which may be another network's
       case DEPOSIT ->
           atGenesis(
               body.deposit().getGenesisForkVersion(),
-              new ObjectRoot(
+              new DomainObjectRoot(
                   Domain.DEPOSIT, body.deposit().asInternalDepositMessage().hashTreeRoot()));
       case BUILDER_REQUEST_AUTH ->
           atGenesis(
               spec.getGenesisSpecConfig().getGenesisForkVersion(),
-              new ObjectRoot(
+              new DomainObjectRoot(
                   Domain.BUILDER_REQUEST_AUTH,
                   body.builderRequestAuth().data().asInternalBuilderRequestAuth().hashTreeRoot()));
       case EXECUTION_PAYLOAD_BID -> {
@@ -145,7 +147,7 @@ class Eth2SigningDataMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(bid.getSlot()),
-            new ObjectRoot(Domain.BEACON_BUILDER, bid.hashTreeRoot()));
+            new DomainObjectRoot(Domain.BEACON_BUILDER, bid.hashTreeRoot()));
       }
       case EXECUTION_PAYLOAD_ENVELOPE -> {
         final var request = body.executionPayloadEnvelope();
@@ -154,7 +156,7 @@ class Eth2SigningDataMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(envelope.getSlot()),
-            new ObjectRoot(Domain.BEACON_BUILDER, envelope.hashTreeRoot()));
+            new DomainObjectRoot(Domain.BEACON_BUILDER, envelope.hashTreeRoot()));
       }
     };
   }
@@ -173,7 +175,6 @@ class Eth2SigningDataMapper {
         : forkVersion(forkInfo, exitEpoch);
   }
 
-  @SuppressWarnings("deprecation")
   private BeaconBlockHeader blockHeader(final Eth2SigningRequestBody body) {
     if (body.type() == ArtifactType.BLOCK) {
       return BeaconBlockHeader.fromBlock(body.block().asInternalBeaconBlock(spec));
@@ -186,15 +187,15 @@ class Eth2SigningDataMapper {
     };
   }
 
-  private Eth2SigningData atEpoch(
+  private Eth2SigningInputs atEpoch(
       final ForkInfo forkInfo, final UInt64 epoch, final SignedObject object) {
-    return new Eth2SigningData(
+    return new Eth2SigningInputs(
         forkVersion(forkInfo, epoch), forkInfo.getGenesisValidatorsRoot(), object);
   }
 
   // a genesis domain uses a zero genesis validators root, and its request may have no fork info
-  private Eth2SigningData atGenesis(final Bytes4 genesisForkVersion, final SignedObject object) {
-    return new Eth2SigningData(genesisForkVersion, Bytes32.ZERO, object);
+  private Eth2SigningInputs atGenesis(final Bytes4 genesisForkVersion, final SignedObject object) {
+    return new Eth2SigningInputs(genesisForkVersion, Bytes32.ZERO, object);
   }
 
   private UInt64 epochAtSlot(final UInt64 slot) {

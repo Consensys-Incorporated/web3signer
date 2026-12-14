@@ -177,7 +177,8 @@ class EnclaveBlsArtifactSignerTest {
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-      final Eth2SigningMessage otherRoot = new Eth2SigningMessage(Bytes.random(32), message::data);
+      final Eth2SigningMessage otherRoot =
+          new Eth2SigningMessage(Bytes.random(32), message::inputs);
 
       assertThatThrownBy(() -> signer.sign(otherRoot))
           .isExactlyInstanceOf(EnclaveException.class)
@@ -193,11 +194,12 @@ class EnclaveBlsArtifactSignerTest {
   void refusesADomainTheEnclaveDoesNotSign() {
     try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-      final Eth2SigningData blsToExecutionChange =
-          new Eth2SigningData(
+      final Eth2SigningInputs blsToExecutionChange =
+          new Eth2SigningInputs(
               Bytes4.fromHexString("0x00000000"),
               Bytes32.ZERO,
-              new Eth2SigningData.ObjectRoot(Bytes4.fromHexString("0x0a000000"), Bytes32.ZERO));
+              new Eth2SigningInputs.DomainObjectRoot(
+                  Bytes4.fromHexString("0x0a000000"), Bytes32.ZERO));
 
       assertThatThrownBy(
               () -> signer.sign(new Eth2SigningMessage(root, () -> blsToExecutionChange)))

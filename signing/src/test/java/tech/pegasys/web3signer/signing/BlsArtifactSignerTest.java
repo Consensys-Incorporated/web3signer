@@ -60,14 +60,14 @@ class BlsArtifactSignerTest {
   }
 
   @Test
-  void signsTheSigningRootOfAnEth2MessageWithoutItsData() {
+  void signsTheSigningRootOfAnEth2MessageWithoutItsInputs() {
     final Bytes root = Bytes.random(32);
     final BLSKeyPair keyPair = BLSTestUtil.randomKeyPair(4);
     final Eth2SigningMessage message =
         new Eth2SigningMessage(
             root,
             () -> {
-              throw new AssertionError("a local key must not build the data");
+              throw new AssertionError("a local key must not build the inputs");
             });
 
     final BlsArtifactSignature signature =

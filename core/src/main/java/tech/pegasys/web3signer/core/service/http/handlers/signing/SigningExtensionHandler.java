@@ -18,6 +18,8 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
+import tech.pegasys.web3signer.signing.ArtifactSigner;
+import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 
 import java.util.Optional;
 
@@ -39,10 +41,10 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
           .copy()
           .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
-  private final SignerForIdentifier signerForIdentifier;
+  private final ArtifactSignerProvider signerProvider;
 
-  public SigningExtensionHandler(final SignerForIdentifier signerForIdentifier) {
-    this.signerForIdentifier = signerForIdentifier;
+  public SigningExtensionHandler(final ArtifactSignerProvider signerProvider) {
+    this.signerProvider = signerProvider;
   }
 
   @Override
@@ -58,8 +60,13 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
       return;
     }
 
+    final Optional<ArtifactSigner> signer = signerProvider.getSigner(identifier);
+    if (signer.isEmpty()) {
+      routingContext.fail(NOT_FOUND, new ErrorResponseException("Identifier not found."));
+      return;
+    }
     // an enclave key signs typed eth2 requests only, not this payload
-    if (!signerForIdentifier.signsAnyMessage(identifier)) {
+    if (!signer.get().signsAnyMessage()) {
       routingContext.fail(
           BAD_REQUEST,
           new ErrorResponseException("This key signs typed eth2 signing requests only"));
@@ -67,10 +74,7 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
     }
 
     final Bytes payload = Bytes.wrap(body.getBytes(UTF_8));
-    final Optional<String> signature = signerForIdentifier.sign(identifier, payload);
-    signature.ifPresentOrElse(
-        blsSigHex -> respondWithSignature(routingContext, payload, blsSigHex),
-        () -> routingContext.fail(NOT_FOUND, new ErrorResponseException("Identifier not found.")));
+    respondWithSignature(routingContext, payload, signer.get().sign(payload).asHex());
   }
 
   private void respondWithSignature(

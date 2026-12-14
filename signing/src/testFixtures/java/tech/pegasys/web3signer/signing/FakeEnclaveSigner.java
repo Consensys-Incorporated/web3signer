@@ -99,11 +99,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /** An eth2 message whose signing root is right. */
   public static Eth2SigningMessage signingMessage() {
-    final Eth2SigningData data =
-        new Eth2SigningData(
+    final Eth2SigningInputs data =
+        new Eth2SigningInputs(
             Bytes4.fromHexString("0x01020304"),
             Bytes32.ZERO,
-            new Eth2SigningData.ObjectRoot(RANDAO_DOMAIN, Bytes32.random()));
+            new Eth2SigningInputs.DomainObjectRoot(RANDAO_DOMAIN, Bytes32.random()));
     final SignRequest request =
         new EnclaveSignRequestMapper()
             .map(

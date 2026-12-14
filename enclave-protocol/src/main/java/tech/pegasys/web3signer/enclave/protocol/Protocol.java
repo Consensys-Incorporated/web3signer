@@ -20,7 +20,7 @@ public final class Protocol {
   public static final int STATUS = 0x01;
   public static final int GET_PUBLIC_KEYS = 0x02;
 
-  // 0x03 was the raw SIGN, which signed any 32-byte root, and is not reused
+  // 0x03 is reserved
 
   /** Signs a block header. The enclave computes the signing root. */
   public static final int SIGN_BLOCK = 0x04;

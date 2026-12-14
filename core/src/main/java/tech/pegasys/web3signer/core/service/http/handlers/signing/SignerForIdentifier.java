@@ -12,7 +12,6 @@
  */
 package tech.pegasys.web3signer.core.service.http.handlers.signing;
 
-import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.EthSecpArtifactSigner;
 
@@ -42,13 +41,6 @@ public class SignerForIdentifier {
    */
   public Optional<String> sign(final String identifier, final Bytes data) {
     return signerProvider.getSigner(identifier).map(signer -> signer.sign(data).asHex());
-  }
-
-  /**
-   * Whether {@link #sign(String, Bytes)} can sign for the identifier; true when it has no signer.
-   */
-  public boolean signsAnyMessage(final String identifier) {
-    return signerProvider.getSigner(identifier).map(ArtifactSigner::signsAnyMessage).orElse(true);
   }
 
   /**

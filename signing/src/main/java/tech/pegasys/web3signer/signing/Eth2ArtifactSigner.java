@@ -17,7 +17,7 @@ public interface Eth2ArtifactSigner extends ArtifactSigner {
 
   /**
    * Signs an eth2 message. A signer that holds the key signs the signing root; one that checks what
-   * it signs uses the message's data.
+   * it signs uses the message's inputs.
    */
   BlsArtifactSignature sign(Eth2SigningMessage message);
 }

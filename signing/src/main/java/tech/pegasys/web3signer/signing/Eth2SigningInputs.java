@@ -26,11 +26,11 @@ import org.apache.tuweni.bytes.Bytes32;
  * @param genesisValidatorsRoot the genesis validators root the domain uses, which is zero for a
  *     deposit, a validator registration and a builder request auth
  */
-public record Eth2SigningData(
+public record Eth2SigningInputs(
     Bytes4 forkVersion, Bytes32 genesisValidatorsRoot, SignedObject object) {
 
   /** The object that is signed. */
-  public sealed interface SignedObject permits BlockHeader, Attestation, ObjectRoot {}
+  public sealed interface SignedObject permits BlockHeader, Attestation, DomainObjectRoot {}
 
   /** A block, signed under the beacon proposer domain. */
   public record BlockHeader(BeaconBlockHeader header) implements SignedObject {}
@@ -39,5 +39,5 @@ public record Eth2SigningData(
   public record Attestation(AttestationData data) implements SignedObject {}
 
   /** Any other object, as its hash tree root and the type of the domain it is signed under. */
-  public record ObjectRoot(Bytes4 domainType, Bytes32 root) implements SignedObject {}
+  public record DomainObjectRoot(Bytes4 domainType, Bytes32 root) implements SignedObject {}
 }
