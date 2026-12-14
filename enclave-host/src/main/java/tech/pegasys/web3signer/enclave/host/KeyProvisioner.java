@@ -148,12 +148,18 @@ public final class KeyProvisioner {
       final byte[] nonce = new byte[NONCE_SIZE];
       RANDOM.nextBytes(nonce);
       final Evidence evidence =
-          request(session, "GET_EVIDENCE", watchdogs, () -> session.evidence(nonce));
+          request(
+              session,
+              lateAnswer("GET_EVIDENCE"),
+              requestTimeout,
+              watchdogs,
+              () -> session.evidence(nonce));
       final byte[] blob = broker.release(bundle.dek(), evidence, nonce);
       dumpReleaseBlob(blob);
       request(
           session,
-          "UNWRAP_DEK",
+          lateAnswer("UNWRAP_DEK"),
+          requestTimeout,
           watchdogs,
           () -> {
             session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
@@ -179,13 +185,15 @@ public final class KeyProvisioner {
   /**
    * Sends a request other than {@code LOAD_KEYS}. The session reads with the response timeout,
    * sized for {@code LOAD_KEYS}, so it is closed from another thread once the answer takes longer
-   * than the request timeout.
+   * than {@code timeout}.
    *
+   * @param lateMessage the start of the error for a late answer; the time limit is appended
    * @throws EnclaveUnavailableException (transient) when the answer did not come in time
    */
   private <T> T request(
       final ProvisioningSession session,
-      final String name,
+      final String lateMessage,
+      final Duration timeout,
       final ScheduledExecutorService watchdogs,
       final Supplier<T> request) {
     final AtomicBoolean waiting = new AtomicBoolean(true);
@@ -196,7 +204,7 @@ public final class KeyProvisioner {
                 session.close();
               }
             },
-            requestTimeout.toNanos(),
+            timeout.toNanos(),
             TimeUnit.NANOSECONDS);
     try {
       final T answer = request.get();
@@ -212,15 +220,20 @@ public final class KeyProvisioner {
     } finally {
       watchdog.cancel(false);
     }
-    throw new EnclaveUnavailableException(
-        "The enclave did not answer " + name + " within " + requestTimeout.toMillis() + " ms");
+    throw new EnclaveUnavailableException(lateMessage + " within " + timeout.toMillis() + " ms");
+  }
+
+  private String lateAnswer(final String name) {
+    return "The enclave did not answer " + name;
   }
 
   /** Every key is in by now, so a failure here, or a late answer, only costs the count. */
   private OptionalLong keyCount(
       final ProvisioningSession session, final ScheduledExecutorService watchdogs) {
     try {
-      return OptionalLong.of(request(session, "STATUS", watchdogs, session::status).keyCount());
+      return OptionalLong.of(
+          request(session, lateAnswer("STATUS"), requestTimeout, watchdogs, session::status)
+              .keyCount());
     } catch (final EnclaveException | EnclaveUnavailableException e) {
       return OptionalLong.empty();
     }
@@ -312,39 +325,20 @@ public final class KeyProvisioner {
    */
   private Connected open(final long deadline, final ScheduledExecutorService watchdogs) {
     final ProvisioningSession session = client.openProvisioningSession(options.responseTimeout());
-    final AtomicBoolean waiting = new AtomicBoolean(true);
-    final long bound = Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos());
-    final ScheduledFuture<?> watchdog =
-        watchdogs.schedule(
-            () -> {
-              if (waiting.compareAndSet(true, false)) {
-                session.close();
-              }
-            },
-            bound,
-            TimeUnit.NANOSECONDS);
+    final Duration bound =
+        Duration.ofNanos(Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos()));
     try {
-      final Status status = session.status();
-      if (!waiting.compareAndSet(true, false)) {
-        // the watchdog won the race and closed the session after the answer came in
-        throw new EnclaveUnavailableException("late");
-      }
+      final Status status =
+          request(
+              session,
+              "The enclave accepted the connection but did not answer STATUS",
+              bound,
+              watchdogs,
+              session::status);
       return new Connected(session, status);
-    } catch (final EnclaveUnavailableException e) {
-      session.close();
-      if (waiting.get()) {
-        throw e;
-      }
-      // the watchdog closed the session: the enclave was slow, the connection did not drop
-      throw new EnclaveUnavailableException(
-          "The enclave accepted the connection but did not answer STATUS within "
-              + TimeUnit.NANOSECONDS.toMillis(bound)
-              + " ms");
     } catch (final RuntimeException e) {
       session.close();
       throw e;
-    } finally {
-      watchdog.cancel(false);
     }
   }
 }
