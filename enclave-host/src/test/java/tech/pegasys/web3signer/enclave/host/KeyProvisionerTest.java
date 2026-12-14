@@ -197,7 +197,7 @@ class KeyProvisionerTest {
   }
 
   @Test
-  void blamesTheDataKeyWhenOnlyKeysAlreadyHeldAreNotRejected() {
+  void aWrongDataKeyRejectsEvenTheKeysAlreadyHeld() {
     final KeyBundle held = seal(FakeEnclaveSigner.randomKeys(2));
     provision(held, dev);
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
@@ -208,10 +208,28 @@ class KeyProvisionerTest {
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
-              "The enclave loaded no key and rejected 3: the data key most likely does not match"
-                  + " this bundle (0 loaded, 2 duplicates, 3 rejected of 5)");
+              "The enclave loaded no key and rejected 5: the data key most likely does not match"
+                  + " this bundle (0 loaded, 0 duplicates, 5 rejected of 5)");
     }
     assertThat(enclave.keyCount()).isEqualTo(2);
+  }
+
+  @Test
+  void aDamagedEntryOfAKeyAlreadyHeldIsRejected() {
+    final KeyBundle sealed = seal(FakeEnclaveSigner.randomKeys(2));
+    provision(sealed, dev);
+    final SealedKey first = sealed.keys().get(0);
+    final byte[] damaged = first.ciphertext().clone();
+    damaged[0] ^= 1;
+    final KeyBundle bundle =
+        new KeyBundle(
+            sealed.dek(),
+            List.of(new SealedKey(first.pubKey(), first.nonce(), damaged), sealed.keys().get(1)));
+    // a duplicate would pass, and the damaged entry fail only at the next start; the duplicate
+    // opened, so the data key is the bundle's: incomplete, not a data key mismatch
+    assertThatThrownBy(() -> provision(bundle, dev))
+        .isInstanceOf(EnclaveHostException.class)
+        .hasMessage("Provisioning incomplete: 0 loaded, 1 duplicates, 1 rejected of 2");
   }
 
   @Test

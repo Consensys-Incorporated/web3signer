@@ -62,12 +62,15 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
       return id;
     }
 
+    /** Refuses any other name without quoting it, as it can be text from a file put by mistake. */
     static Provider fromId(final String id) {
       return Arrays.stream(values())
           .filter(provider -> provider.id.equals(id))
           .findFirst()
           .orElseThrow(
-              () -> new IllegalArgumentException("Unknown key bundle provider: " + shown(id)));
+              () ->
+                  new IllegalArgumentException(
+                      "Unknown key bundle provider: expected " + AWS_KMS.id + " or " + DEV.id));
     }
   }
 
@@ -127,9 +130,9 @@ public record KeyBundle(Dek dek, List<SealedKey> keys) {
         throw new IllegalArgumentException(
             "A dev data key needs keyId dev and an empty encryption context");
       }
+      // the value is not quoted: it can be text from a bundle file put there by mistake
       if (provider == Provider.AWS_KMS && !KMS_KEY_ARN.matcher(keyId).matches()) {
-        throw new IllegalArgumentException(
-            "An aws-kms data key needs a KMS key ARN, not " + shown(keyId));
+        throw new IllegalArgumentException("An aws-kms data key needs a KMS key ARN as keyId");
       }
       if (wrapped.length == 0) {
         throw new IllegalArgumentException("The wrapped data key is empty");
