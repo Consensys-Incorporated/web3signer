@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
+import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
@@ -493,6 +494,63 @@ class KeyProvisionerTest {
                           + " answer STATUS within 2000 ms"));
     }
     assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void requestsOtherThanLoadKeysGetTheShortTimeout() {
+    enclave.neverAnswer(Protocol.GET_EVIDENCE);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final KeyProvisioner.Options longResponses =
+        new KeyProvisioner.Options(Duration.ZERO, Duration.ofMinutes(5), false, null);
+    // the session's 5 minute response timeout is for LOAD_KEYS only
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(10),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        new KeyProvisioner(dev, client, longResponses, Duration.ofMillis(500))
+                            .provision(bundle))
+                .isInstanceOf(EnclaveHostException.class)
+                .hasMessage(
+                    "Enclave connection failed: The enclave did not answer GET_EVIDENCE within"
+                        + " 500 ms")
+                .cause()
+                .isInstanceOfSatisfying(
+                    EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse()));
+    assertThat(enclave.unwrapRequests()).isZero();
+  }
+
+  @Test
+  void theKeyCountAfterLoadingWaitsOnlyTheShortTimeout() {
+    enclave.stopAnsweringAfterLoadKeys();
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
+    final KeyBundle bundle = seal(keys);
+    final KeyProvisioner.Options longResponses =
+        new KeyProvisioner.Options(Duration.ZERO, Duration.ofMinutes(5), false, null);
+    final KeyProvisioner.Result result =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(10),
+            () ->
+                new KeyProvisioner(dev, client, longResponses, Duration.ofSeconds(2))
+                    .provision(bundle));
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(2, 0, 0));
+    assertThat(result.enclaveKeyCount()).isEmpty();
+    assertThat(keys).allMatch(enclave::holds);
+  }
+
+  @Test
+  void loadKeysMayTakeLongerThanTheShortTimeout() {
+    enclave.delayLoadKeys(Duration.ofSeconds(3));
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(1);
+    final KeyProvisioner.Result result =
+        new KeyProvisioner(
+                dev,
+                client,
+                new KeyProvisioner.Options(Duration.ZERO, Duration.ofMinutes(5), false, null),
+                Duration.ofSeconds(2))
+            .provision(seal(keys));
+    assertThat(result.counts()).isEqualTo(new KeyLoadCounts(1, 0, 0));
+    assertThat(result.enclaveKeyCount()).hasValue(1);
   }
 
   /** A client for port 1, where nothing listens without root, even with other test JVMs running. */

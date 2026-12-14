@@ -532,6 +532,10 @@ restart must not take the empty set as the signer's keys. Initialization depends
 of the same run has yet to load. A refused `LOAD_KEYS` (`BAD_REQUEST`, `KEY_LIMIT_REACHED`,
 `INVALID_STATE`) does not initialize the signer.
 
+**Watchdog.** A request that runs longer than 30 s, or 5 min for `LOAD_KEYS`, halts the signer, and
+so ends the enclave. A request runs from the moment its frame is read until its answer is ready, so
+a peer that does not read cannot end the signer.
+
 ## Provisioning
 
 Provisioning moves the data key into the enclave and loads the sealed keys with it. Its state
@@ -610,7 +614,10 @@ Invariants:
   `MAX_KEYS` keys fails the call the same way, rather than being paged forever. So does a list
   shorter than the first `STATUS` key count or longer than the second: keys are only ever added.
 - **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection and each read
-  and write call; provisioning responses take the session's timeout. `connectTimeout` bounds each
+  and write call; provisioning responses take the session's timeout (default
+  `DEFAULT_PROVISIONING_TIMEOUT`, 310 s: the 5 min a `LOAD_KEYS` may run, plus a margin).
+  `KeyProvisioner` gives that timeout to `LOAD_KEYS` only and waits at most 40 s for every other
+  request, the final key-count `STATUS` included, which is best effort. `connectTimeout` bounds each
   connect, pooled or provisioning; it equals `requestTimeout` unless given, so that a client with a
   long request timeout can still give up quickly on an address that drops packets. A frame takes at
   least two reads, the header and the body, so a signer that answers slowly but steadily can take

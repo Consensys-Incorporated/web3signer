@@ -12,9 +12,24 @@
  */
 package tech.pegasys.web3signer.enclave.protocol;
 
+import java.time.Duration;
+
 /** Constants of the enclave signer wire protocol, version 1. */
 public final class Protocol {
   public static final int VERSION = 1;
+
+  /**
+   * How long the signer may take to answer a request other than {@code LOAD_KEYS}. The signer ends
+   * itself, and so its enclave, when a request runs longer.
+   */
+  public static final Duration REQUEST_TIME_LIMIT = Duration.ofSeconds(30);
+
+  /**
+   * How long the signer may take to answer a {@code LOAD_KEYS}. The signer ends itself, and so its
+   * enclave, when the request runs longer. A full {@code LOAD_KEYS} of {@code MAX_LOAD_KEYS}
+   * entries takes about 8 s on a Nitro host.
+   */
+  public static final Duration LOAD_KEYS_TIME_LIMIT = Duration.ofMinutes(5);
 
   // Opcodes: the kind of a request frame
   public static final int STATUS = 0x01;
