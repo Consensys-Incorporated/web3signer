@@ -300,7 +300,9 @@ class Eth2SigningInputsMapperTest {
     }
   }
 
-  /** The request an enclave key signs for {@code body}: the mapped data as the enclave gets it. */
+  /**
+   * The request an enclave key signs for {@code body}: the mapped inputs as the enclave gets them.
+   */
   private SignRequest enclaveRequest(
       final Spec spec, final Eth2SigningRequestBody body, final Bytes signingRoot) {
     final Eth2SigningInputsMapper mapper = new Eth2SigningInputsMapper(spec);

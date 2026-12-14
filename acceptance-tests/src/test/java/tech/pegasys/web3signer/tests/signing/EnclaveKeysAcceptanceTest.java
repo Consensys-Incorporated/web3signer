@@ -146,13 +146,24 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
     }
   }
 
+  // Each type needs its fork scheduled, and the phase 0 requests don't fit once Gloas is, so one
+  // Web3Signer per milestone signs every type that needs it.
   @ParameterizedTest
-  @EnumSource(ArtifactType.class)
-  void everyMessageTypeSignsThroughTheEnclave(final ArtifactType type) throws Exception {
-    // Each type needs its fork scheduled, and the phase 0 requests don't fit once Gloas is.
-    startWeb3Signer(UnaryOperator.identity(), milestoneFor(type));
+  @EnumSource(
+      value = SpecMilestone.class,
+      names = {"PHASE0", "ALTAIR", "GLOAS"})
+  void everyMessageTypeSignsThroughTheEnclave(final SpecMilestone milestone) throws Exception {
+    startWeb3Signer(UnaryOperator.identity(), milestone);
 
-    assertSignsWith(keys.get(0), Eth2RequestUtils.createCannedRequest(type));
+    for (final ArtifactType type : ArtifactType.values()) {
+      if (milestoneFor(type) == milestone) {
+        try {
+          assertSignsWith(keys.get(0), Eth2RequestUtils.createCannedRequest(type));
+        } catch (final AssertionError e) {
+          throw new AssertionError(type + " did not sign through the enclave", e);
+        }
+      }
+    }
   }
 
   private SpecMilestone milestoneFor(final ArtifactType type) {

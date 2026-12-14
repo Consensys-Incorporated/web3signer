@@ -99,7 +99,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /** An eth2 message whose signing root is right. */
   public static Eth2SigningMessage signingMessage() {
-    final Eth2SigningInputs data =
+    final Eth2SigningInputs inputs =
         new Eth2SigningInputs(
             Bytes4.fromHexString("0x01020304"),
             Bytes32.ZERO,
@@ -108,8 +108,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         new EnclaveSignRequestMapper()
             .map(
                 new byte[Protocol.PUBLIC_KEY_SIZE],
-                new Eth2SigningMessage(Bytes32.ZERO, () -> data));
-    return new Eth2SigningMessage(Bytes.wrap(SignRequests.computeSigningRoot(request)), () -> data);
+                new Eth2SigningMessage(Bytes32.ZERO, () -> inputs));
+    return new Eth2SigningMessage(
+        Bytes.wrap(SignRequests.computeSigningRoot(request)), () -> inputs);
   }
 
   public EnclaveAddress address() {

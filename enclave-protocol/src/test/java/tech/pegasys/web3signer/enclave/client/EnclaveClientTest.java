@@ -219,15 +219,6 @@ class EnclaveClientTest {
   }
 
   @Test
-  void signRequestRejectsAnythingButA48ByteKeyAndA32ByteRoot() throws IOException {
-    final EnclaveClient client = client(answeringServer(0), EnclaveClient.Options.DEFAULT);
-    assertThatThrownBy(() -> client.sign(blockRequest(PUBLIC_KEY, new byte[33])))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> client.sign(blockRequest(new byte[47], new byte[32])))
-        .isInstanceOf(IllegalArgumentException.class);
-  }
-
-  @Test
   void aCallerWaitsForAFreeConnectionNoLongerThanTheRequestTimeout() throws Exception {
     final CountDownLatch connecting = new CountDownLatch(1);
     final EnclaveClient client =

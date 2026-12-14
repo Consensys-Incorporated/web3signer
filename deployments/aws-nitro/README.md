@@ -567,23 +567,28 @@ The bundle stays valid.
 
 ### Upgrade Web3Signer
 
-As for any Web3Signer: download and check the new release's distribution as in step 2, install it
-into an empty `/opt/web3signer`, apply new database migrations, then
-`sudo systemctl restart web3signer`. If Web3Signer or `provision` then reports
+The release that adds typed signing requests changes how Web3Signer talks to the enclave, and needs
+more than a restart. Move the previous distribution aside rather than deleting it, and keep it
+until the last step:
+
+1. Follow steps 1 to 3 of [Switch to a new enclave image](#switch-to-a-new-enclave-image) with the
+   release's enclave image: allow both PCR0s, install the image and restart `web3signer-enclave`.
+2. Install the new distribution and restart Web3Signer, as described for any other release below.
+3. Once Web3Signer signs with your enclave keys again, follow step 4 of the switch to allow only the
+   new PCR0.
+
+Signing stops between steps 1 and 2, so do them together. Web3Signer still loads the keys and
+reports the enclave up, but every signature with an enclave key answers 500 and Web3Signer logs
+`UNSUPPORTED`. Key bundles keep their format, so the keys do not need sealing again. To go back
+before step 3, put back both the old enclave image (`sudo cp "$EIF.old" "$EIF"`, then restart
+`web3signer-enclave`) and the previous distribution: the old image alone still answers 500 to the
+new Web3Signer.
+
+Any other release upgrades as for any Web3Signer: download and check the new release's
+distribution as in step 2, install it into an empty `/opt/web3signer`, apply new database
+migrations, then `sudo systemctl restart web3signer`. If Web3Signer or `provision` then reports
 `Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to the
 enclave: switch to the same release's enclave image, as above.
-
-The release that adds typed signing requests changes how Web3Signer talks to the enclave, and needs
-more than a restart:
-
-1. Follow all of [Switch to a new enclave image](#switch-to-a-new-enclave-image) with the release's
-   enclave image: allow its PCR0, install it and restart `web3signer-enclave`, then allow only the
-   new PCR0.
-2. Upgrade Web3Signer as above.
-
-Signing stops between the two steps, so do them together. Web3Signer still loads the keys and
-reports the enclave up, but every signature with an enclave key answers 500 and Web3Signer logs
-`UNSUPPORTED`. Key bundles keep their format, so the keys do not need sealing again.
 
 ### Monitor
 
