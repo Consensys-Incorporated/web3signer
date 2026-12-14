@@ -21,7 +21,6 @@ dependencies {
   implementation project(':signing')
   implementation project(':slashing-protection')
   implementation project(':bls-keystore')
-  implementation project(':enclave-protocol')
 
   implementation 'com.fasterxml.jackson.dataformat:jackson-dataformat-yaml'
   implementation 'com.github.arteam:simple-json-rpc-server'

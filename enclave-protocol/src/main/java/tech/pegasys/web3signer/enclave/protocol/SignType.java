@@ -14,6 +14,8 @@ package tech.pegasys.web3signer.enclave.protocol;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.HexFormat;
 
 /**
  * What a {@code SIGN_OBJECT_ROOT} request signs: an object root under a domain the enclave computes
@@ -64,6 +66,21 @@ public enum SignType {
    */
   public boolean genesisDomain() {
     return genesisDomain;
+  }
+
+  /**
+   * The type that signs under {@code domainType}.
+   *
+   * @throws IllegalArgumentException when no type does
+   */
+  public static SignType fromDomainType(final byte[] domainType) {
+    for (final SignType type : values()) {
+      if (Arrays.equals(type.domainType, domainType)) {
+        return type;
+      }
+    }
+    throw new IllegalArgumentException(
+        "No sign type for domain type 0x" + HexFormat.of().formatHex(domainType));
   }
 
   static SignType fromCode(final int code) throws IOException {

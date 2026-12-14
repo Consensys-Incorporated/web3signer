@@ -18,75 +18,48 @@ import tech.pegasys.teku.infrastructure.unsigned.UInt64;
 import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.teku.spec.SpecMilestone;
 import tech.pegasys.teku.spec.SpecVersion;
+import tech.pegasys.teku.spec.constants.Domain;
 import tech.pegasys.teku.spec.datastructures.blocks.BeaconBlockHeader;
-import tech.pegasys.teku.spec.datastructures.state.Checkpoint;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.ContributionAndProof;
-import tech.pegasys.web3signer.enclave.protocol.Containers;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.ObjectRoot;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
-import tech.pegasys.web3signer.enclave.protocol.SignType;
+import tech.pegasys.web3signer.signing.Eth2SigningData;
+import tech.pegasys.web3signer.signing.Eth2SigningData.Attestation;
+import tech.pegasys.web3signer.signing.Eth2SigningData.BlockHeader;
+import tech.pegasys.web3signer.signing.Eth2SigningData.ObjectRoot;
+import tech.pegasys.web3signer.signing.Eth2SigningData.SignedObject;
 
-import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 
 /**
- * Maps an eth2 signing request to the typed request an enclave key signs. The enclave recomputes
- * the signing root from it, so the objects and fork versions match what Teku signs for the handler.
+ * Maps an eth2 signing request to what its signing root is computed from. A signer that recomputes
+ * the root uses it, so the objects and fork versions match what Teku signs for the handler.
  */
-public class EnclaveSignRequestMapper {
+public class Eth2SigningDataMapper {
   private final Spec spec;
 
-  public EnclaveSignRequestMapper(final Spec spec) {
+  public Eth2SigningDataMapper(final Spec spec) {
     this.spec = spec;
   }
 
-  /**
-   * The typed request for a body whose signing root the handler has already computed and checked.
-   */
-  public SignRequest map(
-      final Eth2SigningRequestBody body, final Bytes pubKey, final Bytes signingRoot) {
-    final ForkInfo forkInfo = body.forkInfo();
-    final Mapped mapped = mapBody(body, forkInfo);
-    // a genesis domain request may have no fork info, and the enclave ignores its root
-    final byte[] genesisValidatorsRoot =
-        mapped.payload instanceof ObjectRoot objectRoot && objectRoot.type().genesisDomain()
-            ? new byte[32]
-            : forkInfo.getGenesisValidatorsRoot().toArray();
-    return new SignRequest(
-        pubKey.toArray(),
-        mapped.forkVersion.getWrappedBytes().toArray(),
-        genesisValidatorsRoot,
-        mapped.payload,
-        signingRoot.toArray());
-  }
-
   @SuppressWarnings("deprecation")
-  private Mapped mapBody(final Eth2SigningRequestBody body, final ForkInfo forkInfo) {
+  public Eth2SigningData map(final Eth2SigningRequestBody body) {
+    final ForkInfo forkInfo = body.forkInfo();
     return switch (body.type()) {
       case BLOCK -> {
         final var header = BeaconBlockHeader.fromBlock(body.block().asInternalBeaconBlock(spec));
-        yield atEpoch(forkInfo, epochAtSlot(header.getSlot()), container(header));
+        yield atEpoch(forkInfo, epochAtSlot(header.getSlot()), new BlockHeader(header));
       }
       case BLOCK_V2 -> {
         final var header = blockHeader(body.blockRequest());
-        yield atEpoch(forkInfo, epochAtSlot(header.getSlot()), container(header));
+        yield atEpoch(forkInfo, epochAtSlot(header.getSlot()), new BlockHeader(header));
       }
       case ATTESTATION -> {
         final var data = body.attestation().asInternalAttestationData();
-        yield atEpoch(
-            forkInfo,
-            data.getTarget().getEpoch(),
-            new Containers.AttestationData(
-                data.getSlot().longValue(),
-                data.getIndex().longValue(),
-                data.getBeaconBlockRoot().toArray(),
-                checkpoint(data.getSource()),
-                checkpoint(data.getTarget())));
+        yield atEpoch(forkInfo, data.getTarget().getEpoch(), new Attestation(data));
       }
       case AGGREGATION_SLOT -> {
         final UInt64 slot = body.aggregationSlot().getSlot();
         yield atEpoch(
-            forkInfo, epochAtSlot(slot), objectRoot(SignType.AGGREGATION_SLOT, uint64Root(slot)));
+            forkInfo, epochAtSlot(slot), new ObjectRoot(Domain.SELECTION_PROOF, uint64Root(slot)));
       }
       case AGGREGATE_AND_PROOF, AGGREGATE_AND_PROOF_V2 -> {
         final var aggregateAndProof =
@@ -94,26 +67,26 @@ public class EnclaveSignRequestMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(aggregateAndProof.getAggregate().getData().getSlot()),
-            objectRoot(SignType.AGGREGATE_AND_PROOF, aggregateAndProof.hashTreeRoot()));
+            new ObjectRoot(Domain.AGGREGATE_AND_PROOF, aggregateAndProof.hashTreeRoot()));
       }
       case RANDAO_REVEAL -> {
         final UInt64 epoch = body.randaoReveal().getEpoch();
-        yield atEpoch(forkInfo, epoch, objectRoot(SignType.RANDAO_REVEAL, uint64Root(epoch)));
+        yield atEpoch(forkInfo, epoch, new ObjectRoot(Domain.RANDAO, uint64Root(epoch)));
       }
       case SYNC_COMMITTEE_MESSAGE -> {
         final SyncCommitteeMessage message = body.syncCommitteeMessage();
         yield atEpoch(
             forkInfo,
             epochAtSlot(message.getSlot()),
-            objectRoot(SignType.SYNC_COMMITTEE_MESSAGE, message.getBeaconBlockRoot()));
+            new ObjectRoot(Domain.SYNC_COMMITTEE, message.getBeaconBlockRoot()));
       }
       case SYNC_COMMITTEE_SELECTION_PROOF -> {
         final SyncAggregatorSelectionData selectionData = body.syncAggregatorSelectionData();
         yield atEpoch(
             forkInfo,
             epochAtSlot(selectionData.getSlot()),
-            objectRoot(
-                SignType.SYNC_COMMITTEE_SELECTION_PROOF,
+            new ObjectRoot(
+                Domain.SYNC_COMMITTEE_SELECTION_PROOF,
                 selectionData.asInternalSyncAggregatorSelectionData().hashTreeRoot()));
       }
       case SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF -> {
@@ -121,8 +94,8 @@ public class EnclaveSignRequestMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(contributionAndProof.contribution.slot),
-            objectRoot(
-                SignType.SYNC_COMMITTEE_CONTRIBUTION_AND_PROOF,
+            new ObjectRoot(
+                Domain.CONTRIBUTION_AND_PROOF,
                 contributionAndProof.asInternalContributionAndProof(spec).hashTreeRoot()));
       }
       case PAYLOAD_ATTESTATION_MESSAGE -> {
@@ -132,7 +105,7 @@ public class EnclaveSignRequestMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(data.getSlot()),
-            objectRoot(SignType.PAYLOAD_ATTESTATION_MESSAGE, data.hashTreeRoot()));
+            new ObjectRoot(Domain.PTC_ATTESTER, data.hashTreeRoot()));
       }
       case PROPOSER_PREFERENCES -> {
         final var request = body.proposerPreferences();
@@ -141,29 +114,32 @@ public class EnclaveSignRequestMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(preferences.getProposalSlot()),
-            objectRoot(SignType.PROPOSER_PREFERENCES, preferences.hashTreeRoot()));
+            new ObjectRoot(Domain.PROPOSER_PREFERENCES, preferences.hashTreeRoot()));
       }
       case VOLUNTARY_EXIT -> {
         final var exit = body.voluntaryExit().asInternalVoluntaryExit();
-        yield new Mapped(
+        yield new Eth2SigningData(
             voluntaryExitForkVersion(forkInfo, exit.getEpoch()),
-            objectRoot(SignType.VOLUNTARY_EXIT, exit.hashTreeRoot()));
+            forkInfo.getGenesisValidatorsRoot(),
+            new ObjectRoot(Domain.VOLUNTARY_EXIT, exit.hashTreeRoot()));
       }
       case VALIDATOR_REGISTRATION ->
-          atGenesisForkVersion(
-              objectRoot(
-                  SignType.VALIDATOR_REGISTRATION,
+          atGenesis(
+              spec.getGenesisSpecConfig().getGenesisForkVersion(),
+              new ObjectRoot(
+                  Domain.APPLICATION_BUILDER,
                   body.validatorRegistration().asInternalValidatorRegistration().hashTreeRoot()));
       // a deposit names its own genesis fork version, which may be another network's
       case DEPOSIT ->
-          new Mapped(
+          atGenesis(
               body.deposit().getGenesisForkVersion(),
-              objectRoot(
-                  SignType.DEPOSIT, body.deposit().asInternalDepositMessage().hashTreeRoot()));
+              new ObjectRoot(
+                  Domain.DEPOSIT, body.deposit().asInternalDepositMessage().hashTreeRoot()));
       case BUILDER_REQUEST_AUTH ->
-          atGenesisForkVersion(
-              objectRoot(
-                  SignType.BUILDER_REQUEST_AUTH,
+          atGenesis(
+              spec.getGenesisSpecConfig().getGenesisForkVersion(),
+              new ObjectRoot(
+                  Domain.BUILDER_REQUEST_AUTH,
                   body.builderRequestAuth().data().asInternalBuilderRequestAuth().hashTreeRoot()));
       case EXECUTION_PAYLOAD_BID -> {
         final var request = body.executionPayloadBid();
@@ -172,7 +148,7 @@ public class EnclaveSignRequestMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(bid.getSlot()),
-            objectRoot(SignType.BEACON_BUILDER, bid.hashTreeRoot()));
+            new ObjectRoot(Domain.BEACON_BUILDER, bid.hashTreeRoot()));
       }
       case EXECUTION_PAYLOAD_ENVELOPE -> {
         final var request = body.executionPayloadEnvelope();
@@ -181,7 +157,7 @@ public class EnclaveSignRequestMapper {
         yield atEpoch(
             forkInfo,
             epochAtSlot(envelope.getSlot()),
-            objectRoot(SignType.BEACON_BUILDER, envelope.hashTreeRoot()));
+            new ObjectRoot(Domain.BEACON_BUILDER, envelope.hashTreeRoot()));
       }
     };
   }
@@ -208,40 +184,22 @@ public class EnclaveSignRequestMapper {
     };
   }
 
-  private Mapped atEpoch(final ForkInfo forkInfo, final UInt64 epoch, final SignPayload payload) {
-    return new Mapped(forkVersion(forkInfo, epoch), payload);
+  private Eth2SigningData atEpoch(
+      final ForkInfo forkInfo, final UInt64 epoch, final SignedObject object) {
+    return new Eth2SigningData(
+        forkVersion(forkInfo, epoch), forkInfo.getGenesisValidatorsRoot(), object);
   }
 
-  private Mapped atGenesisForkVersion(final SignPayload payload) {
-    return new Mapped(spec.getGenesisSpecConfig().getGenesisForkVersion(), payload);
-  }
-
-  /** What is specific to one request type. */
-  private record Mapped(Bytes4 forkVersion, SignPayload payload) {}
-
-  private Containers.BeaconBlockHeader container(final BeaconBlockHeader header) {
-    return new Containers.BeaconBlockHeader(
-        header.getSlot().longValue(),
-        header.getProposerIndex().longValue(),
-        header.getParentRoot().toArray(),
-        header.getStateRoot().toArray(),
-        header.getBodyRoot().toArray());
-  }
-
-  private ObjectRoot objectRoot(final SignType type, final Bytes root) {
-    return new ObjectRoot(type, root.toArray());
-  }
-
-  private Containers.Checkpoint checkpoint(final Checkpoint checkpoint) {
-    return new Containers.Checkpoint(
-        checkpoint.getEpoch().longValue(), checkpoint.getRoot().toArray());
+  // a genesis domain uses a zero genesis validators root, and its request may have no fork info
+  private Eth2SigningData atGenesis(final Bytes4 genesisForkVersion, final SignedObject object) {
+    return new Eth2SigningData(genesisForkVersion, Bytes32.ZERO, object);
   }
 
   private UInt64 epochAtSlot(final UInt64 slot) {
     return spec.computeEpochAtSlot(slot);
   }
 
-  private Bytes uint64Root(final UInt64 value) {
+  private Bytes32 uint64Root(final UInt64 value) {
     return SszUInt64.of(value).hashTreeRoot();
   }
 }

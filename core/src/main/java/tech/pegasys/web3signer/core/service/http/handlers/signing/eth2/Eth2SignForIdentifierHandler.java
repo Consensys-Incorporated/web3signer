@@ -21,9 +21,11 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
-import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.AttestationData;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
+import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
+import tech.pegasys.web3signer.signing.Eth2ArtifactSigner;
+import tech.pegasys.web3signer.signing.Eth2SigningMessage;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.slashingprotection.SlashingProtection;
 
@@ -47,32 +49,32 @@ import org.hyperledger.besu.plugin.services.metrics.OperationTimer.TimingContext
 public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
 
   private static final Logger LOG = LogManager.getLogger();
-  private final SignerForIdentifier signerForIdentifier;
+  private final ArtifactSignerProvider signerProvider;
   private final HttpApiMetrics httpMetrics;
   private final SlashingProtectionMetrics slashingMetrics;
   private final Optional<SlashingProtection> slashingProtection;
   private final ObjectMapper objectMapper;
   private final Eth2SigningRoots signingRoots;
-  private final EnclaveSignRequestMapper enclaveSignRequestMapper;
+  private final Eth2SigningDataMapper signingDataMapper;
 
   public static final int NOT_FOUND = 404;
   public static final int BAD_REQUEST = 400;
   public static final int SLASHING_PROTECTION_ENFORCED = 412;
 
   public Eth2SignForIdentifierHandler(
-      final SignerForIdentifier signerForIdentifier,
+      final ArtifactSignerProvider signerProvider,
       final HttpApiMetrics httpMetrics,
       final SlashingProtectionMetrics slashingMetrics,
       final Optional<SlashingProtection> slashingProtection,
       final ObjectMapper objectMapper,
       final Spec eth2Spec) {
-    this.signerForIdentifier = signerForIdentifier;
+    this.signerProvider = signerProvider;
     this.httpMetrics = httpMetrics;
     this.slashingMetrics = slashingMetrics;
     this.slashingProtection = slashingProtection;
     this.objectMapper = objectMapper;
     this.signingRoots = new Eth2SigningRoots(eth2Spec);
-    this.enclaveSignRequestMapper = new EnclaveSignRequestMapper(eth2Spec);
+    this.signingDataMapper = new Eth2SigningDataMapper(eth2Spec);
   }
 
   @Override
@@ -124,15 +126,15 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       final Bytes signingRoot,
       final String normalisedIdentifier,
       final Consumer<String> signatureConsumer) {
+    final Eth2SigningMessage message =
+        new Eth2SigningMessage(signingRoot, () -> signingDataMapper.map(eth2SigningRequestBody));
     final Optional<String> signature;
     try {
       signature =
-          signerForIdentifier.signEth2(
-              normalisedIdentifier,
-              signingRoot,
-              publicKey ->
-                  enclaveSignRequestMapper.map(
-                      eth2SigningRequestBody, Bytes.wrap(publicKey), signingRoot));
+          signerProvider
+              .getSigner(normalisedIdentifier)
+              .filter(Eth2ArtifactSigner.class::isInstance)
+              .map(signer -> ((Eth2ArtifactSigner) signer).sign(message).asHex());
     } catch (final SignerUnavailableException e) {
       httpMetrics.getSignerUnavailableCounter().inc();
       throw e;

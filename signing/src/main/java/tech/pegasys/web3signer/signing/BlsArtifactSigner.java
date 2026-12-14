@@ -22,7 +22,7 @@ import java.util.Objects;
 import com.google.common.base.MoreObjects;
 import org.apache.tuweni.bytes.Bytes;
 
-public class BlsArtifactSigner implements ArtifactSigner {
+public class BlsArtifactSigner implements Eth2ArtifactSigner {
 
   private final BLSKeyPair keyPair;
   private final SignerOrigin origin;
@@ -47,6 +47,11 @@ public class BlsArtifactSigner implements ArtifactSigner {
   @Override
   public BlsArtifactSignature sign(final Bytes data) {
     return new BlsArtifactSignature(BLS.sign(keyPair.getSecretKey(), data));
+  }
+
+  @Override
+  public BlsArtifactSignature sign(final Eth2SigningMessage message) {
+    return sign(message.signingRoot());
   }
 
   @Override

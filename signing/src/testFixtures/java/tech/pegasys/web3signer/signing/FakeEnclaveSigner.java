@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.signing;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.teku.infrastructure.bytes.Bytes4;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
@@ -21,7 +22,6 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
-import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
@@ -56,6 +57,7 @@ import org.apache.tuweni.bytes.Bytes;
  * connection past {@link Protocol#MAX_CONNECTIONS}.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
+  private static final Bytes4 RANDAO_DOMAIN = Bytes4.fromHexString("0x02000000");
   private static final SecureRandom RANDOM = new SecureRandom();
   // the real signer's message
   private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS answered OK since the start";
@@ -95,9 +97,19 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return IntStream.range(0, count).mapToObj(i -> BLSKeyPair.random(RANDOM)).toList();
   }
 
-  /** A signing request for {@code publicKey} whose signing root is right. */
-  public static SignRequest signRequest(final byte[] publicKey) {
-    return TestSignRequests.any(publicKey);
+  /** An eth2 message whose signing root is right. */
+  public static Eth2SigningMessage signingMessage() {
+    final Eth2SigningData data =
+        new Eth2SigningData(
+            Bytes4.fromHexString("0x01020304"),
+            Bytes32.ZERO,
+            new Eth2SigningData.ObjectRoot(RANDAO_DOMAIN, Bytes32.random()));
+    final SignRequest request =
+        new EnclaveSignRequestMapper()
+            .map(
+                new byte[Protocol.PUBLIC_KEY_SIZE],
+                new Eth2SigningMessage(Bytes32.ZERO, () -> data));
+    return new Eth2SigningMessage(Bytes.wrap(SignRequests.computeSigningRoot(request)), () -> data);
   }
 
   public EnclaveAddress address() {

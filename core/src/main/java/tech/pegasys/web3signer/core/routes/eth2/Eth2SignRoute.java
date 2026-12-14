@@ -19,7 +19,6 @@ import tech.pegasys.web3signer.core.Context;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.routes.Web3SignerRoute;
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
-import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.Eth2SignForIdentifierHandler;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
@@ -34,7 +33,7 @@ import io.vertx.core.http.HttpMethod;
 public class Eth2SignRoute implements Web3SignerRoute {
   private static final String SIGN_PATH = "/api/v1/eth2/sign/:identifier";
   private final Context context;
-  private final SignerForIdentifier blsSigner;
+  private final ArtifactSignerProvider signerProvider;
   private final ObjectMapper objectMapper = SigningObjectMapperFactory.createObjectMapper();
   private final Spec eth2Spec;
   private final Optional<SlashingProtection> slashingProtection;
@@ -57,7 +56,7 @@ public class Eth2SignRoute implements Web3SignerRoute {
                     new IllegalStateException(
                         "No ArtifactSignerProvider found in Context for eth2 mode"));
 
-    blsSigner = new SignerForIdentifier(artifactSignerProvider);
+    signerProvider = artifactSignerProvider;
   }
 
   @Override
@@ -72,7 +71,7 @@ public class Eth2SignRoute implements Web3SignerRoute {
         .route(HttpMethod.POST, SIGN_PATH)
         .blockingHandler(
             new Eth2SignForIdentifierHandler(
-                blsSigner,
+                signerProvider,
                 new HttpApiMetrics(context.getMetricsSystem(), BLS, artifactSignerProvider),
                 new SlashingProtectionMetrics(context.getMetricsSystem()),
                 slashingProtection,

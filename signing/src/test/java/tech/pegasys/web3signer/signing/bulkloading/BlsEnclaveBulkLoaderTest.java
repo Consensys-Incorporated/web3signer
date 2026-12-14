@@ -19,13 +19,14 @@ import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
 import tech.pegasys.web3signer.signing.ArtifactSignature;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.BlsArtifactSignature;
 import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
+import tech.pegasys.web3signer.signing.Eth2ArtifactSigner;
+import tech.pegasys.web3signer.signing.Eth2SigningMessage;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
@@ -56,7 +57,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 class BlsEnclaveBulkLoaderTest {
   private BlsArtifactSignature signRequestThrough(final ArtifactSigner signer) {
-    return ((EnclaveBlsArtifactSigner) signer).sign(FakeEnclaveSigner::signRequest);
+    return ((Eth2ArtifactSigner) signer).sign(FakeEnclaveSigner.signingMessage());
   }
 
   @RegisterExtension
@@ -82,11 +83,9 @@ class BlsEnclaveBulkLoaderTest {
         final ArtifactSigner signer = byIdentifier.get(key.getPublicKey().toString());
         assertThat(signer).isNotNull();
         assertThat(signer.getKeyType()).isEqualTo(KeyType.BLS);
-        final SignRequest request =
-            FakeEnclaveSigner.signRequest(key.getPublicKey().toBytesCompressed().toArray());
-        final Bytes root = Bytes.wrap(request.signingRoot());
-        final BlsArtifactSignature signature =
-            ((EnclaveBlsArtifactSigner) signer).sign(signerKey -> request);
+        final Eth2SigningMessage message = FakeEnclaveSigner.signingMessage();
+        final Bytes root = message.signingRoot();
+        final BlsArtifactSignature signature = ((Eth2ArtifactSigner) signer).sign(message);
         assertThat(signature.getSignatureData()).isEqualTo(BLS.sign(key.getSecretKey(), root));
         assertThat(signature.asHex())
             .isEqualTo(BLS.sign(key.getSecretKey(), root).toBytesCompressed().toHexString());

@@ -58,4 +58,21 @@ class BlsArtifactSignerTest {
 
     assertThat(signature.asHex()).isEqualTo(expectedSignature.toString());
   }
+
+  @Test
+  void signsTheSigningRootOfAnEth2MessageWithoutItsData() {
+    final Bytes root = Bytes.random(32);
+    final BLSKeyPair keyPair = BLSTestUtil.randomKeyPair(4);
+    final Eth2SigningMessage message =
+        new Eth2SigningMessage(
+            root,
+            () -> {
+              throw new AssertionError("a local key must not build the data");
+            });
+
+    final BlsArtifactSignature signature =
+        new BlsArtifactSigner(keyPair, SignerOrigin.FILE_RAW).sign(message);
+
+    assertThat(signature.asHex()).isEqualTo(BLS.sign(keyPair.getSecretKey(), root).toString());
+  }
 }

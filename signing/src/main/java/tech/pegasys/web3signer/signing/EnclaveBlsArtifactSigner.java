@@ -19,9 +19,6 @@ import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
-import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
-
-import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -29,7 +26,8 @@ import org.apache.tuweni.bytes.Bytes;
  * A BLS signer whose secret key lives in an enclave signer. Read-only: the key cannot be deleted or
  * replaced through Web3Signer.
  */
-public class EnclaveBlsArtifactSigner implements ArtifactSigner {
+public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
+  private final EnclaveSignRequestMapper requestMapper = new EnclaveSignRequestMapper();
   private final EnclaveClient client;
   private final byte[] publicKey;
   private final String identifier;
@@ -56,8 +54,8 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   }
 
   /**
-   * Enclave keys sign typed eth2 requests only. The signing extension and other raw callers get
-   * {@link UnsupportedOperationException}.
+   * Enclave keys sign eth2 messages only. The signing extension and other raw callers get {@link
+   * UnsupportedOperationException}.
    *
    * @throws UnsupportedOperationException always
    */
@@ -72,18 +70,19 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   }
 
   /**
-   * Signs the typed request that {@code request} builds for this signer's public key. The enclave
-   * computes the signing root itself and refuses a request whose root differs.
+   * Signs the message's data, not its signing root. The enclave computes the signing root itself
+   * and refuses a message whose root differs.
    *
    * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
    *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
    * @throws EnclaveException when the enclave signer refuses for any other reason, for example
    *     {@code SIGNING_ROOT_MISMATCH} or {@code BAD_REQUEST}
    */
-  public BlsArtifactSignature sign(final Function<byte[], SignRequest> request) {
+  @Override
+  public BlsArtifactSignature sign(final Eth2SigningMessage message) {
     final byte[] signature;
     try {
-      signature = client.sign(request.apply(publicKey.clone()));
+      signature = client.sign(requestMapper.map(publicKey.clone(), message));
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {
