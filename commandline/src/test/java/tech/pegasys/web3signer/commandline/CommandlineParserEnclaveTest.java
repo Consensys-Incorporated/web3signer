@@ -37,6 +37,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import com.sun.net.httpserver.HttpServer;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
@@ -419,11 +421,12 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
-  void sealAtDebugLevelLogsToStderrWithoutTheDataKey() throws IOException {
+  void sealAtDebugLevelLogsToStderrWithoutTheDataKeyOrSessionToken() throws IOException {
     final byte[] dataKey = new byte[32];
     Arrays.fill(dataKey, (byte) 0x5a);
     final String plaintext = Base64.getEncoder().encodeToString(dataKey);
     final String keyArn = "arn:aws:kms:us-east-1:111122223333:key/test";
+    final String sessionToken = "sessiontokendeadbeefsessiontoken";
     // stands in for KMS GenerateDataKey, whose answer carries the plaintext data key
     final HttpServer kms =
         HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -446,9 +449,14 @@ class CommandlineParserEnclaveTest {
     kms.start();
     final Map<String, String> properties =
         Map.of(
-            "aws.endpointUrlKms", "http://127.0.0.1:" + kms.getAddress().getPort(),
-            "aws.accessKeyId", "test",
-            "aws.secretAccessKey", "test");
+            "aws.endpointUrlKms",
+            "http://127.0.0.1:" + kms.getAddress().getPort(),
+            "aws.accessKeyId",
+            "test",
+            "aws.secretAccessKey",
+            "test",
+            "aws.sessionToken",
+            sessionToken);
     properties.forEach(System::setProperty);
     try {
       final Path raw =
@@ -465,7 +473,10 @@ class CommandlineParserEnclaveTest {
               "--output=" + dir.resolve("out.json"));
       assertThat(result).as(commandError.toString()).isZero();
       assertThat(commandOutput.toString()).startsWith("Sealed 1 keys").doesNotContain("DEBUG");
-      assertThat(commandError.toString()).contains("DEBUG").doesNotContain(plaintext);
+      assertThat(commandError.toString())
+          .contains("DEBUG")
+          .doesNotContain(plaintext)
+          .doesNotContain(sessionToken);
     } finally {
       properties.keySet().forEach(System::clearProperty);
       kms.stop(0);
@@ -614,6 +625,29 @@ class CommandlineParserEnclaveTest {
             "--bundle=" + dir.resolve("missing.json"));
     assertThat(result).isEqualTo(1);
     assertThat(commandError.toString()).contains("java.nio.file.NoSuchFileException");
+  }
+
+  @Test
+  void debugLeavesTheLoggersThatShowAwsSecretsAtInfo() {
+    parser.parseCommandLine(
+        "--logging=DEBUG",
+        "enclave",
+        "provision",
+        address(),
+        "--bundle=" + dir.resolve("missing.json"));
+    assertThat(LogManager.getRootLogger().getLevel()).isEqualTo(Level.DEBUG);
+    // the AWS SDK's HTTP client logs the data key and the session token at DEBUG, and its request
+    // signers log the session token in each canonical request (seen on a Nitro instance)
+    for (final String logger :
+        List.of(
+            "org.apache.hc.client5.http.wire",
+            "org.apache.hc.client5.http.headers",
+            "org.apache.http.wire",
+            "org.apache.http.headers",
+            "software.amazon.awssdk.http.auth.aws.internal.signer.DefaultV4RequestSigner",
+            "software.amazon.awssdk.auth.signer.internal.AbstractAws4Signer")) {
+      assertThat(LogManager.getLogger(logger).getLevel()).as(logger).isEqualTo(Level.INFO);
+    }
   }
 
   @Test

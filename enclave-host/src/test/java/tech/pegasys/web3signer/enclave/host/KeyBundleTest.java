@@ -82,7 +82,7 @@ class KeyBundleTest {
   void providerRefusesAnUnknownName() {
     assertThatThrownBy(() -> KeyBundle.Provider.fromId("bogus"))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("Unknown key bundle provider: bogus");
+        .hasMessage("Unknown key bundle provider: expected aws-kms or dev");
     assertThatThrownBy(() -> KeyBundle.Provider.fromId("AWS_KMS"))
         .isInstanceOf(IllegalArgumentException.class);
   }
@@ -187,7 +187,7 @@ class KeyBundleTest {
     assertThatThrownBy(
             () -> new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, keyId, Map.of(), new byte[] {1}))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessage("An aws-kms data key needs a KMS key ARN, not " + KeyBundle.shown(keyId));
+        .hasMessage("An aws-kms data key needs a KMS key ARN as keyId");
   }
 
   @Test
@@ -222,13 +222,12 @@ class KeyBundleTest {
   }
 
   @Test
-  void untrustedValuesInErrorsAreEscaped() {
-    assertThatThrownBy(() -> KeyBundle.Provider.fromId("dev\nINFO forged"))
-        .hasMessage("Unknown key bundle provider: dev\\u000aINFO forged");
+  void valuesFromTheFileAreNotQuotedInErrors() {
+    final String secret = "deadbeefsecretdeadbeefsecret";
+    assertThatThrownBy(() -> KeyBundle.Provider.fromId(secret))
+        .hasMessage("Unknown key bundle provider: expected aws-kms or dev");
     assertThatThrownBy(
-            () ->
-                new KeyBundle.Dek(
-                    KeyBundle.Provider.AWS_KMS, "k".repeat(1000), Map.of(), new byte[] {1}))
-        .hasMessage("An aws-kms data key needs a KMS key ARN, not " + "k".repeat(64) + "...");
+            () -> new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, secret, Map.of(), new byte[] {1}))
+        .hasMessageNotContaining(secret);
   }
 }

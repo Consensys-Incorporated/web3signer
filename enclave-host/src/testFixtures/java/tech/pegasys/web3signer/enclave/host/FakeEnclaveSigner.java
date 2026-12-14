@@ -264,17 +264,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       long rejected = 0;
       for (final SealedKey entry : Messages.decodeSealedKeys(request.body())) {
         final Bytes publicKey = Bytes.wrap(entry.pubKey());
-        if (keys.containsKey(publicKey)) {
-          duplicates++;
+        // opened even when held, as the real signer does: a damaged entry is rejected either way
+        final BLSSecretKey secret = open(entry);
+        if (secret == null) {
+          rejected++;
+        } else if (keys.putIfAbsent(publicKey, secret) == null) {
+          loaded++;
         } else {
-          final BLSSecretKey secret = open(entry);
-          if (secret == null) {
-            rejected++;
-          } else if (keys.putIfAbsent(publicKey, secret) == null) {
-            loaded++;
-          } else {
-            duplicates++;
-          }
+          duplicates++;
         }
       }
       return ok(
