@@ -140,7 +140,7 @@ dependencyManagement {
 
     dependency 'tech.pegasys:jblst:0.3.18'
 
-    dependency 'io.rest-assured:rest-assured:6.0.1'
+    dependency 'io.rest-assured:rest-assured:7.0.0'
     dependency 'org.zeroturnaround:zt-exec:1.13.0'
     dependencySet(group: 'org.web3j', version: '6.0.0') {
       entry 'besu'
@@ -176,7 +176,7 @@ dependencyManagement {
 
     dependency 'com.google.cloud:google-cloud-secretmanager:2.97.0'
 
-    dependency 'io.zonky.test.postgres:embedded-postgres-binaries-bom:18.6.0'
+    dependency 'io.zonky.test.postgres:embedded-postgres-binaries-bom:19.0.0'
     dependency 'io.zonky.test:embedded-postgres:2.2.2'
 
     dependency 'net.jodah:failsafe:2.4.4'
