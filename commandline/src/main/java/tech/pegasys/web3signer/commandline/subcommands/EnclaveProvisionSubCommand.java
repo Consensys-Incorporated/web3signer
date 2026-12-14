@@ -74,8 +74,9 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--response-timeout-seconds",
       description =
-          "How long each enclave signer reply may take, for example while it loads a large"
-              + " bundle (default: ${DEFAULT-VALUE}).",
+          "How long the enclave signer may take to load the keys of a large bundle. Every other"
+              + " reply waits at most 40 seconds, whatever this is set to (default:"
+              + " ${DEFAULT-VALUE}).",
       paramLabel = "<SECONDS>")
   private int responseTimeoutSeconds = (int) EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT.toSeconds();
 
