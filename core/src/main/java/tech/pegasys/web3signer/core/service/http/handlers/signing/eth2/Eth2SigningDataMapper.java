@@ -20,6 +20,7 @@ import tech.pegasys.teku.spec.SpecMilestone;
 import tech.pegasys.teku.spec.SpecVersion;
 import tech.pegasys.teku.spec.constants.Domain;
 import tech.pegasys.teku.spec.datastructures.blocks.BeaconBlockHeader;
+import tech.pegasys.web3signer.core.service.http.ArtifactType;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair.ContributionAndProof;
 import tech.pegasys.web3signer.signing.Eth2SigningData;
 import tech.pegasys.web3signer.signing.Eth2SigningData.Attestation;
@@ -33,23 +34,19 @@ import org.apache.tuweni.bytes.Bytes32;
  * Maps an eth2 signing request to what its signing root is computed from. A signer that recomputes
  * the root uses it, so the objects and fork versions match what Teku signs for the handler.
  */
-public class Eth2SigningDataMapper {
+class Eth2SigningDataMapper {
   private final Spec spec;
 
-  public Eth2SigningDataMapper(final Spec spec) {
+  Eth2SigningDataMapper(final Spec spec) {
     this.spec = spec;
   }
 
   @SuppressWarnings("deprecation")
-  public Eth2SigningData map(final Eth2SigningRequestBody body) {
+  Eth2SigningData map(final Eth2SigningRequestBody body) {
     final ForkInfo forkInfo = body.forkInfo();
     return switch (body.type()) {
-      case BLOCK -> {
-        final var header = BeaconBlockHeader.fromBlock(body.block().asInternalBeaconBlock(spec));
-        yield atEpoch(forkInfo, epochAtSlot(header.getSlot()), new BlockHeader(header));
-      }
-      case BLOCK_V2 -> {
-        final var header = blockHeader(body.blockRequest());
+      case BLOCK, BLOCK_V2 -> {
+        final var header = blockHeader(body);
         yield atEpoch(forkInfo, epochAtSlot(header.getSlot()), new BlockHeader(header));
       }
       case ATTESTATION -> {
@@ -176,7 +173,12 @@ public class Eth2SigningDataMapper {
         : forkVersion(forkInfo, exitEpoch);
   }
 
-  private BeaconBlockHeader blockHeader(final BlockRequest blockRequest) {
+  @SuppressWarnings("deprecation")
+  private BeaconBlockHeader blockHeader(final Eth2SigningRequestBody body) {
+    if (body.type() == ArtifactType.BLOCK) {
+      return BeaconBlockHeader.fromBlock(body.block().asInternalBeaconBlock(spec));
+    }
+    final BlockRequest blockRequest = body.blockRequest();
     return switch (blockRequest.getVersion()) {
       case PHASE0, ALTAIR ->
           BeaconBlockHeader.fromBlock(blockRequest.getBeaconBlock().asInternalBeaconBlock(spec));

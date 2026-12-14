@@ -531,7 +531,7 @@ class SignerServerTest {
   }
 
   @Test
-  void theRetiredVersion1SignOpcodeIsUnsupported() throws IOException {
+  void theRetiredSignOpcodeIsUnsupported() throws IOException {
     startServer();
     context.initialized().set(true);
     final Connection connection = connect();

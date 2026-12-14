@@ -96,7 +96,11 @@ class Eth2SigningDataMapperTest {
           List.of(
               SpecMilestone.PHASE0,
               SpecMilestone.ALTAIR,
+              SpecMilestone.BELLATRIX,
+              SpecMilestone.CAPELLA,
               SpecMilestone.DENEB,
+              SpecMilestone.ELECTRA,
+              SpecMilestone.FULU,
               SpecMilestone.GLOAS)) {
         final Spec spec =
             network.equals("minimal")

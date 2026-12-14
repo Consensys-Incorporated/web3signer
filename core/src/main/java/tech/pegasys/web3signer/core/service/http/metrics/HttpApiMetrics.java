@@ -51,24 +51,16 @@ public class HttpApiMetrics {
     // only enclave signers, which are BLS, fail as unavailable
     signerUnavailableCounter =
         keyType == KeyType.BLS
-            ? createSignerUnavailableCounter(metricsSystem)
+            ? metricsSystem.createCounter(
+                Web3SignerMetricCategory.SIGNING,
+                "bls_signer_unavailable_count",
+                "Number of signing requests that failed because the signer could not be reached")
             : NoOpMetricsSystem.NO_OP_COUNTER;
     metricsSystem.createIntegerGauge(
         Web3SignerMetricCategory.SIGNING,
         "signers_loaded_count",
         "Number of keys loaded (combining SECP256k1 and BLS12-381",
         () -> artifactSignerProvider.availableIdentifiers().size());
-  }
-
-  /**
-   * Counts signing requests that failed because the signer could not be reached. Shared by the eth2
-   * and commit-boost signing handlers: the metrics system returns the same counter for each call.
-   */
-  public static Counter createSignerUnavailableCounter(final MetricsSystem metricsSystem) {
-    return metricsSystem.createCounter(
-        Web3SignerMetricCategory.SIGNING,
-        "bls_signer_unavailable_count",
-        "Number of signing requests that failed because the signer could not be reached");
   }
 
   public Counter getMalformedRequestCounter() {

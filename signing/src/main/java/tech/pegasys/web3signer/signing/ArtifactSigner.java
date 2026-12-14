@@ -31,8 +31,8 @@ public interface ArtifactSigner {
   }
 
   /**
-   * Whether {@link #sign(Bytes)} signs any message. False for a signer that signs only typed
-   * requests, so callers that sign raw data, such as commit-boost, leave it out.
+   * Whether {@link #sign(Bytes)} signs any message. False when it always throws {@link
+   * UnsupportedOperationException}.
    */
   default boolean signsAnyMessage() {
     return true;

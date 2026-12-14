@@ -68,13 +68,31 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       final Optional<SlashingProtection> slashingProtection,
       final ObjectMapper objectMapper,
       final Spec eth2Spec) {
+    this(
+        signerProvider,
+        httpMetrics,
+        slashingMetrics,
+        slashingProtection,
+        objectMapper,
+        new Eth2SigningRoots(eth2Spec),
+        new Eth2SigningDataMapper(eth2Spec));
+  }
+
+  Eth2SignForIdentifierHandler(
+      final ArtifactSignerProvider signerProvider,
+      final HttpApiMetrics httpMetrics,
+      final SlashingProtectionMetrics slashingMetrics,
+      final Optional<SlashingProtection> slashingProtection,
+      final ObjectMapper objectMapper,
+      final Eth2SigningRoots signingRoots,
+      final Eth2SigningDataMapper signingDataMapper) {
     this.signerProvider = signerProvider;
     this.httpMetrics = httpMetrics;
     this.slashingMetrics = slashingMetrics;
     this.slashingProtection = slashingProtection;
     this.objectMapper = objectMapper;
-    this.signingRoots = new Eth2SigningRoots(eth2Spec);
-    this.signingDataMapper = new Eth2SigningDataMapper(eth2Spec);
+    this.signingRoots = signingRoots;
+    this.signingDataMapper = signingDataMapper;
   }
 
   @Override
@@ -100,11 +118,13 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       }
 
       final String normalisedIdentifier = normaliseIdentifier(identifier);
+      // the data is built only for a signer that asks for it
+      final Eth2SigningMessage message =
+          new Eth2SigningMessage(signingRoot, () -> signingDataMapper.map(eth2SigningRequestBody));
       if (slashingProtection.isPresent()) {
         handleSigning(
             routingContext,
-            eth2SigningRequestBody,
-            signingRoot,
+            message,
             normalisedIdentifier,
             signature ->
                 signWithSlashingProtection(
@@ -112,8 +132,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       } else {
         handleSigning(
             routingContext,
-            eth2SigningRequestBody,
-            signingRoot,
+            message,
             normalisedIdentifier,
             signature -> respondWithSignature(routingContext, signature));
       }
@@ -122,12 +141,9 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
 
   private void handleSigning(
       final RoutingContext routingContext,
-      final Eth2SigningRequestBody eth2SigningRequestBody,
-      final Bytes signingRoot,
+      final Eth2SigningMessage message,
       final String normalisedIdentifier,
       final Consumer<String> signatureConsumer) {
-    final Eth2SigningMessage message =
-        new Eth2SigningMessage(signingRoot, () -> signingDataMapper.map(eth2SigningRequestBody));
     final Optional<String> signature;
     try {
       signature =

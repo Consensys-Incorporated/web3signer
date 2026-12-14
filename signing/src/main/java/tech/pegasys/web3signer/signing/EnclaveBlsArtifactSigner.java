@@ -27,7 +27,8 @@ import org.apache.tuweni.bytes.Bytes;
  * replaced through Web3Signer.
  */
 public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
-  private final EnclaveSignRequestMapper requestMapper = new EnclaveSignRequestMapper();
+  private static final EnclaveSignRequestMapper REQUEST_MAPPER = new EnclaveSignRequestMapper();
+
   private final EnclaveClient client;
   private final byte[] publicKey;
   private final String identifier;
@@ -54,8 +55,7 @@ public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
   }
 
   /**
-   * Enclave keys sign eth2 messages only. The signing extension and other raw callers get {@link
-   * UnsupportedOperationException}.
+   * Enclave keys sign eth2 messages only.
    *
    * @throws UnsupportedOperationException always
    */
@@ -82,7 +82,7 @@ public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
   public BlsArtifactSignature sign(final Eth2SigningMessage message) {
     final byte[] signature;
     try {
-      signature = client.sign(requestMapper.map(publicKey.clone(), message));
+      signature = client.sign(REQUEST_MAPPER.map(publicKey, message));
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {

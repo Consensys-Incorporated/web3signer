@@ -34,15 +34,17 @@ import io.vertx.ext.web.RoutingContext;
 
 public class CommitBoostPublicKeysHandler implements Handler<RoutingContext> {
   private final ArtifactSignerProvider artifactSignerProvider;
+  private final CommitBoostSignerProvider commitBoostSignerProvider;
   private final ObjectMapper objectMapper = SigningObjectMapperFactory.createObjectMapper();
 
   public CommitBoostPublicKeysHandler(final ArtifactSignerProvider artifactSignerProvider) {
     this.artifactSignerProvider = artifactSignerProvider;
+    this.commitBoostSignerProvider = new CommitBoostSignerProvider(artifactSignerProvider);
   }
 
   @Override
   public void handle(final RoutingContext context) {
-    final PublicKeysResponse publicKeysResponse = toPublicKeysResponse(artifactSignerProvider);
+    final PublicKeysResponse publicKeysResponse = toPublicKeysResponse();
     try {
       final String jsonEncoded = objectMapper.writeValueAsString(publicKeysResponse);
       context.response().putHeader(CONTENT_TYPE, JSON_UTF_8).end(jsonEncoded);
@@ -52,12 +54,11 @@ public class CommitBoostPublicKeysHandler implements Handler<RoutingContext> {
     }
   }
 
-  private PublicKeysResponse toPublicKeysResponse(final ArtifactSignerProvider provider) {
+  private PublicKeysResponse toPublicKeysResponse() {
     return new PublicKeysResponse(
-        new CommitBoostSignerProvider(provider)
-            .consensusIdentifiers().stream()
-                .map(consensusPubKey -> toPublicKeyMappings(provider, consensusPubKey))
-                .collect(Collectors.toList()));
+        commitBoostSignerProvider.consensusIdentifiers().stream()
+            .map(consensusPubKey -> toPublicKeyMappings(artifactSignerProvider, consensusPubKey))
+            .collect(Collectors.toList()));
   }
 
   private static PublicKeyMappings toPublicKeyMappings(

@@ -58,15 +58,16 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
       return;
     }
 
-    final Bytes payload = Bytes.wrap(body.getBytes(UTF_8));
-    final Optional<String> signature;
-    try {
-      signature = signerForIdentifier.sign(identifier, payload);
-    } catch (final UnsupportedOperationException e) {
-      // enclave keys sign typed eth2 requests only, not this payload
-      routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));
+    // an enclave key signs typed eth2 requests only, not this payload
+    if (!signerForIdentifier.signsAnyMessage(identifier)) {
+      routingContext.fail(
+          BAD_REQUEST,
+          new ErrorResponseException("This key signs typed eth2 signing requests only"));
       return;
     }
+
+    final Bytes payload = Bytes.wrap(body.getBytes(UTF_8));
+    final Optional<String> signature = signerForIdentifier.sign(identifier, payload);
     signature.ifPresentOrElse(
         blsSigHex -> respondWithSignature(routingContext, payload, blsSigHex),
         () -> routingContext.fail(NOT_FOUND, new ErrorResponseException("Identifier not found.")));

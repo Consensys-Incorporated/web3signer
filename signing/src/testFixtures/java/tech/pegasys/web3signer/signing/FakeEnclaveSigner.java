@@ -138,7 +138,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   }
 
   /**
-   * Holds every later {@code SIGN} without answering until {@link #releaseSigning}. Forgets the
+   * Holds every later signing request without answering until {@link #releaseSigning}. Forgets the
    * requests held before, so {@link #awaitHeldSign} waits for one held from now on.
    */
   public void holdSigning() {
@@ -146,14 +146,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     signingRelease = new CountDownLatch(1);
   }
 
-  /** Waits until a {@code SIGN} is being held, and throws if none is within 5 s. */
+  /** Waits until a signing request is being held, and throws if none is within 5 s. */
   public void awaitHeldSign() throws InterruptedException {
     if (!heldSigns.tryAcquire(5, TimeUnit.SECONDS)) {
-      throw new IllegalStateException("No SIGN was held within 5 s");
+      throw new IllegalStateException("No signing request was held within 5 s");
     }
   }
 
-  /** Answers the held {@code SIGN} requests, and every later one at once. */
+  /** Answers the held signing requests, and every later one at once. */
   public void releaseSigning() {
     final CountDownLatch release = signingRelease;
     signingRelease = null;
@@ -193,8 +193,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       throw new IllegalArgumentException("LOAD_KEYS needs at least one key");
     }
     for (final BLSKeyPair key : newKeys) {
-      final Bytes publicKey = key.getPublicKey().toBytesCompressed();
-      if (byPublicKey.putIfAbsent(publicKey, key) == null) {
+      if (byPublicKey.putIfAbsent(key.getPublicKey().toBytesCompressed(), key) == null) {
         keys.add(key);
       }
     }
@@ -359,7 +358,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /**
    * Stops listening and drops every open connection, like a stopped enclave. Releases any held
-   * {@code SIGN} first.
+   * signing request first.
    */
   @Override
   public void close() {

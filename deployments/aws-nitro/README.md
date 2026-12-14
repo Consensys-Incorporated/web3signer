@@ -490,8 +490,8 @@ keys.
 
 Web3Signer sends validator registrations and builder authorisations with the network's genesis
 fork version, and deposits with the genesis fork version in the deposit itself. All three use a
-zero genesis validators root. The enclave signs with the fork version and genesis validators root
-it is sent, and does not check the fee recipients in validator registrations and proposer
+zero genesis validators root, whatever the request carries. The enclave signs with the fork
+version it is sent, and does not check the fee recipients in validator registrations and proposer
 preferences yet.
 
 ### Switch to a new enclave image

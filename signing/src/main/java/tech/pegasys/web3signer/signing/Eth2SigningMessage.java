@@ -14,7 +14,6 @@ package tech.pegasys.web3signer.signing;
 
 import java.util.function.Supplier;
 
-import com.google.common.base.Suppliers;
 import org.apache.tuweni.bytes.Bytes;
 
 /** An eth2 message to sign: its signing root, and what the root was computed from. */
@@ -24,12 +23,12 @@ public class Eth2SigningMessage {
 
   /**
    * @param signingRoot The signing root.
-   * @param data What the root was computed from; called at most once, and only for a signer that
-   *     needs it, because building it hashes the signed object again.
+   * @param data What the root was computed from; called only for a signer that needs it, because
+   *     building it hashes the signed object again.
    */
   public Eth2SigningMessage(final Bytes signingRoot, final Supplier<Eth2SigningData> data) {
     this.signingRoot = signingRoot;
-    this.data = Suppliers.memoize(data::get);
+    this.data = data;
   }
 
   public Bytes signingRoot() {
