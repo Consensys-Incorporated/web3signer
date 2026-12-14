@@ -372,6 +372,55 @@ class DefaultArtifactSignerProviderTest {
     assertThat(removedCaptures.get(3)).isEmpty();
   }
 
+  @Test
+  void addedKeysOfFailedCallbacksAreGivenAsRemovedOnceGone() throws Exception {
+    final String publicKey3 = "0x" + "ab".repeat(48);
+    final ArtifactSigner mockSigner1 = mock(ArtifactSigner.class);
+    when(mockSigner1.getIdentifier()).thenReturn(PUBLIC_KEY1);
+    final ArtifactSigner mockSigner2 = mock(ArtifactSigner.class);
+    when(mockSigner2.getIdentifier()).thenReturn(PUBLIC_KEY2);
+    final ArtifactSigner mockSigner3 = mock(ArtifactSigner.class);
+    when(mockSigner3.getIdentifier()).thenReturn(publicKey3);
+
+    final List<Set<String>> addedCaptures = new ArrayList<>();
+    final List<Set<String>> removedCaptures = new ArrayList<>();
+    final AtomicBoolean fail = new AtomicBoolean();
+    final BiConsumer<Set<String>, Set<String>> callback =
+        (added, removed) -> {
+          addedCaptures.add(Set.copyOf(added));
+          removedCaptures.add(Set.copyOf(removed));
+          if (fail.get()) {
+            throw new IllegalStateException("slashing protection database unavailable");
+          }
+        };
+
+    final AtomicReference<List<ArtifactSigner>> signersRef =
+        new AtomicReference<>(List.of(mockSigner1));
+    signerProvider =
+        new DefaultArtifactSignerProvider(
+            () -> MappedResults.newInstance(signersRef.get(), 0),
+            Optional.of(callback),
+            Optional.empty());
+    signerProvider.load().get();
+
+    // the callback may register the added key before it fails, twice in a row
+    fail.set(true);
+    signersRef.set(List.of(mockSigner2));
+    assertThatThrownBy(() -> signerProvider.load().get()).isInstanceOf(ExecutionException.class);
+    signersRef.set(List.of(mockSigner3));
+    assertThatThrownBy(() -> signerProvider.load().get()).isInstanceOf(ExecutionException.class);
+
+    fail.set(false);
+    signersRef.set(List.of(mockSigner1));
+    signerProvider.load().get();
+    assertThat(addedCaptures.get(3)).isEmpty();
+    assertThat(removedCaptures.get(3)).containsExactlyInAnyOrder(PUBLIC_KEY2, publicKey3);
+
+    signerProvider.load().get();
+    assertThat(addedCaptures.get(4)).isEmpty();
+    assertThat(removedCaptures.get(4)).isEmpty();
+  }
+
   private List<BLSKeyPair> randomBLSV4Keystores(final String identifier) throws IOException {
     final Path v4Dir =
         Files.createDirectories(

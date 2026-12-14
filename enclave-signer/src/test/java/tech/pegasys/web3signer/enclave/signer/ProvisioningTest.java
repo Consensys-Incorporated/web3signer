@@ -683,6 +683,10 @@ class ProvisioningTest {
           .isEqualTo(new KeyLoadCounts(1, 1, 1));
     }
     assertThat(client.publicKeys()).hasSize(2);
+    // clearing the duplicate in the same request must leave the key opened before it intact
+    final Bytes root = Bytes.random(32);
+    assertThat(Bytes.wrap(client.sign(publicKey(keys.get(1)), root.toArrayUnsafe())))
+        .isEqualTo(BLS.sign(keys.get(1).getSecretKey(), root).toBytesCompressed());
   }
 
   /** {@code entry} with a bit of its GCM tag flipped. */

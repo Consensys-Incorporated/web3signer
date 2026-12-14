@@ -87,11 +87,10 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
   private record SignerState(
       Map<String, ArtifactSigner> signers, Map<String, Set<ArtifactSigner>> proxySigners) {}
 
-  // the signers the post-loading callback has accepted, as of its last success, plus those added
-  // and minus those removed one at a time since; the callback is given the changes against these,
-  // so that the keys of a failed callback are given again at the next load. Used on the executor
-  // only
+  // the callback gets its changes against these, so a failed callback gets them again next load
   private Set<String> acceptedIdentifiers = new HashSet<>();
+  // added keys of failed callbacks: they may be registered, so they are reported once removed
+  private final Set<String> unconfirmedIdentifiers = new HashSet<>();
 
   private final ExecutorService executorService =
       Executors.newSingleThreadExecutor(
@@ -225,10 +224,13 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
                 addedKeys.removeAll(acceptedIdentifiers);
 
                 final Set<String> removedKeys = new HashSet<>(acceptedIdentifiers);
+                removedKeys.addAll(unconfirmedIdentifiers);
                 removedKeys.removeAll(loadedKeys);
 
+                unconfirmedIdentifiers.addAll(addedKeys);
                 callback.accept(addedKeys, removedKeys);
                 acceptedIdentifiers = new HashSet<>(loadedKeys);
+                unconfirmedIdentifiers.clear();
               });
 
           LOG.info("Total signers (keys) currently loaded in memory: {}", state.signers.size());
@@ -327,6 +329,7 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
           this.state = new SignerState(Map.copyOf(newSigners), Map.copyOf(newProxySigners));
 
           acceptedIdentifiers.remove(identifier);
+          unconfirmedIdentifiers.remove(identifier);
           LOG.info("Removed signer with identifier '{}'", identifier);
           return null;
         });

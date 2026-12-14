@@ -3,7 +3,7 @@
 ## Unreleased
 ### Security
 - Enclave signer: `web3signer enclave provision` sends a fresh nonce with each request for the enclave's evidence and refuses an attestation document that does not carry it, so it no longer asks AWS KMS for the data key with evidence from an earlier request. [#1359][PR_1359]
-- Enclave signer: key bundle errors from the `web3signer enclave` subcommands no longer quote content from the file, and at `--logging=DEBUG` the AWS SDK's request signers no longer log the AWS session token. [#1372][PR_1372]
+- Enclave signer: the `web3signer enclave` subcommands no longer quote content from the file in key bundle errors, and no longer log the AWS session token at `--logging=DEBUG`. [#1372][PR_1372]
 
 ### Upcoming Breaking Changes
 
@@ -12,7 +12,7 @@
 
 ### Bugs Fixed
 - Enclave signer: the enclave opens every key entry it is given, also of keys it already holds, so `web3signer enclave provision` reports a damaged entry of a held key as rejected instead of as a duplicate, and blames the data key only when no entry opened. [#1372][PR_1372]
-- Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`, `EINTR`) is treated as transient and retried, rather than as a permanent configuration error. [#1372][PR_1372]
+- Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`) is treated as transient and retried, rather than as a permanent configuration error. [#1372][PR_1372]
 - Validators whose slashing protection registration failed during a key reload (for example while the database was briefly unavailable) are registered again at the next reload, instead of failing to sign with 'Unregistered validator'. [#1373][PR_1373]
 - Enclave signer: `web3signer enclave provision` no longer gives up on a slow key load after 30 s; `--response-timeout-seconds` now defaults to 310 s, and every other request to the enclave waits at most 40 s. [#1374][PR_1374]
 
