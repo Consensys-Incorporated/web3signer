@@ -84,14 +84,13 @@ final class Vsock {
    * Whether a connect that failed with {@code errno} may succeed later: {@code ECONNREFUSED} when
    * nothing listens on the port yet, {@code ETIMEDOUT} when no enclave runs at that CID yet, {@code
    * ECONNRESET}, and a local shortage that clears by itself: {@code EMFILE}, {@code ENFILE}, {@code
-   * ENOBUFS}, {@code ENOMEM}, {@code EAGAIN} and {@code EINTR}. Not {@code ENODEV}, {@code
-   * ENETUNREACH}, {@code EAFNOSUPPORT}, {@code EACCES} or {@code EPERM}: the driver, the transport
-   * or the permission is missing.
+   * ENOBUFS}, {@code ENOMEM} and {@code EAGAIN}. Not {@code EINTR}: {@link #invoke} repeats the
+   * call. Not {@code ENODEV}, {@code ENETUNREACH}, {@code EAFNOSUPPORT}, {@code EACCES} or {@code
+   * EPERM}: the driver, the transport or the permission is missing.
    */
   static boolean mayConnectLater(final int errno) {
     return switch (errno) {
-      case ECONNREFUSED, ETIMEDOUT, ECONNRESET, EMFILE, ENFILE, ENOBUFS, ENOMEM, EAGAIN, EINTR ->
-          true;
+      case ECONNREFUSED, ETIMEDOUT, ECONNRESET, EMFILE, ENFILE, ENOBUFS, ENOMEM, EAGAIN -> true;
       default -> false;
     };
   }

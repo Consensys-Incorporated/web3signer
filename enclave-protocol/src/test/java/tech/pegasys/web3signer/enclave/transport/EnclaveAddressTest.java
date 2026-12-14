@@ -161,8 +161,8 @@ class EnclaveAddressTest {
   }
 
   @ParameterizedTest
-  // EMFILE, ENFILE, ENOBUFS, ENOMEM, EAGAIN, EINTR: local shortages that clear without any change
-  @ValueSource(ints = {24, 23, 105, 12, 11, 4})
+  // EMFILE, ENFILE, ENOBUFS, ENOMEM, EAGAIN: local shortages that clear without any change
+  @ValueSource(ints = {24, 23, 105, 12, 11})
   void aVsockConnectThatRanOutOfLocalResourcesMaySucceedLater(final int errno) {
     assertThat(EnclaveAddress.mayConnectLater(new Vsock.ErrnoException("connect", errno))).isTrue();
   }

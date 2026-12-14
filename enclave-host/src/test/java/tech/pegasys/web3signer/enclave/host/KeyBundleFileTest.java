@@ -325,21 +325,21 @@ class KeyBundleFileTest {
         "version 1.0 | 1.0 | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
         "version null | null | \"dev\" | {} | 0x010203 | Unsupported key bundle version: not an integer",
         "provider null | 1 | null | {} | 0x010203"
-            + " | Key bundle is not valid at `dek.provider`:",
+            + " | Key bundle is not valid at `dek.provider`: missing, null or of the wrong type",
         "unknown provider | 1 | \"bogus\" | {} | 0x010203 | Unknown key bundle provider: expected",
         "empty wrapped key | 1 | \"dev\" | {} | '' | The wrapped data key is empty",
         "dev with a context | 1 | \"dev\" | {\"a\":\"b\"} | 0x010203"
             + " | A dev data key needs keyId dev and an empty encryption context",
         "context as an array | 1 | \"dev\" | [\"a\"] | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext`:",
+            + " | Key bundle is not valid at `dek.encryptionContext`: missing, null or of the wrong type",
         "context as a string | 1 | \"dev\" | \"a\" | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext`:",
+            + " | Key bundle is not valid at `dek.encryptionContext`: missing, null or of the wrong type",
         "context object value | 1 | \"dev\" | {\"a\":{}} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.?`:",
+            + " | Key bundle is not valid at `dek.encryptionContext.?`: missing, null or of the wrong type",
         "context number value | 1 | \"dev\" | {\"a\":12} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.?`:",
+            + " | Key bundle is not valid at `dek.encryptionContext.?`: missing, null or of the wrong type",
         "context null value | 1 | \"dev\" | {\"a\":null} | 0x010203"
-            + " | Key bundle is not valid at `dek.encryptionContext.?`:",
+            + " | Key bundle is not valid at `dek.encryptionContext.?`: missing, null or of the wrong type",
       })
   void looseFieldsAreRefused(
       final String name,
@@ -400,7 +400,8 @@ class KeyBundleFileTest {
         bundle("1", dek("\"aws-kms\",\"provider\":\"dev\"", "{}", "0x010203"), KEY, "");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at line 1, column ");
+        .hasMessageStartingWith("Key bundle is not valid at line 1, column ")
+        .hasMessageEndingWith(": " + TWICE);
   }
 
   @Test
@@ -408,7 +409,8 @@ class KeyBundleFileTest {
     final String json = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, " {");
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith("Key bundle is not valid at line 1, column ");
+        .hasMessageStartingWith("Key bundle is not valid at line 1, column ")
+        .hasMessageEndingWith(": " + TWICE);
   }
 
   @Test
@@ -419,59 +421,83 @@ class KeyBundleFileTest {
         .hasMessage("Key bundle holds public key 0x" + "01".repeat(48) + " more than once");
   }
 
+  private static final String WRONG_TYPE = "missing, null or of the wrong type";
+  private static final String TWICE = "a field given twice, or content after the bundle";
+
   private static final String BASELINE = bundle("1", dek("\"dev\"", "{}", "0x010203"), KEY, "");
 
   static Stream<Arguments> otherLooseInput() {
     return Stream.of(
         refused(
-            "provider as a float", "\"provider\":\"dev\"", "\"provider\":1.5", "`dek.provider`"),
+            "provider as a float",
+            "\"provider\":\"dev\"",
+            "\"provider\":1.5",
+            "`dek.provider`",
+            WRONG_TYPE),
         refused(
-            "provider as a boolean", "\"provider\":\"dev\"", "\"provider\":true", "`dek.provider`"),
-        refused("keyId missing", "\"keyId\":\"dev\",", "", "`dek.keyId`"),
-        refused("keyId null", "\"keyId\":\"dev\"", "\"keyId\":null", "`dek.keyId`"),
-        refused("keyId as a number", "\"keyId\":\"dev\"", "\"keyId\":7", "`dek.keyId`"),
+            "provider as a boolean",
+            "\"provider\":\"dev\"",
+            "\"provider\":true",
+            "`dek.provider`",
+            WRONG_TYPE),
+        refused("keyId missing", "\"keyId\":\"dev\",", "", "`dek.keyId`", WRONG_TYPE),
+        refused("keyId null", "\"keyId\":\"dev\"", "\"keyId\":null", "`dek.keyId`", WRONG_TYPE),
+        refused("keyId as a number", "\"keyId\":\"dev\"", "\"keyId\":7", "`dek.keyId`", WRONG_TYPE),
         refused(
             "pubkey null",
             "\"pubkey\":\"0x" + "01".repeat(48) + "\"",
             "\"pubkey\":null",
-            "`keys.0.pubkey`"),
+            "`keys.0.pubkey`",
+            WRONG_TYPE),
         refused(
             "nonce null",
             "\"nonce\":\"0x" + "02".repeat(12) + "\"",
             "\"nonce\":null",
-            "`keys.0.nonce`"),
+            "`keys.0.nonce`",
+            WRONG_TYPE),
         refused(
             "ciphertext null",
             "\"ciphertext\":\"0x" + "03".repeat(48) + "\"",
             "\"ciphertext\":null",
-            "`keys.0.ciphertext`"),
-        refused("keys as an object", "\"keys\":[" + KEY + "]", "\"keys\":{}", "`keys`"),
-        refused("keys as a string", "\"keys\":[" + KEY + "]", "\"keys\":\"\"", "`keys`"),
+            "`keys.0.ciphertext`",
+            WRONG_TYPE),
+        refused("keys as an object", "\"keys\":[" + KEY + "]", "\"keys\":{}", "`keys`", WRONG_TYPE),
+        refused(
+            "keys as a string", "\"keys\":[" + KEY + "]", "\"keys\":\"\"", "`keys`", WRONG_TYPE),
         refused(
             "duplicate top-level field",
             "{\"version\":1,",
             "{\"version\":1,\"version\":1,",
-            "line 1"),
+            "line 1",
+            TWICE),
         refused(
             "duplicate context field",
             "\"encryptionContext\":{}",
             "\"encryptionContext\":{\"a\":\"b\",\"a\":\"c\"}",
-            "line 1"));
+            "line 1",
+            TWICE));
   }
 
   private static Arguments refused(
-      final String name, final String from, final String to, final String where) {
+      final String name,
+      final String from,
+      final String to,
+      final String where,
+      final String what) {
     assertThat(BASELINE).contains(from);
-    return Arguments.of(name, BASELINE.replace(from, to), "Key bundle is not valid at " + where);
+    return Arguments.of(
+        name, BASELINE.replace(from, to), "Key bundle is not valid at " + where, ": " + what);
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("otherLooseInput")
-  void otherLooseInputIsRefused(final String name, final String json, final String prefix) {
+  void otherLooseInputIsRefused(
+      final String name, final String json, final String prefix, final String suffix) {
     assertThatThrownBy(() -> KeyBundleFile.fromJson(json))
         .as(name)
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageStartingWith(prefix);
+        .hasMessageStartingWith(prefix)
+        .hasMessageEndingWith(suffix);
   }
 
   @Test
