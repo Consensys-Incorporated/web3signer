@@ -19,6 +19,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static tech.pegasys.web3signer.core.service.http.handlers.ContentTypes.TEXT_PLAIN_UTF_8;
+import static tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.Eth2SignForIdentifierHandler.NOT_FOUND;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.spec.Spec;
@@ -26,6 +27,7 @@ import tech.pegasys.teku.spec.TestSpecFactory;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
+import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.BlsArtifactSigner;
 import tech.pegasys.web3signer.signing.KeyType;
@@ -82,5 +84,29 @@ class Eth2SignForIdentifierHandlerTest {
     verify(context.response().putHeader(CONTENT_TYPE, (CharSequence) TEXT_PLAIN_UTF_8))
         .end(signer.sign(signingRoot).asHex());
     verifyNoInteractions(signingInputsMapper);
+  }
+
+  @Test
+  void aKeyThatDoesNotSignEth2MessagesIsNotFound() {
+    final String identifier = "0x" + "ab".repeat(48);
+    final ArtifactSigner signer = mock(ArtifactSigner.class);
+    final ArtifactSignerProvider provider = mock(ArtifactSignerProvider.class);
+    when(provider.getSigner(identifier)).thenReturn(Optional.of(signer));
+    final RoutingContext context = mock(RoutingContext.class, RETURNS_DEEP_STUBS);
+    when(context.pathParam("identifier")).thenReturn(identifier);
+    when(context.body().asString()).thenReturn(RANDAO_REVEAL);
+
+    new Eth2SignForIdentifierHandler(
+            provider,
+            new HttpApiMetrics(new NoOpMetricsSystem(), KeyType.BLS, provider),
+            new SlashingProtectionMetrics(new NoOpMetricsSystem()),
+            Optional.empty(),
+            objectMapper,
+            new Eth2SigningRoots(spec),
+            mock(Eth2SigningInputsMapper.class))
+        .handle(context);
+
+    verify(context).fail(NOT_FOUND);
+    verifyNoInteractions(signer);
   }
 }

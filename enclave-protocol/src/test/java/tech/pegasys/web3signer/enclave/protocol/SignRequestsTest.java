@@ -106,6 +106,18 @@ class SignRequestsTest {
   }
 
   @Test
+  void bodyOfAnotherSizeIsMalformedEvenWithAnUnknownType() {
+    final byte[] body = SignRequests.encode(objectRoot(SignType.DEPOSIT));
+    body[TYPE_OFFSET] = 0;
+    for (final byte[] bad :
+        List.of(Arrays.copyOf(body, body.length + 1), Arrays.copyOf(body, body.length - 1))) {
+      assertThatThrownBy(() -> SignRequests.decode(Protocol.SIGN_OBJECT_ROOT, bad))
+          .isInstanceOf(IOException.class)
+          .isNotInstanceOf(UnsupportedSignTypeException.class);
+    }
+  }
+
+  @Test
   void everyFieldSizeIsChecked() {
     final byte[] key = new byte[48];
     final byte[] fork = new byte[4];

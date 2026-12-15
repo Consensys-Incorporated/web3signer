@@ -197,7 +197,12 @@ class TlsConnectionTest {
     final ObservedConnection raw = new ObservedConnection(connectRaw());
     try (Pair pair = connect(PKI.clientContext(), raw)) {
       raw.corruptNextWrite = true;
-      Frames.write(pair.client(), new Frame(1, Protocol.SIGN_OBJECT_ROOT, new byte[80]));
+      Frames.write(
+          pair.client(),
+          new Frame(
+              1,
+              Protocol.SIGN_OBJECT_ROOT,
+              new byte[Protocol.maxRequestBodySize(Protocol.SIGN_OBJECT_ROOT)]));
       assertThatThrownBy(() -> Frames.readResponse(pair.server())).isInstanceOf(SSLException.class);
       // not the clean end of the stream that the closed engine would give
       assertThatThrownBy(() -> pair.server().read(new byte[1], 0, 1))

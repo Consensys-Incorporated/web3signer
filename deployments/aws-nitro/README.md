@@ -581,8 +581,8 @@ Signing stops between steps 1 and 2, so do them together. Web3Signer still loads
 reports the enclave up, but every signature with an enclave key answers 500 and Web3Signer logs
 `UNSUPPORTED`. Key bundles keep their format, so the keys do not need sealing again. To go back
 before step 3, put back both the old enclave image (`sudo cp "$EIF.old" "$EIF"`, then restart
-`web3signer-enclave`) and the previous distribution: the old image alone still answers 500 to the
-new Web3Signer.
+`web3signer-enclave`) and the previous distribution, then `sudo systemctl restart web3signer`: the
+old image alone still answers 500 to the new Web3Signer.
 
 Any other release upgrades as for any Web3Signer: download and check the new release's
 distribution as in step 2, install it into an empty `/opt/web3signer`, apply new database

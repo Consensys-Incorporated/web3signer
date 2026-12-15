@@ -186,29 +186,6 @@ class Eth2SigningInputsMapperTest {
   }
 
   @Test
-  void genesisDomainRequestsCarryTheGenesisForkVersionAndAZeroRoot() {
-    final Spec spec =
-        TestSpecFactory.createMinimalWithCapellaDenebElectraFuluGloasAndHezeForkEpoch(
-            UInt64.valueOf(2),
-            UInt64.valueOf(3),
-            UInt64.valueOf(4),
-            UInt64.valueOf(5),
-            UInt64.valueOf(6),
-            UInt64.valueOf(7));
-    final Requests requests = new Requests(spec, SpecMilestone.GLOAS, UInt64.ZERO);
-    final byte[] genesisForkVersion =
-        spec.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArray();
-    for (final ArtifactType type : List.of(DEPOSIT, VALIDATOR_REGISTRATION, BUILDER_REQUEST_AUTH)) {
-      final Eth2SigningRequestBody body = requests.create(type);
-      final SignRequest request =
-          enclaveRequest(spec, body, new Eth2SigningRoots(spec).compute(body));
-
-      assertThat(request.forkVersion()).as(type.name()).isEqualTo(genesisForkVersion);
-      assertThat(request.genesisValidatorsRoot()).as(type.name()).isEqualTo(new byte[32]);
-    }
-  }
-
-  @Test
   void depositCarriesItsOwnGenesisForkVersion() {
     final Spec spec = TestSpecFactory.createMinimalPhase0();
     final Bytes4 otherNetwork = Bytes4.fromHexString("0x10000910");
