@@ -47,6 +47,8 @@ class ConnectionHandlerTest {
   private static final class ScriptedConnection implements Connection {
     private final ByteArrayInputStream in;
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    // runs before each write, as a peer that is slow to read
+    private Runnable beforeWrite = () -> {};
 
     ScriptedConnection(final Frame... requests) throws IOException {
       final ByteArrayOutputStream script = new ByteArrayOutputStream();
@@ -78,6 +80,7 @@ class ConnectionHandlerTest {
 
     @Override
     public void write(final byte[] buffer, final int offset, final int length) {
+      beforeWrite.run();
       out.write(buffer, offset, length);
     }
 
@@ -242,5 +245,20 @@ class ConnectionHandlerTest {
     clock.addAndGet(Duration.ofHours(1).toNanos());
     watchdog.check();
     assertThat(halts).isEmpty();
+  }
+
+  @Test
+  void aPeerThatDoesNotReadDoesNotHaltTheSigner() throws IOException {
+    final SignerContext context = context(new DevEvidenceProvider());
+    final ScriptedConnection connection =
+        new ScriptedConnection(new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest()));
+    connection.beforeWrite =
+        () -> {
+          clock.addAndGet(Duration.ofMinutes(10).toNanos());
+          watchdog.check();
+        };
+    serve(context, false, connection);
+    assertThat(halts).isEmpty();
+    assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
   }
 }
