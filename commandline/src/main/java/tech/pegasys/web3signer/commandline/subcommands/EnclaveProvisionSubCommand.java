@@ -19,7 +19,6 @@ import tech.pegasys.web3signer.enclave.host.KeyProvisioner;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
-import tech.pegasys.web3signer.signing.config.EnclavePublicKeyFile;
 import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
 
 import java.io.IOException;
@@ -34,7 +33,8 @@ import picocli.CommandLine.Option;
     name = "provision",
     description =
         "Load a key bundle into a running enclave signer: get the enclave's evidence, release"
-            + " the data key to it, load the keys. Additive.")
+            + " the data key to it, load the keys. Additive. Web3Signer provisions the enclave"
+            + " signer itself (--Xenclave-signer-bundle-file); this command is for troubleshooting.")
 public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
 
   @Option(
@@ -62,14 +62,6 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
       description = "File whose first line is the password of the TLS keystore.",
       paramLabel = "<FILE>")
   private Path tlsKeyStorePasswordFile;
-
-  @Option(
-      names = "--enclave-public-key-file",
-      description =
-          "Where to write the enclave signer's TLS public key for Web3Signer"
-              + " (`--Xenclave-signer-public-key-file`).",
-      paramLabel = "<FILE>")
-  private Path enclavePublicKeyFile;
 
   @Option(
       names = "--dev-master-key-file",
@@ -117,7 +109,6 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
     required(bundle, "--bundle=<FILE>");
     required(tlsKeyStoreFile, "--tls-keystore-file=<FILE>");
     required(tlsKeyStorePasswordFile, "--tls-keystore-password-file=<FILE>");
-    required(enclavePublicKeyFile, "--enclave-public-key-file=<FILE>");
     final Duration wait = seconds(waitSeconds, "--wait-seconds", 0);
     final Duration responseTimeout =
         seconds(responseTimeoutSeconds, "--response-timeout-seconds", 1);
@@ -137,23 +128,19 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
                 enclaveAddress, tls, new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
       final KeyProvisioner.Result result =
           new KeyProvisioner(broker, client, options).provision(keyBundle);
-      // only once every key is in: a failed provisioning leaves the file as it was
-      EnclavePublicKeyFile.write(enclavePublicKeyFile, result.enclavePublicKey());
       final String held =
           result.enclaveKeyCount().isPresent()
               ? "the enclave holds " + result.enclaveKeyCount().getAsLong() + " keys"
               : "the enclave did not report its key count";
       out()
           .printf(
-              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; %s; the enclave's TLS"
-                  + " public key is in %s%n",
+              "Provisioned %s: %d loaded, %d duplicates, %d rejected of %d; %s%n",
               bundle,
               result.counts().loaded(),
               result.counts().duplicates(),
               result.counts().rejected(),
               keyBundle.keys().size(),
-              held,
-              enclavePublicKeyFile);
+              held);
       return 0;
     }
   }

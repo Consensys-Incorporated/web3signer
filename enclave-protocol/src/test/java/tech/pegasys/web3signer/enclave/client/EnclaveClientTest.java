@@ -219,6 +219,67 @@ class EnclaveClientTest {
   }
 
   @Test
+  void retiredIdleConnectionsAreClosedAndNotReused() throws IOException {
+    final ScriptedTcpServer server = answeringServer(0);
+    final EnclaveClient client =
+        client(server, new EnclaveClient.Options(4, Duration.ofSeconds(5)));
+    assertThat(client.sign(PUBLIC_KEY, root(1))).isEqualTo(signature(1));
+
+    client.retireConnections();
+
+    assertThat(client.sign(PUBLIC_KEY, root(2))).isEqualTo(signature(2));
+    assertThat(client.sign(PUBLIC_KEY, root(3))).isEqualTo(signature(3));
+    assertThat(server.connectionCount()).isEqualTo(2);
+  }
+
+  @Test
+  void aConnectionInUseWhenRetiredIsClosedInsteadOfReused() throws Exception {
+    final CountDownLatch received = new CountDownLatch(1);
+    final CountDownLatch answer = new CountDownLatch(1);
+    final CountDownLatch firstClosed = new CountDownLatch(1);
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              if (index == 0) {
+                final Frame request = self.read(connection);
+                received.countDown();
+                try {
+                  answer.await();
+                } catch (final InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                ScriptedTcpServer.respondToSign(connection, request);
+                try {
+                  self.read(connection);
+                } catch (final IOException e) {
+                  firstClosed.countDown();
+                }
+                return;
+              }
+              while (true) {
+                ScriptedTcpServer.respondToSign(connection, self.read(connection));
+              }
+            });
+    resources.add(answer::countDown);
+    final EnclaveClient client =
+        client(server, new EnclaveClient.Options(4, Duration.ofSeconds(5)));
+    final ExecutorService executor = Executors.newSingleThreadExecutor();
+    resources.add(executor::shutdownNow);
+    final Future<byte[]> inFlight = executor.submit(() -> client.sign(PUBLIC_KEY, root(1)));
+    assertThat(received.await(5, TimeUnit.SECONDS)).isTrue();
+
+    client.retireConnections();
+    answer.countDown();
+
+    assertThat(inFlight.get(5, TimeUnit.SECONDS)).isEqualTo(signature(1));
+    // closed once its request is over, not put back in the pool
+    assertThat(firstClosed.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(client.sign(PUBLIC_KEY, root(2))).isEqualTo(signature(2));
+    assertThat(server.connectionCount()).isEqualTo(2);
+  }
+
+  @Test
   void typedSignSendsTheRequestOpcode() throws IOException {
     final ScriptedTcpServer server = answeringServer(0);
     final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);

@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
+import tech.pegasys.web3signer.signing.config.PinnedEnclaveKey;
 
 import java.io.Closeable;
 import java.time.Duration;
@@ -82,26 +83,28 @@ public class BlsEnclaveBulkLoader implements Closeable {
   private final EnclaveAddress address;
   private final EnclaveClient client;
   private final EnclaveClient statusClient;
+  private final PinnedEnclaveKey pinned;
   // null until a load succeeds
   private volatile Load lastLoad;
 
   /**
-   * Creates the clients without connecting; connections are opened on demand.
+   * Creates the clients without connecting; connections are opened on demand, and accept only the
+   * enclave key that {@code pinned} holds at the time of their handshake.
    *
    * @throws IllegalArgumentException when the enclave signer address is invalid, the max
    *     connections are fewer than 2 or {@link Protocol#MAX_CONNECTIONS} or more, the request
    *     timeout is under 1 ms, or the TLS keystore does not load
    */
-  public BlsEnclaveBulkLoader(final EnclaveSignerParameters parameters) {
+  public BlsEnclaveBulkLoader(
+      final EnclaveSignerParameters parameters, final PinnedEnclaveKey pinned) {
     address = EnclaveAddress.parseConnect(parameters.getAddress());
     parameters.validateMaxConnections();
     parameters.validateRequestTimeout();
-    // the enclave key is read from its file at every handshake, so the file may come later
+    this.pinned = pinned;
+    // the pin is looked up at every handshake, so provisioning may come later
     final SSLContext tls =
         EnclaveTlsContexts.webSigner(
-            parameters.getTlsKeyStoreFile(),
-            parameters.getTlsKeyStorePasswordFile(),
-            parameters.getEnclavePublicKeyFile());
+            parameters.getTlsKeyStoreFile(), parameters.getTlsKeyStorePasswordFile(), pinned);
     client =
         EnclaveClient.create(
             address,
@@ -139,27 +142,44 @@ public class BlsEnclaveBulkLoader implements Closeable {
     } catch (final RuntimeException e) {
       throw new SignerUnavailableException(e);
     }
-    return new EnclaveSignerStatus(status.keyCount(), status.bootId(), compare(load, status));
+    return new EnclaveSignerStatus(
+        status.keyCount(), status.bootId(), compare(load, status.bootId(), status.keyCount()));
   }
 
-  private static LoadedSigners compare(final Load load, final Status status) {
+  /**
+   * How the signers of the last successful {@link #load()} compare with an enclave signer of boot
+   * {@code bootId} that holds {@code keyCount} keys, as another connection's {@code STATUS} reports
+   * them.
+   */
+  public LoadedSigners compareWith(final String bootId, final long keyCount) {
+    return compare(lastLoad, bootId, keyCount);
+  }
+
+  private static LoadedSigners compare(final Load load, final String bootId, final long keyCount) {
     if (load == null) {
       return LoadedSigners.NOT_LOADED;
     }
     final long loaded = load.signers().size();
-    if (!load.bootId().equals(status.bootId()) || status.keyCount() < loaded) {
+    if (!load.bootId().equals(bootId) || keyCount < loaded) {
       return LoadedSigners.RESTARTED;
     }
-    return status.keyCount() > loaded ? LoadedSigners.KEYS_ADDED : LoadedSigners.CURRENT;
+    return keyCount > loaded ? LoadedSigners.KEYS_ADDED : LoadedSigners.CURRENT;
   }
 
   /**
-   * Loads one signer per key the enclave signer holds.
+   * Loads one signer per key the enclave signer holds. Before Web3Signer has provisioned the
+   * enclave signer for the first time no key is pinned, so there is nothing to load yet: no request
+   * is made, nothing is logged as a failure, and the result counts one error, since no key is
+   * loaded. The supervisor loads the signers once it has provisioned the enclave signer.
    *
    * @return the signers with no errors, or after a failure the signers of the last successful load
    *     with one error
    */
   public MappedResults<ArtifactSigner> load() {
+    if (pinned.get().isEmpty()) {
+      LOG.info("Enclave signer at {}: its keys load once Web3Signer has provisioned it", address);
+      return MappedResults.newInstance(new ArrayList<>(), 1);
+    }
     try {
       // taken before the listing: a restart in between can then only make status() report
       // RESTARTED, never CURRENT for keys from another boot
@@ -194,6 +214,16 @@ public class BlsEnclaveBulkLoader implements Closeable {
   private boolean isOutage(final RuntimeException e) {
     return e instanceof EnclaveUnavailableException
         || (e instanceof EnclaveException refused && refused.result() == Protocol.NOT_INITIALIZED);
+  }
+
+  /**
+   * Stops reusing the signing and status connections opened so far, which may lead to an enclave
+   * whose key is no longer pinned; later requests open new connections, which accept only the key
+   * pinned then.
+   */
+  public void retireConnections() {
+    client.retireConnections();
+    statusClient.retireConnections();
   }
 
   @Override

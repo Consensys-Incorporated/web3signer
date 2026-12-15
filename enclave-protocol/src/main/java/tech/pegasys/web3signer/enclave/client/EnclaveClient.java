@@ -42,6 +42,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 
@@ -52,6 +53,7 @@ import javax.net.ssl.SSLException;
  *   <li>{@link #sign}, {@link #status} and {@link #publicKeys} borrow a connection from a pool of
  *       at most {@code connections}, send one request on the caller's thread and give the
  *       connection back. Connections are opened on demand and kept while they work.
+ *   <li>{@link #retireConnections} stops the reuse of the pooled connections opened so far.
  *   <li>A request that fails on a pooled connection, other than by a timeout, is sent once more on
  *       a new connection: after the enclave restarts, every pooled connection is stale.
  *   <li>{@link #openProvisioningSession} opens a connection of its own and never retries.
@@ -153,6 +155,9 @@ public final class EnclaveClient implements Closeable {
     T decode(byte[] body) throws IOException;
   }
 
+  /** A pooled connection, and the {@link #retireConnections()} generation it was opened in. */
+  private record Pooled(Connection connection, long generation) {}
+
   /**
    * Ends the handshakes that overrun their deadline: one daemon thread for every client, so that
    * the deadline holds whatever else the common pool is busy with. Cancelled deadlines leave the
@@ -164,9 +169,11 @@ public final class EnclaveClient implements Closeable {
   private final Handshake handshake;
   private final Options options;
   private final Semaphore permits;
-  private final Deque<Connection> idle = new ConcurrentLinkedDeque<>();
+  private final Deque<Pooled> idle = new ConcurrentLinkedDeque<>();
   private final Set<Connection> open = ConcurrentHashMap.newKeySet();
   private final AtomicInteger requestIds = new AtomicInteger();
+  // advanced by retireConnections(); pooled connections of an earlier one are not used again
+  private final AtomicLong generation = new AtomicLong();
   private volatile boolean closed;
 
   private static ScheduledThreadPoolExecutor handshakeDeadlines() {
@@ -376,7 +383,7 @@ public final class EnclaveClient implements Closeable {
     waitForFreeConnection();
     try {
       requireOpen();
-      final Connection pooled = idle.pollFirst();
+      final Pooled pooled = pollIdle();
       if (pooled != null) {
         try {
           return sendAndDecode(pooled, opcode, body, decoder);
@@ -387,8 +394,10 @@ public final class EnclaveClient implements Closeable {
           // most likely stale: try a new connection
         }
       }
-      // outside the try: a failed connect is reported by connect(), with whether it is permanent
-      final Connection fresh = connect(options.requestTimeoutMillis(), null);
+      // outside the try: a failed connect is reported by connect(), with whether it is permanent;
+      // the generation is read first, so that a retirement during the connect retires it too
+      final long openedIn = generation.get();
+      final Pooled fresh = new Pooled(connect(options.requestTimeoutMillis(), null), openedIn);
       try {
         return sendAndDecode(fresh, opcode, body, decoder);
       } catch (final IOException e) {
@@ -401,21 +410,18 @@ public final class EnclaveClient implements Closeable {
 
   /** Sends and decodes; keeps the connection unless it failed, closes it otherwise. */
   private <T> T sendAndDecode(
-      final Connection connection,
-      final int opcode,
-      final byte[] body,
-      final BodyDecoder<T> decoder)
+      final Pooled pooled, final int opcode, final byte[] body, final BodyDecoder<T> decoder)
       throws IOException {
     try {
-      final T result = decoder.decode(sendAndReceive(connection, opcode, body));
-      releaseConnection(connection);
+      final T result = decoder.decode(sendAndReceive(pooled.connection(), opcode, body));
+      releaseConnection(pooled);
       return result;
     } catch (final EnclaveException refused) {
-      releaseConnection(connection); // a refusal leaves the connection usable
+      releaseConnection(pooled); // a refusal leaves the connection usable
       throw refused;
     } catch (final Throwable e) {
       // anything else, an Error included, leaves the connection in an unknown state
-      closeConnection(connection);
+      closeConnection(pooled.connection());
       throw e;
     }
   }
@@ -499,6 +505,21 @@ public final class EnclaveClient implements Closeable {
     return registerConnection(connection);
   }
 
+  /**
+   * Stops using the pooled connections opened so far, for example because they may lead to an
+   * enclave whose key is no longer pinned: the idle ones are closed now, those in use are closed
+   * instead of going back to the pool once their request is over. Later requests open new
+   * connections. Provisioning sessions are not affected.
+   */
+  public void retireConnections() {
+    final long current = generation.incrementAndGet();
+    for (final Pooled pooled : idle) {
+      if (pooled.generation() != current && idle.removeFirstOccurrence(pooled)) {
+        closeConnection(pooled.connection());
+      }
+    }
+  }
+
   private EnclaveUnavailableException handshakeFailure(
       final IOException cause,
       final int ioTimeoutMillis,
@@ -560,9 +581,30 @@ public final class EnclaveClient implements Closeable {
     return connection;
   }
 
-  /** Puts a working connection back in the idle pool. {@link #close()} closes it if needed. */
-  private void releaseConnection(final Connection connection) {
-    idle.offerFirst(connection);
+  /**
+   * Puts a working connection back in the idle pool, or closes it when it was opened before the
+   * last {@link #retireConnections()}. {@link #close()} closes it if needed.
+   */
+  private void releaseConnection(final Pooled pooled) {
+    if (pooled.generation() != generation.get()) {
+      closeConnection(pooled.connection());
+      return;
+    }
+    idle.offerFirst(pooled);
+  }
+
+  /**
+   * An idle connection opened since the last {@link #retireConnections()}, or null; closes the
+   * retired ones it comes across, which a release racing the retirement may have put back.
+   */
+  private Pooled pollIdle() {
+    for (Pooled pooled = idle.pollFirst(); pooled != null; pooled = idle.pollFirst()) {
+      if (pooled.generation() == generation.get()) {
+        return pooled;
+      }
+      closeConnection(pooled.connection());
+    }
+    return null;
   }
 
   void closeConnection(final Connection connection) {

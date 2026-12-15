@@ -26,6 +26,7 @@ import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
+import tech.pegasys.web3signer.signing.config.PinnedEnclaveKey;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -50,10 +51,12 @@ import org.apache.tuweni.bytes.Bytes;
 
 /**
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
- * GET_PUBLIC_KEYS} and {@code SIGN} with Teku BLS. Keys are added with {@link #load}, without
- * provisioning. Not initialized until the first load, like a signer that has just started. Like the
- * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}, and speaks TLS with
- * {@link TestChannelPki#enclave()}'s key, which {@link TestChannelPki#clientContext()} pins.
+ * GET_PUBLIC_KEYS} and {@code SIGN} with Teku BLS, for tests of the signing path. Keys are added
+ * with {@link #load}, without provisioning: tests that provision run the real enclave signer. Not
+ * initialized until the first load, like a signer that has just started. Like the real signer, it
+ * closes any connection past {@link Protocol#MAX_CONNECTIONS}, and speaks TLS, but always with
+ * {@link TestChannelPki#enclave()}'s key, also after {@link #restart()}, which {@link #pinnedKey()}
+ * pins as if Web3Signer had provisioned it.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -71,6 +74,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private volatile byte[] bootId = newBootId();
   private volatile boolean initialized;
   private final Map<Integer, Integer> refusals = new ConcurrentHashMap<>();
+  private final Map<Integer, AtomicInteger> requests = new ConcurrentHashMap<>();
   private volatile int protocolVersion = Protocol.VERSION;
   private volatile CountDownLatch signingRelease;
   private final Semaphore heldSigns = new Semaphore(0);
@@ -98,6 +102,18 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   public EnclaveAddress address() {
     return listener.address();
+  }
+
+  /** A pin of this signer's TLS key, as Web3Signer holds it once it has provisioned the signer. */
+  public static PinnedEnclaveKey pinnedKey() {
+    return new PinnedEnclaveKey(
+        TestChannelPki.shared().enclave().certificate().getPublicKey().getEncoded());
+  }
+
+  /** The number of requests of {@code kind} that reached this signer, whatever their answer. */
+  public int requests(final int kind) {
+    final AtomicInteger count = requests.get(kind);
+    return count == null ? 0 : count.get();
   }
 
   /** The boot id answered to {@code STATUS}, as hex. */
@@ -263,6 +279,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   }
 
   private Frame answer(final Frame request) throws IOException {
+    requests.computeIfAbsent(request.kind(), kind -> new AtomicInteger()).incrementAndGet();
     final Integer refusal = refusals.get(request.kind());
     if (refusal != null) {
       return error(request, refusal, "refused by the fake");

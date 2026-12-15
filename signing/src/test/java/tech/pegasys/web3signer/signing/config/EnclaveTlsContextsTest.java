@@ -12,7 +12,6 @@
  */
 package tech.pegasys.web3signer.signing.config;
 
-import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -23,12 +22,10 @@ import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
-import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
@@ -46,8 +43,6 @@ import org.junit.jupiter.api.io.TempDir;
 class EnclaveTlsContextsTest {
   private static final TestChannelPki PKI = TestChannelPki.shared();
   private static final ClientFiles FILES = PKI.clientFiles();
-  // the key of PKI.enclave()
-  private static final Path PIN = TestEnclaveSignerParameters.enclavePublicKeyFile();
 
   @TempDir Path dir;
 
@@ -96,37 +91,36 @@ class EnclaveTlsContextsTest {
     }
   }
 
-  private SSLContext webSigner(final Path publicKeyFile) {
-    return EnclaveTlsContexts.webSigner(
-        FILES.keyStore(), FILES.keyStorePasswordFile(), publicKeyFile);
+  private static SSLContext webSigner(final PinnedEnclaveKey pinned) {
+    return EnclaveTlsContexts.webSigner(FILES.keyStore(), FILES.keyStorePasswordFile(), pinned);
+  }
+
+  private static PinnedEnclaveKey pinned(final TestChannelPki pki) {
+    return new PinnedEnclaveKey(pki.enclave().certificate().getPublicKey().getEncoded());
   }
 
   @Test
   void webSignerAcceptsThePinnedKeyAndPresentsTheClientCertificate() throws Exception {
-    assertThat(handshake(PKI.enclaveContext(), webSigner(PIN)))
+    assertThat(handshake(PKI.enclaveContext(), webSigner(pinned(PKI))))
         .contains(PKI.enclave().certificate());
     assertThat(clientSeen.get(5, TimeUnit.SECONDS)).contains(PKI.client().certificate());
   }
 
   @Test
-  void webSignerRefusesAnotherKey() throws IOException {
-    final Path file = PIN;
+  void webSignerRefusesAnotherKey() {
     final SSLContext otherEnclave = TestChannelPki.create().enclaveContext();
-    assertThatThrownBy(() -> handshake(otherEnclave, webSigner(file)))
+    assertThatThrownBy(() -> handshake(otherEnclave, webSigner(pinned(PKI))))
         .isInstanceOf(SSLHandshakeException.class)
         .hasMessageContaining(
-            "the enclave signer's TLS key differs from "
-                + file
-                + ": the enclave restarted and was not provisioned again, or something else"
-                + " answered");
+            "the enclave signer's TLS key differs from the key pinned when Web3Signer last"
+                + " provisioned it: the enclave restarted and is not provisioned again yet, or"
+                + " something else answered");
   }
 
   @Test
-  void webSignerWithoutThePublicKeyFileSaysToProvisionFirst() {
-    final Path missing = dir.resolve("enclave-public-key.pem");
-    final String expected =
-        "no enclave signer public key in " + missing + ": provision the enclave first";
-    assertThatThrownBy(() -> handshake(PKI.enclaveContext(), webSigner(missing)))
+  void webSignerBeforeAnyPinSaysToProvisionFirst() {
+    final String expected = "no enclave signer TLS key is pinned yet: provision the enclave first";
+    assertThatThrownBy(() -> handshake(PKI.enclaveContext(), webSigner(new PinnedEnclaveKey())))
         .isInstanceOf(SSLHandshakeException.class)
         .hasMessageContaining(expected)
         // the loader and the health check log the root cause's message
@@ -135,21 +129,30 @@ class EnclaveTlsContextsTest {
   }
 
   @Test
-  void webSignerReadsTheFileAgainForEveryHandshake() throws IOException {
-    final Path file = dir.resolve("enclave-public-key.pem");
-    final SSLContext client = webSigner(file);
-    EnclavePublicKeyFile.write(file, PKI.enclave().certificate().getPublicKey().getEncoded());
+  void webSignerLooksThePinUpAgainForEveryHandshake() throws IOException {
+    final PinnedEnclaveKey pin = new PinnedEnclaveKey();
+    final SSLContext client = webSigner(pin);
+    pin.pin(PKI.enclave().certificate().getPublicKey().getEncoded());
     assertThat(handshake(PKI.enclaveContext(), client)).isPresent();
 
     // the enclave restarted with a new key, and was provisioned again
     final TestChannelPki restarted = TestChannelPki.create();
     assertThatThrownBy(() -> handshake(restarted.enclaveContext(), client))
         .isInstanceOf(SSLHandshakeException.class);
-    EnclavePublicKeyFile.write(file, restarted.enclave().certificate().getPublicKey().getEncoded());
+    pin.pin(restarted.enclave().certificate().getPublicKey().getEncoded());
     assertThat(handshake(restarted.enclaveContext(), client))
         .contains(restarted.enclave().certificate());
     assertThatThrownBy(() -> handshake(PKI.enclaveContext(), client))
         .isInstanceOf(SSLHandshakeException.class);
+  }
+
+  @Test
+  void aPinnedKeyIsACopy() {
+    final byte[] key = PKI.enclave().certificate().getPublicKey().getEncoded();
+    final PinnedEnclaveKey pin = new PinnedEnclaveKey(key);
+    key[key.length - 1] ^= 1;
+    pin.get().orElseThrow()[0] ^= 1;
+    assertThat(pin.get()).contains(PKI.enclave().certificate().getPublicKey().getEncoded());
   }
 
   @Test
@@ -186,7 +189,10 @@ class EnclaveTlsContextsTest {
   @Test
   void aWrongKeystorePasswordNamesTheKeystore() throws IOException {
     final Path wrongPassword = Files.writeString(dir.resolve("wrong.password"), "wrong\n");
-    assertThatThrownBy(() -> EnclaveTlsContexts.webSigner(FILES.keyStore(), wrongPassword, PIN))
+    assertThatThrownBy(
+            () ->
+                EnclaveTlsContexts.webSigner(
+                    FILES.keyStore(), wrongPassword, new PinnedEnclaveKey()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Cannot load TLS keystore " + FILES.keyStore() + ": ");
   }
@@ -197,32 +203,5 @@ class EnclaveTlsContextsTest {
     assertThatThrownBy(() -> EnclaveTlsContexts.provisioner(missing, FILES.keyStorePasswordFile()))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageStartingWith("Cannot load TLS keystore " + missing + ": ");
-  }
-
-  @Test
-  void theEnclavePublicKeyFileRoundTrips() throws IOException {
-    final Path file = dir.resolve("key.pem");
-    final byte[] spki = PKI.enclave().certificate().getPublicKey().getEncoded();
-    EnclavePublicKeyFile.write(file, spki);
-    assertThat(EnclavePublicKeyFile.read(file)).isEqualTo(spki);
-    assertThat(Files.readString(file, US_ASCII))
-        .startsWith("-----BEGIN PUBLIC KEY-----\n")
-        .endsWith("-----END PUBLIC KEY-----\n");
-    assertThat(EnclavePublicKeyFile.read(PIN)).isEqualTo(spki);
-    // replaced, leaving no temporary file behind
-    EnclavePublicKeyFile.write(file, spki);
-    try (var files = Files.list(dir)) {
-      assertThat(files).containsExactly(file);
-    }
-  }
-
-  @Test
-  void anEnclavePublicKeyFileThatIsNotAPemEcKeyIsRefused() throws IOException {
-    final Path garbage = Files.writeString(dir.resolve("garbage.pem"), "not a key\n");
-    assertThatThrownBy(() -> EnclavePublicKeyFile.read(garbage))
-        .isInstanceOf(IOException.class)
-        .hasMessage("Not a PEM EC public key: " + garbage);
-    assertThatThrownBy(() -> EnclavePublicKeyFile.read(dir.resolve("missing.pem")))
-        .isInstanceOf(NoSuchFileException.class);
   }
 }
