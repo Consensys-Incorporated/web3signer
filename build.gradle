@@ -274,6 +274,16 @@ subprojects {
     maxParallelForks = (System.getenv('GRADLE_MAX_TEST_FORKS') ?: (Runtime.runtime.availableProcessors().intdiv(2) ?: 1)).toInteger()
   }
 
+  // The enclave signer refuses to start where TLS sessions can be resumed, and these modules' tests
+  // start it in JVMs that used TLS before it could turn session tickets off (SessionTickets in
+  // enclave-signer). Only there: other tests rely on servers that issue tickets, for example the
+  // host's check that it never resumes a session.
+  if (['enclave-signer', 'core', 'acceptance-tests'].contains(project.name)) {
+    tasks.withType(Test).configureEach {
+      systemProperty 'jdk.tls.server.newSessionTicketCount', '0'
+    }
+  }
+
   tasks.withType(JavaCompile).configureEach {
     options.fork = true
     options.incremental = true

@@ -85,6 +85,11 @@ public class SignerConfiguration {
   private final boolean signingExtEnabled;
   private Optional<Pair<Path, Path>> commitBoostParameters;
   private final Optional<String> enclaveSignerAddress;
+  private final Optional<EnclaveSignerTls> enclaveSignerTls;
+
+  /** The files of the {@code eth2.Xenclave-signer-*} TLS options. */
+  public record EnclaveSignerTls(
+      Path keyStore, Path keyStorePasswordFile, Path enclavePublicKeyFile) {}
 
   public SignerConfiguration(
       final String hostname,
@@ -135,7 +140,8 @@ public class SignerConfiguration {
       final Optional<KeystoresParameters> v3KeystoresBulkloadParameters,
       final boolean signingExtEnabled,
       final Optional<Pair<Path, Path>> commitBoostParameters,
-      final Optional<String> enclaveSignerAddress) {
+      final Optional<String> enclaveSignerAddress,
+      final Optional<EnclaveSignerTls> enclaveSignerTls) {
     this.hostname = hostname;
     this.logLevel = logLevel;
     this.httpRpcPort = httpRpcPort;
@@ -185,6 +191,7 @@ public class SignerConfiguration {
     this.signingExtEnabled = signingExtEnabled;
     this.commitBoostParameters = commitBoostParameters;
     this.enclaveSignerAddress = enclaveSignerAddress;
+    this.enclaveSignerTls = enclaveSignerTls;
   }
 
   public String hostname() {
@@ -389,5 +396,9 @@ public class SignerConfiguration {
 
   public Optional<String> getEnclaveSignerAddress() {
     return enclaveSignerAddress;
+  }
+
+  public Optional<EnclaveSignerTls> getEnclaveSignerTls() {
+    return enclaveSignerTls;
   }
 }

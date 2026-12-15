@@ -13,6 +13,8 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.channel.EnclaveChannel;
+import tech.pegasys.web3signer.enclave.signer.channel.TrustCertificate;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 
@@ -36,6 +38,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param initialized false from the start until a LOAD_KEYS is answered OK, whatever its counts.
  *     Until then signing and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a
  *     restarted signer that has lost its keys from one that does not hold a key.
+ * @param channel the TLS key of this signer instance, which every connection's handshake presents
+ *     and GET_EVIDENCE binds into the evidence
+ * @param trust the trust certificate, installed by the first LOAD_TRUST that verifies and kept
+ *     until the signer restarts; once installed, the handshake admits only client certificates that
+ *     it accepts
+ * @param dataKey the data key that LOAD_KEYS opens entries with, stored by LOAD_TRUST
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(
@@ -47,9 +55,15 @@ public record SignerContext(
     String version,
     byte[] bootId,
     SecureRandom random,
-    AtomicBoolean initialized) {
+    AtomicBoolean initialized,
+    EnclaveChannel channel,
+    TrustCertificate trust,
+    StoredDataKey dataKey) {
 
-  /** A context with no keys, a new boot id and a new source of randomness. */
+  /**
+   * A context with no keys, no trust certificate and no data key, a new boot id, a new TLS key and
+   * a new source of randomness.
+   */
   public static SignerContext create(
       final Blst blst,
       final EvidenceProvider evidenceProvider,
@@ -59,6 +73,7 @@ public record SignerContext(
     final SecureRandom random = new SecureRandom();
     final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
     random.nextBytes(bootId);
+    final TrustCertificate trust = new TrustCertificate();
     return new SignerContext(
         new KeyTable(),
         blst,
@@ -68,6 +83,9 @@ public record SignerContext(
         version,
         bootId,
         random,
-        new AtomicBoolean());
+        new AtomicBoolean(),
+        new EnclaveChannel(random, trust),
+        trust,
+        new StoredDataKey());
   }
 }

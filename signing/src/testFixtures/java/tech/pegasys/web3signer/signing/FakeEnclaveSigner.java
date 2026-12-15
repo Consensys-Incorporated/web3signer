@@ -23,6 +23,9 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -41,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import javax.net.ssl.SSLContext;
 
 import org.apache.tuweni.bytes.Bytes;
 
@@ -48,12 +52,14 @@ import org.apache.tuweni.bytes.Bytes;
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
  * GET_PUBLIC_KEYS} and {@code SIGN} with Teku BLS. Keys are added with {@link #load}, without
  * provisioning. Not initialized until the first load, like a signer that has just started. Like the
- * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}.
+ * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}, and speaks TLS with
+ * {@link TestChannelPki#enclave()}'s key, which {@link TestChannelPki#clientContext()} pins.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
   // the real signer's message
   private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS answered OK since the start";
+  private static final SSLContext TLS = TestChannelPki.shared().enclaveContext();
 
   private final Listener listener;
   private final Thread acceptThread;
@@ -223,8 +229,13 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
   }
 
-  private void serve(final Connection connection) {
-    try (connection) {
+  /**
+   * Like the real signer, every connection is TLS with {@link TestChannelPki#enclave()} as the
+   * server certificate, and {@link #connections} holds the raw connections.
+   */
+  private void serve(final Connection raw) {
+    try (raw) {
+      final Connection connection = TlsConnection.handshake(raw, Tls.serverEngine(TLS));
       while (true) {
         final Frame request = Frames.readRequest(connection);
         final Frame answer = answer(request);
@@ -240,7 +251,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     } catch (final IOException e) {
       // peer gone, or closed by close()
     } finally {
-      connections.remove(connection);
+      connections.remove(raw);
     }
   }
 
@@ -259,7 +270,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return switch (request.kind()) {
       case Protocol.STATUS -> {
         final byte[] status =
-            Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake");
+            Messages.encodeStatus(
+                Protocol.PLATFORM_DEV, 1, keys.size(), !keys.isEmpty(), bootId, "fake");
         // the protocol version is the first field
         status[0] = (byte) protocolVersion;
         yield ok(request, status);

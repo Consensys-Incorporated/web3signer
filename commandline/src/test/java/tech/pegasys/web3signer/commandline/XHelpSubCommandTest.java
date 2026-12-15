@@ -60,7 +60,10 @@ public class XHelpSubCommandTest {
           "--Xenclave-signer-enabled",
           "--Xenclave-signer-address",
           "--Xenclave-signer-max-connections",
-          "--Xenclave-signer-request-timeout-ms");
+          "--Xenclave-signer-request-timeout-ms",
+          "--Xenclave-signer-tls-keystore-file",
+          "--Xenclave-signer-tls-keystore-password-file",
+          "--Xenclave-signer-public-key-file");
 
   /** The only unstable options on the eth1 subtree. */
   private static final List<String> ETH1_OPTIONS =

@@ -36,8 +36,8 @@ public class EnclaveUnavailableException extends RuntimeException {
   /**
    * Whether waiting and trying again cannot help: a connect failed for a reason other than a
    * refusal, a timeout or a reset, such as a missing vsock driver, a denied permission or a host
-   * name that does not resolve. False when the enclave may just not be up yet, and whenever the
-   * reason is not known.
+   * name that does not resolve, or the enclave signer refused the client certificate. False when
+   * the enclave may just not be up yet, and whenever the reason is not known.
    */
   public boolean isPermanent() {
     return permanent;

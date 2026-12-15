@@ -16,12 +16,22 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
-import java.util.Set;
+import java.net.ConnectException;
+import java.security.cert.X509Certificate;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import javax.net.ssl.SSLException;
 
-/** Accept loop of the enclave signer. One platform thread per connection, up to a maximum. */
+/**
+ * Accept loop of the enclave signer. One platform thread per connection, up to a maximum. Every
+ * connection is TLS from its first byte, with a client certificate; the handshake runs on the
+ * connection's thread. When a trust certificate is installed, every connection accepted before is
+ * closed.
+ */
 public final class SignerServer implements AutoCloseable {
   private static final long MIN_ACCEPT_BACKOFF_MILLIS = 100;
   private static final long MAX_ACCEPT_BACKOFF_MILLIS = 1000;
@@ -29,7 +39,9 @@ public final class SignerServer implements AutoCloseable {
   private final Listener listener;
   private final SignerContext context;
   private final Watchdog watchdog;
-  private final Set<Connection> active = ConcurrentHashMap.newKeySet();
+
+  /** The open connections, each with whether a trust certificate was installed when accepted. */
+  private final Map<Connection, Boolean> active = new ConcurrentHashMap<>();
 
   /** Only the accept thread starts connection threads, so the builder needs no locking. */
   private final Thread.Builder connectionThreads =
@@ -96,15 +108,24 @@ public final class SignerServer implements AutoCloseable {
       connection.close();
       return;
     }
-    active.add(connection);
+    // installs only ever happen, so a trust installed now is the one the handshake checks against
+    final boolean trusted = context.trust().isInstalled();
+    active.put(connection, trusted);
     if (closed) {
       // close() may have walked the active connections before this one was added
       active.remove(connection);
       connection.close();
       return;
     }
+    if (!trusted && context.trust().isInstalled()) {
+      // a trust installed between the check and the put: the install may have closed the untrusted
+      // connections before this one was added
+      active.remove(connection);
+      connection.close();
+      return;
+    }
     try {
-      connectionThreads.start(() -> serve(connection));
+      connectionThreads.start(() -> serve(connection, trusted));
     } catch (final RuntimeException | Error e) {
       // no thread for this connection: give up on it, not on the others
       active.remove(connection);
@@ -124,9 +145,33 @@ public final class SignerServer implements AutoCloseable {
     }
   }
 
-  private void serve(final Connection connection) {
+  private void serve(final Connection connection, final boolean trusted) {
     try {
-      new ConnectionHandler(connection, context, watchdog).run();
+      final Connection secure;
+      try {
+        secure = TlsConnection.handshake(connection, context.channel().newServerEngine());
+      } catch (final IOException e) {
+        if (!closed) {
+          Log.warn("TLS handshake failed: " + handshakeFailure(e));
+        }
+        return;
+      }
+      // the engine needs a client certificate
+      final X509Certificate client =
+          Tls.peerCertificate(secure.tlsSession().orElseThrow()).orElseThrow();
+      new ConnectionHandler(
+              secure,
+              context,
+              client,
+              trusted,
+              () -> closeUntrustedConnections(connection),
+              watchdog)
+          .run();
+    } catch (final SSLException e) {
+      if (!closed) {
+        // JSSE messages may carry text the peer chose: the class only
+        Log.warn("connection ended: " + e.getClass().getSimpleName());
+      }
     } catch (final IOException e) {
       if (!closed) {
         // peer-triggerable; these messages are fixed text and numbers
@@ -140,11 +185,40 @@ public final class SignerServer implements AutoCloseable {
     }
   }
 
+  /**
+   * The reason of a failed handshake, as fixed text: the message of our own {@link
+   * ConnectException} for a peer that went away, else the class, since JSSE messages may carry text
+   * the peer chose.
+   */
+  private static String handshakeFailure(final IOException e) {
+    return e instanceof ConnectException ? e.getMessage() : e.getClass().getSimpleName();
+  }
+
+  /**
+   * Closes every connection accepted before the trust certificate was installed except {@code
+   * installer}, before the first install is answered, so that none waits on the installer's answer.
+   * A connection accepted since did its handshake against the trust certificate, and may be the
+   * installer's new one.
+   *
+   * @param installer the connection whose LOAD_TRUST installed the trust certificate; it ends after
+   *     its answer
+   */
+  void closeUntrustedConnections(final Connection installer) {
+    int count = 0;
+    for (final Map.Entry<Connection, Boolean> entry : active.entrySet()) {
+      if (!entry.getValue() && !entry.getKey().equals(installer)) {
+        entry.getKey().close();
+        count++;
+      }
+    }
+    Log.info("trust certificate installed: closed " + count + " other connections accepted before");
+  }
+
   @Override
   public void close() {
     closed = true;
     listener.close();
-    for (final Connection connection : active) {
+    for (final Connection connection : active.keySet()) {
       connection.close();
     }
   }

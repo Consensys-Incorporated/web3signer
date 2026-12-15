@@ -70,7 +70,10 @@ public final class Tls {
     return engine;
   }
 
-  /** A server engine of {@code context}: it asks for a client certificate but needs none. */
+  /**
+   * A server engine of {@code context}: it asks for a client certificate but does not require one;
+   * a server that requires one sets {@link SSLEngine#setNeedClientAuth} itself.
+   */
   public static SSLEngine serverEngine(final SSLContext context) {
     final SSLEngine engine = context.createSSLEngine();
     engine.setUseClientMode(false);
