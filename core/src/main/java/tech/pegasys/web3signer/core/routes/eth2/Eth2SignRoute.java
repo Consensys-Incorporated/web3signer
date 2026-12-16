@@ -19,7 +19,6 @@ import tech.pegasys.web3signer.core.Context;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.routes.Web3SignerRoute;
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
-import tech.pegasys.web3signer.core.service.http.handlers.signing.SignerForIdentifier;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.Eth2SignForIdentifierHandler;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
@@ -34,7 +33,7 @@ import io.vertx.core.http.HttpMethod;
 public class Eth2SignRoute implements Web3SignerRoute {
   private static final String SIGN_PATH = "/api/v1/eth2/sign/:identifier";
   private final Context context;
-  private final SignerForIdentifier blsSigner;
+  private final ArtifactSignerProvider signerProvider;
   private final ObjectMapper objectMapper = SigningObjectMapperFactory.createObjectMapper();
   private final Spec eth2Spec;
   private final Optional<SlashingProtection> slashingProtection;
@@ -49,31 +48,24 @@ public class Eth2SignRoute implements Web3SignerRoute {
         slashingProtectionContext.map(SlashingProtectionContext::getSlashingProtection);
     // there should be only one ArtifactSignerProvider in eth2 mode at the moment which is of BLS
     // types.
-    final ArtifactSignerProvider artifactSignerProvider =
+    signerProvider =
         context.getArtifactSignerProviders().stream()
             .findFirst()
             .orElseThrow(
                 () ->
                     new IllegalStateException(
                         "No ArtifactSignerProvider found in Context for eth2 mode"));
-
-    blsSigner = new SignerForIdentifier(artifactSignerProvider);
   }
 
   @Override
   public void register() {
-    // there should be only one ArtifactSignerProvider in eth2 mode at the moment which is of BLS
-    // types.
-    final ArtifactSignerProvider artifactSignerProvider =
-        context.getArtifactSignerProviders().stream().findFirst().orElseThrow();
-
     context
         .getRouter()
         .route(HttpMethod.POST, SIGN_PATH)
         .blockingHandler(
             new Eth2SignForIdentifierHandler(
-                blsSigner,
-                new HttpApiMetrics(context.getMetricsSystem(), BLS, artifactSignerProvider),
+                signerProvider,
+                new HttpApiMetrics(context.getMetricsSystem(), BLS, signerProvider),
                 new SlashingProtectionMetrics(context.getMetricsSystem()),
                 slashingProtection,
                 objectMapper,

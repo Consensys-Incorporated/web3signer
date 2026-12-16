@@ -14,12 +14,15 @@ package tech.pegasys.web3signer.signing;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.teku.infrastructure.bytes.Bytes4;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
-import tech.pegasys.web3signer.enclave.protocol.Messages.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests;
+import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
@@ -29,6 +32,7 @@ import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -43,14 +47,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
- * GET_PUBLIC_KEYS} and {@code SIGN} with Teku BLS. Keys are added with {@link #load}, without
- * provisioning. Not initialized until the first load, like a signer that has just started. Like the
- * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}.
+ * GET_PUBLIC_KEYS} and the typed signing requests with Teku BLS. It checks the signing root like
+ * the real signer. Keys are added with {@link #load}, without provisioning. Not initialized until
+ * the first load, like a signer that has just started. Like the real signer, it closes any
+ * connection past {@link Protocol#MAX_CONNECTIONS}.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
+  private static final Bytes4 RANDAO_DOMAIN = Bytes4.fromHexString("0x02000000");
   private static final SecureRandom RANDOM = new SecureRandom();
   // the real signer's message
   private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS answered OK since the start";
@@ -90,6 +97,22 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return IntStream.range(0, count).mapToObj(i -> BLSKeyPair.random(RANDOM)).toList();
   }
 
+  /** An eth2 message whose signing root is right. */
+  public static Eth2SigningMessage signingMessage() {
+    final Eth2SigningInputs inputs =
+        new Eth2SigningInputs(
+            Bytes4.fromHexString("0x01020304"),
+            Bytes32.ZERO,
+            new Eth2SigningInputs.DomainObjectRoot(RANDAO_DOMAIN, Bytes32.random()));
+    final SignRequest request =
+        new EnclaveSignRequestMapper()
+            .map(
+                new byte[Protocol.PUBLIC_KEY_SIZE],
+                new Eth2SigningMessage(Bytes32.ZERO, () -> inputs));
+    return new Eth2SigningMessage(
+        Bytes.wrap(SignRequests.computeSigningRoot(request)), () -> inputs);
+  }
+
   public EnclaveAddress address() {
     return listener.address();
   }
@@ -116,7 +139,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   }
 
   /**
-   * Holds every later {@code SIGN} without answering until {@link #releaseSigning}. Forgets the
+   * Holds every later signing request without answering until {@link #releaseSigning}. Forgets the
    * requests held before, so {@link #awaitHeldSign} waits for one held from now on.
    */
   public void holdSigning() {
@@ -124,14 +147,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     signingRelease = new CountDownLatch(1);
   }
 
-  /** Waits until a {@code SIGN} is being held, and throws if none is within 5 s. */
+  /** Waits until a signing request is being held, and throws if none is within 5 s. */
   public void awaitHeldSign() throws InterruptedException {
     if (!heldSigns.tryAcquire(5, TimeUnit.SECONDS)) {
-      throw new IllegalStateException("No SIGN was held within 5 s");
+      throw new IllegalStateException("No signing request was held within 5 s");
     }
   }
 
-  /** Answers the held {@code SIGN} requests, and every later one at once. */
+  /** Answers the held signing requests, and every later one at once. */
   public void releaseSigning() {
     final CountDownLatch release = signingRelease;
     signingRelease = null;
@@ -279,18 +302,33 @@ public final class FakeEnclaveSigner implements AutoCloseable {
                     .map(key -> key.getPublicKey().toBytesCompressed().toArray())
                     .toList()));
       }
-      case Protocol.SIGN -> {
+      case Protocol.SIGN_OBJECT_ROOT, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION -> {
         holdIfAsked();
         if (!initialized) {
           yield error(request, Protocol.NOT_INITIALIZED, NOT_INITIALIZED_MESSAGE);
         }
-        final SignRequest sign = Messages.decodeSignRequest(request.body());
-        final BLSKeyPair key = byPublicKey.get(Bytes.wrap(sign.pubKey()));
+        final SignRequest sign;
+        try {
+          sign = SignRequests.decode(request.kind(), request.body());
+        } catch (final UnsupportedSignTypeException e) {
+          yield error(request, Protocol.UNSUPPORTED, e.getMessage());
+        } catch (final IOException e) {
+          yield error(request, Protocol.BAD_REQUEST, "malformed request");
+        }
+        final Bytes publicKey = Bytes.wrap(sign.pubKey());
+        final BLSKeyPair key = byPublicKey.get(publicKey);
         if (key == null) {
           yield error(request, Protocol.RESOURCE_UNAVAILABLE, "the enclave does not hold this key");
         }
+        final byte[] computed = SignRequests.computeSigningRoot(sign);
+        if (!Arrays.equals(computed, sign.signingRoot())) {
+          yield error(
+              request,
+              Protocol.SIGNING_ROOT_MISMATCH,
+              "the signing root differs from the one the enclave computed");
+        }
         final Bytes signature =
-            BLS.sign(key.getSecretKey(), Bytes.wrap(sign.signingRoot())).toBytesCompressed();
+            BLS.sign(key.getSecretKey(), Bytes.wrap(computed)).toBytesCompressed();
         yield ok(request, Messages.encodeSignature(signature.toArray()));
       }
       default -> error(request, Protocol.UNSUPPORTED, "not supported by the fake");
@@ -321,7 +359,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /**
    * Stops listening and drops every open connection, like a stopped enclave. Releases any held
-   * {@code SIGN} first.
+   * signing request first.
    */
   @Override
   public void close() {

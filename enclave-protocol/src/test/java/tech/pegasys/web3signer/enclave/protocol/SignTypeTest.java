@@ -58,6 +58,18 @@ class SignTypeTest {
   }
 
   @Test
+  void everyTypeIsFoundByItsDomainAndATypedDomainByNone() {
+    for (final SignType type : SignType.values()) {
+      assertThat(SignType.fromDomainType(type.domainType().clone())).isSameAs(type);
+    }
+    for (final String typedDomain : TYPED_DOMAINS) {
+      assertThatThrownBy(() -> SignType.fromDomainType(HexFormat.of().parseHex(typedDomain)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("No sign type for domain type 0x" + typedDomain);
+    }
+  }
+
+  @Test
   void onlyDepositBuilderRequestAuthAndRegistrationUseTheGenesisDomain() {
     final List<SignType> genesis =
         List.of(SignType.DEPOSIT, SignType.BUILDER_REQUEST_AUTH, SignType.VALIDATOR_REGISTRATION);

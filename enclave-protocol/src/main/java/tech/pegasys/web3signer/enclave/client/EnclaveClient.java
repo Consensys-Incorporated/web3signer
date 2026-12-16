@@ -132,25 +132,8 @@ public final class EnclaveClient implements Closeable {
   }
 
   /**
-   * Signs a 32-byte signing root with the key {@code pubKey} held by the enclave.
-   *
-   * @return the 96-byte compressed signature
-   * @throws IllegalArgumentException when the key is not 48 bytes or the root not 32
-   * @throws EnclaveException when the enclave refuses, for example {@link
-   *     Protocol#RESOURCE_UNAVAILABLE} for a key it does not hold, or {@link
-   *     Protocol#NOT_INITIALIZED} when no {@code LOAD_KEYS} has been answered {@code OK} since it
-   *     started
-   * @throws EnclaveUnavailableException on a timeout or a connection failure
-   */
-  public byte[] sign(final byte[] pubKey, final byte[] signingRoot) {
-    final byte[] request =
-        Messages.encodeSignRequest(new Messages.SignRequest(pubKey, signingRoot));
-    return sendPooled(Protocol.SIGN, request, Messages::decodeSignature);
-  }
-
-  /**
-   * Signs a typed request with the key it names. The enclave computes the signing root itself and
-   * refuses the request when it differs from the request's own.
+   * Signs a request with the key it names. The enclave computes the signing root itself and refuses
+   * the request when it differs from the request's own.
    *
    * @return the 96-byte compressed signature
    * @throws EnclaveException when the enclave refuses, for example {@link

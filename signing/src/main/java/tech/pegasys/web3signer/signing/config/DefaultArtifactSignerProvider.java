@@ -176,8 +176,11 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
               .filter(KeystoresParameters::isEnabled)
               .ifPresent(
                   keystoreParameter -> {
-                    newSigners
-                        .keySet()
+                    // commit-boost signs raw roots, which an enclave key refuses, so its
+                    // proxies are not loaded
+                    newSigners.values().stream()
+                        .filter(ArtifactSigner::signsAnyMessage)
+                        .map(ArtifactSigner::getIdentifier)
                         .forEach(
                             consensusPubKey -> {
                               LOG.trace("Loading proxy signers for '{}' ...", consensusPubKey);

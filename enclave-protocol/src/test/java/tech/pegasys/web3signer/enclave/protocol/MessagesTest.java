@@ -95,11 +95,11 @@ class MessagesTest {
 
   @Test
   void frameHeaderIsLittleEndianLengthRequestIdAndKind() throws IOException {
-    final byte[] frame = frame(0x01020304, Protocol.SIGN, new byte[] {9, 8});
-    assertThat(HexFormat.of().formatHex(frame)).isEqualTo("02000000" + "04030201" + "03" + "0908");
+    final byte[] frame = frame(0x01020304, Protocol.SIGN_OBJECT_ROOT, new byte[] {9, 8});
+    assertThat(HexFormat.of().formatHex(frame)).isEqualTo("02000000" + "04030201" + "06" + "0908");
     final Frame read = read(frame);
     assertThat(read.requestId()).isEqualTo(0x01020304);
-    assertThat(read.kind()).isEqualTo(Protocol.SIGN);
+    assertThat(read.kind()).isEqualTo(Protocol.SIGN_OBJECT_ROOT);
     assertThat(read.body()).containsExactly(9, 8);
   }
 
@@ -152,14 +152,14 @@ class MessagesTest {
         .hasMessageContaining("out of range");
     putUint32(header, 0, 0xFFFF_FFFFL);
     assertThatThrownBy(() -> read(header)).isInstanceOf(IOException.class);
-    assertThatThrownBy(() -> frame(1, Protocol.SIGN, new byte[Protocol.MAX_BODY_SIZE + 1]))
+    assertThatThrownBy(
+            () -> frame(1, Protocol.SIGN_OBJECT_ROOT, new byte[Protocol.MAX_BODY_SIZE + 1]))
         .isInstanceOf(IllegalArgumentException.class);
   }
 
   private static final int[] OPCODES = {
     Protocol.STATUS,
     Protocol.GET_PUBLIC_KEYS,
-    Protocol.SIGN,
     Protocol.SIGN_BLOCK,
     Protocol.SIGN_ATTESTATION,
     Protocol.SIGN_OBJECT_ROOT,
@@ -175,11 +175,6 @@ class MessagesTest {
         .hasSize(Protocol.maxRequestBodySize(Protocol.STATUS));
     assertThat(Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 1)))
         .hasSize(Protocol.maxRequestBodySize(Protocol.GET_PUBLIC_KEYS));
-    assertThat(
-            Messages.encodeSignRequest(
-                new Messages.SignRequest(
-                    new byte[Protocol.PUBLIC_KEY_SIZE], new byte[Protocol.SIGNING_ROOT_SIZE])))
-        .hasSize(Protocol.maxRequestBodySize(Protocol.SIGN));
     assertThat(Messages.encodeNonce(new byte[Protocol.MAX_NONCE_SIZE]))
         .hasSize(Protocol.maxRequestBodySize(Protocol.GET_EVIDENCE));
     assertThat(
@@ -193,6 +188,15 @@ class MessagesTest {
                 new SealedTrust(
                     new byte[12], new byte[16], new byte[Protocol.MAX_CERTIFICATE_SIZE])))
         .hasSize(Protocol.maxRequestBodySize(Protocol.LOAD_TRUST));
+  }
+
+  @Test
+  void everyRequestLimitFitsAFrame() {
+    for (final int opcode : OPCODES) {
+      assertThat(Protocol.maxRequestBodySize(opcode))
+          .describedAs(Protocol.opcodeName(opcode))
+          .isLessThanOrEqualTo(Protocol.MAX_BODY_SIZE);
+    }
   }
 
   @Test

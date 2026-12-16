@@ -129,9 +129,8 @@ final class ConnectionHandler {
   private Reply handle(final int opcode, final byte[] body) {
     try {
       return switch (opcode) {
-        case Protocol.SIGN -> sign(body);
         case Protocol.SIGN_OBJECT_ROOT, Protocol.SIGN_BLOCK, Protocol.SIGN_ATTESTATION ->
-            signTyped(opcode, body);
+            sign(opcode, body);
         case Protocol.STATUS -> status(body);
         case Protocol.GET_PUBLIC_KEYS -> publicKeys(body);
         case Protocol.GET_EVIDENCE -> evidence(body);
@@ -149,19 +148,7 @@ final class ConnectionHandler {
     }
   }
 
-  private Reply sign(final byte[] body) throws IOException {
-    if (!context.initialized().get()) {
-      return NOT_INITIALIZED;
-    }
-    final Messages.SignRequest request = Messages.decodeSignRequest(body);
-    final MemorySegment secret = context.keys().lookup(request.pubKey());
-    if (secret == null) {
-      return UNKNOWN_KEY;
-    }
-    return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, request.signingRoot())));
-  }
-
-  private Reply signTyped(final int opcode, final byte[] body) throws IOException {
+  private Reply sign(final int opcode, final byte[] body) throws IOException {
     if (!context.initialized().get()) {
       return NOT_INITIALIZED;
     }

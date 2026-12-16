@@ -15,11 +15,14 @@ Web3Signer. It is written for someone who already runs Web3Signer.
   bundle that AWS KMS opens only for the enclave image you approved, on the instance you named.
 - Web3Signer runs as before, with your slashing protection database, and asks the enclave for each
   signature.
-- Any process on the instance can ask the enclave to sign. Slashing protection still rests on
-  Web3Signer, so protect the instance as you do today.
+- Any process on the instance can ask the enclave for signatures under eth2 domains, and nothing
+  else. The enclave reads blocks and attestations itself, but for the other message types it signs
+  the object root it is sent. Slashing protection still rests on Web3Signer, so protect the instance
+  as you do today.
 - Every rebuild of the enclave image changes its measurement (PCR0), and the KMS key policy must be
   updated before the new image can load keys.
-- `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400.
+- `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400. Commit-boost does not
+  support enclave keys.
 
 [DESIGN.md](DESIGN.md) explains how it works, what it protects and how to split the set-up between
 people in production. You do not need it to follow this guide.
@@ -474,6 +477,23 @@ again in the database:
 UPDATE validators SET enabled = true WHERE public_key = decode('<public key without 0x>', 'hex');
 ```
 
+### What enclave keys refuse
+
+The enclave computes the signing root of every request itself and compares it with the one
+Web3Signer sent. For blocks and attestations Web3Signer sends the block header or attestation data,
+and the enclave hashes it. For the other message types it sends the message's object root and type,
+so the enclave fixes the domain but not what the root stands for. The enclave refuses a request
+whose root differs. Web3Signer then answers 500 and logs `SIGNING_ROOT_MISMATCH`, which means
+Web3Signer and the enclave disagree about the message. Web3Signer answers 400 with the reason for
+the signing extension, which an enclave key can never sign. Commit-boost does not offer enclave
+keys.
+
+Web3Signer sends validator registrations and builder authorisations with the network's genesis
+fork version, and deposits with the genesis fork version in the deposit itself. All three use a
+zero genesis validators root, whatever the request carries. The enclave signs with the fork
+version it is sent, and does not check the fee recipients in validator registrations and proposer
+preferences yet.
+
 ### Switch to a new enclave image
 
 Allow the old and the new PCR0 while you switch, so that an enclave restart never leaves you without
@@ -547,9 +567,36 @@ The bundle stays valid.
 
 ### Upgrade Web3Signer
 
-As for any Web3Signer: download and check the new release's distribution as in step 2, install it
-into an empty `/opt/web3signer`, apply new database migrations, then
-`sudo systemctl restart web3signer`. If Web3Signer or `provision` then reports
+The release that adds typed signing requests moves the enclave protocol to version 2, and needs more
+than a restart. Web3Signer, `provision` and `enclave status` refuse an enclave of another release,
+so switch the enclave image and the distribution together. Move the previous distribution aside
+rather than deleting it, and keep it until the last step:
+
+1. Follow steps 1 and 2 of [Switch to a new enclave image](#switch-to-a-new-enclave-image) with the
+   release's enclave image: build its EIF and allow both PCR0s.
+2. Install the new distribution and apply its database migrations, as described for any other
+   release below, but do not restart Web3Signer yet. Then install the new image and restart both
+   services:
+
+   ```bash
+   sudo install -m 0644 ~/web3signer-enclave-new.eif "$EIF"
+   sudo systemctl restart web3signer-enclave web3signer
+   $W3S enclave status --address=$ENCLAVE --wait-seconds=60 --min-keys=<number of your keys>
+   ```
+
+3. Once Web3Signer signs with your enclave keys again, follow step 4 of the switch to allow only the
+   new PCR0.
+
+Signing stops from the restart in step 2 until the enclave holds keys again and Web3Signer has
+started. While the image and the distribution are from different releases, `provision` fails with
+`Signer speaks protocol version <n>, expected <m>` and `web3signer-enclave` retries it every few
+seconds. Key bundles keep their format, so the keys do not need sealing again. To go back before
+step 3, put back both the old enclave image (`sudo cp "$EIF.old" "$EIF"`) and the previous
+distribution, then `sudo systemctl restart web3signer-enclave web3signer`.
+
+Any other release upgrades as for any Web3Signer: download and check the new release's
+distribution as in step 2, install it into an empty `/opt/web3signer`, apply new database
+migrations, then `sudo systemctl restart web3signer`. If Web3Signer or `provision` then reports
 `Signer speaks protocol version <n>, expected <m>`, the release changed how it talks to the
 enclave: switch to the same release's enclave image, as above.
 
@@ -584,6 +631,7 @@ enclave: switch to the same release's enclave image, as above.
 | `provision` fails with `UNWRAP_FAILED` | KMS's answer was not in the expected form | Run `provision` again with `--Xdump-release-blob=<file>` and report the file |
 | `provision` fails with `The enclave loaded no key and rejected <n>` | The entries do not match the bundle's data key, for example entries copied in from another bundle. The enclave opens every entry, also those of keys it already holds, so this shows when the keys are provisioned again too | Seal the keys again into one bundle |
 | `provision` fails with `Provisioning incomplete: <l> loaded, <d> duplicates, <r> rejected of <n>` | Some entries did not open or do not match their public key: a damaged bundle. A key the enclave already holds counts as a duplicate only if its entry opens | Seal the keys again and run `provision` with the new bundle |
+| Signing answers 500 and Web3Signer logs `SIGNING_ROOT_MISMATCH` | Web3Signer and the enclave computed different signing roots | Check the request. If it is correct, report it |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
 | Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |
 | Signing answers 503 `Signer unavailable` | The enclave is down or restarting. Web3Signer logs `Failed request: <url> (503): Signer unavailable: <cause>` | Wait for `web3signer-enclave.service`. Web3Signer needs no restart |

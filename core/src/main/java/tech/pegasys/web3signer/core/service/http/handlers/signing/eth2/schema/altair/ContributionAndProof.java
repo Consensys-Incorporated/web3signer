@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.altair;
 
 import tech.pegasys.teku.infrastructure.unsigned.UInt64;
+import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.BLSSignature;
 
 import java.util.Objects;
@@ -47,6 +48,16 @@ public class ContributionAndProof {
         contributionAndProof.getAggregatorIndex(),
         new BLSSignature(contributionAndProof.getSelectionProof()),
         new SyncCommitteeContribution(contributionAndProof.getContribution()));
+  }
+
+  public tech.pegasys.teku.spec.datastructures.operations.versions.altair.ContributionAndProof
+      asInternalContributionAndProof(final Spec spec) {
+    final tech.pegasys.teku.spec.datastructures.operations.versions.altair.SyncCommitteeContribution
+        syncCommitteeContribution =
+            SyncCommitteeContribution.asInternalSyncCommitteeContribution(spec, contribution);
+    return spec.getSyncCommitteeUtilRequired(contribution.slot)
+        .createContributionAndProof(
+            aggregatorIndex, syncCommitteeContribution, selectionProof.asInternalBLSSignature());
   }
 
   @Override

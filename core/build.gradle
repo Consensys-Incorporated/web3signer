@@ -53,6 +53,9 @@ dependencies {
   // Test dependencies
   testImplementation (testFixtures(project(":signing")))
   testImplementation 'tech.pegasys.teku.internal:networks'
+  testImplementation 'tech.pegasys.teku.internal:spec::test-fixtures'
+  testImplementation 'tech.pegasys.teku.internal:bls::test-fixtures'
+  testImplementation 'tech.pegasys.teku.internal:kzg::test-fixtures'
   testImplementation 'io.vertx:vertx-junit5'
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-junit-jupiter'

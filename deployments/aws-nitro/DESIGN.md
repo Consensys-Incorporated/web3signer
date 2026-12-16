@@ -17,8 +17,10 @@ What you get:
 What you do not get:
 
 - **Slashing protection still rests on Web3Signer.** Any process on the instance can ask the
-  enclave to sign any data, slashable messages included. Protect the instance as you protect a
-  Web3Signer host today.
+  enclave for signatures under eth2 domains, slashable blocks and attestations included. The
+  enclave does not sign under any other domain. For message types other than blocks and
+  attestations it signs the object root it is sent, so it fixes the domain but not what the root
+  stands for. Protect the instance as you protect a Web3Signer host today.
 - **Whoever can change the key policy can release the keys to another image.** Choose who holds
   `ADMIN_ARN` with that in mind.
 - **The approved image is only as trustworthy as whoever built it.** Images are not reproducible
@@ -26,8 +28,9 @@ What you do not get:
   hands out the keys and report its PCR0.
 - **Every rebuild of the enclave image changes its measurement**, so the key policy must be
   updated before the new image can load keys.
-- **The signing extension does not work with enclave keys.** The enclave signs 32-byte signing
-  roots only, so `/api/v1/eth2/ext/sign` answers 400 for an enclave key.
+- **Some requests do not work with enclave keys.** The enclave signs eth2 message types only, so
+  `/api/v1/eth2/ext/sign` answers 400 for an enclave key. Commit-boost does not support enclave
+  keys.
 
 ## How it works
 
@@ -35,13 +38,13 @@ What you do not get:
 flowchart LR
   VC[Validator client] -- "HTTPS, Web3Signer API" --> W3S
   subgraph PARENT["Parent EC2 instance: untrusted for key custody"]
-    W3S["Web3Signer eth2<br/>HTTP, signing roots, slashing protection"]
+    W3S["Web3Signer eth2<br/>HTTP, typed requests, slashing protection"]
     PROV["web3signer enclave provision<br/>one-shot, ciphertext only"]
   end
   subgraph ENC["Nitro Enclave: measured image, no network"]
     SIG["Enclave signer, Java 25<br/>key table, blst through FFM"]
   end
-  W3S -- "vsock 16:5000<br/>STATUS, GET_PUBLIC_KEYS, SIGN" --> SIG
+  W3S -- "vsock 16:5000<br/>STATUS, GET_PUBLIC_KEYS, typed signing requests" --> SIG
   PROV -- "vsock 16:5000<br/>STATUS, GET_EVIDENCE, UNWRAP_DEK, LOAD_KEYS" --> SIG
   PROV -- "kms:Decrypt with Recipient" --> KMS[(AWS KMS)]
   W3S -- "JDBC, TLS" --> DB[(PostgreSQL)]
@@ -59,8 +62,10 @@ flowchart LR
 
 Sealing runs once, on your own machine. Provisioning runs after every enclave start: the enclave
 proves its image to KMS through the instance, receives the data key and loads the bundle.
-Web3Signer then asks the enclave for its public keys and sends it a signing root per request,
-checking slashing protection as today.
+Web3Signer then asks the enclave for its public keys and sends it a typed signing request per
+message, checking slashing protection as today. The enclave computes the signing root itself, from
+the block header or attestation data, or for other message types from the object root and type,
+and checks it against the one Web3Signer sent. It signs only when they match.
 
 Where each secret exists:
 
@@ -170,8 +175,8 @@ Measured on an `m5.xlarge` (Intel Xeon Platinum 8175M) with 10,000 keys in the e
   compute. That was measured with an earlier client that sent up to 8 requests per write; the
   current client sends one request at a time per connection and has not been measured on Nitro yet.
 - Debug and production mode signed at the same rate.
-- Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The signer
-  left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
+- Enclave memory comes in the steps of the allocator's reservation (1 GiB with hugepages). The
+  signer left about 800 MB of 1024 MiB unused. The enclave image is about 80 MB.
 - The enclave accepted connections about 2.3 s after `nitro-cli run-enclave` started. Provisioning
   10,000 keys took about 2 s; after `systemctl restart web3signer-enclave` the keys were back about
   8 s later.

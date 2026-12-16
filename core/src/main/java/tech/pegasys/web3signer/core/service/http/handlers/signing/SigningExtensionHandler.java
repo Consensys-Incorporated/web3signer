@@ -18,6 +18,8 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
+import tech.pegasys.web3signer.signing.ArtifactSigner;
+import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 
 import java.util.Optional;
 
@@ -39,10 +41,10 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
           .copy()
           .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
-  private final SignerForIdentifier signerForIdentifier;
+  private final ArtifactSignerProvider signerProvider;
 
-  public SigningExtensionHandler(final SignerForIdentifier signerForIdentifier) {
-    this.signerForIdentifier = signerForIdentifier;
+  public SigningExtensionHandler(final ArtifactSignerProvider signerProvider) {
+    this.signerProvider = signerProvider;
   }
 
   @Override
@@ -58,18 +60,21 @@ public class SigningExtensionHandler implements Handler<RoutingContext> {
       return;
     }
 
-    final Bytes payload = Bytes.wrap(body.getBytes(UTF_8));
-    final Optional<String> signature;
-    try {
-      signature = signerForIdentifier.sign(identifier, payload);
-    } catch (final UnsupportedOperationException e) {
-      // enclave keys sign 32-byte signing roots only, not this payload
-      routingContext.fail(BAD_REQUEST, new ErrorResponseException(e.getMessage()));
+    final Optional<ArtifactSigner> signer = signerProvider.getSigner(identifier);
+    if (signer.isEmpty()) {
+      routingContext.fail(NOT_FOUND, new ErrorResponseException("Identifier not found."));
       return;
     }
-    signature.ifPresentOrElse(
-        blsSigHex -> respondWithSignature(routingContext, payload, blsSigHex),
-        () -> routingContext.fail(NOT_FOUND, new ErrorResponseException("Identifier not found.")));
+    // an enclave key signs typed eth2 requests only, not this payload
+    if (!signer.get().signsAnyMessage()) {
+      routingContext.fail(
+          BAD_REQUEST,
+          new ErrorResponseException("This key signs typed eth2 signing requests only"));
+      return;
+    }
+
+    final Bytes payload = Bytes.wrap(body.getBytes(UTF_8));
+    respondWithSignature(routingContext, payload, signer.get().sign(payload).asHex());
   }
 
   private void respondWithSignature(

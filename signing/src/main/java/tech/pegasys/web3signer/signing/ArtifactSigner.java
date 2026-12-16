@@ -29,4 +29,12 @@ public interface ArtifactSigner {
   default boolean isDeletable() {
     return false;
   }
+
+  /**
+   * Whether {@link #sign(Bytes)} signs any message. False when it always throws {@link
+   * UnsupportedOperationException}.
+   */
+  default boolean signsAnyMessage() {
+    return true;
+  }
 }

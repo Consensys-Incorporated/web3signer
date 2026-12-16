@@ -242,22 +242,6 @@ class TekuSszCompatibilityTest {
   }
 
   @Test
-  void signRequest() throws Exception {
-    final byte[] publicKey = randomBytes(random, 48);
-    final byte[] signingRoot = randomBytes(random, 32);
-    final byte[] ours =
-        Messages.encodeSignRequest(new Messages.SignRequest(publicKey, signingRoot));
-    assertSameEncoding(
-        ours,
-        container(SszByteVectorSchema.create(48), SszByteVectorSchema.create(32)),
-        vector(publicKey),
-        vector(signingRoot));
-    final Messages.SignRequest decoded = Messages.decodeSignRequest(ours);
-    assertThat(decoded.pubKey()).isEqualTo(publicKey);
-    assertThat(decoded.signingRoot()).isEqualTo(signingRoot);
-  }
-
-  @Test
   void signResponse() throws Exception {
     final byte[] signature = randomBytes(random, 96);
     assertSameEncoding(

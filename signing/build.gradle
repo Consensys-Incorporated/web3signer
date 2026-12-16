@@ -63,6 +63,7 @@ dependencies {
 
   // Test Fixtures dependencies
   testFixturesApi 'tech.pegasys.teku.internal:bls'
+  testFixturesImplementation 'tech.pegasys.teku.internal:spec'
   testFixturesApi project(':enclave-protocol')
   testFixturesImplementation 'com.fasterxml.jackson.core:jackson-databind'
   testFixturesImplementation 'org.apache.commons:commons-lang3'

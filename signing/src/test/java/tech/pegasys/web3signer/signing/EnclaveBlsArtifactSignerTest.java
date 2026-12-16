@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import tech.pegasys.teku.bls.BLS;
 import tech.pegasys.teku.bls.BLSKeyPair;
+import tech.pegasys.teku.infrastructure.bytes.Bytes4;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.client.EnclaveException;
 import tech.pegasys.web3signer.enclave.client.EnclaveUnavailableException;
@@ -30,6 +31,7 @@ import java.time.Duration;
 import java.util.List;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -37,7 +39,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class EnclaveBlsArtifactSignerTest {
   private final BLSKeyPair key = FakeEnclaveSigner.randomKeys(1).get(0);
   private final byte[] publicKey = key.getPublicKey().toBytesCompressed().toArray();
-  private final Bytes root = Bytes.random(32);
+  private final Eth2SigningMessage message = FakeEnclaveSigner.signingMessage();
+  private final Bytes root = message.signingRoot();
 
   @Test
   void signerIsUnavailableOnceTheEnclaveIsStopped() {
@@ -45,12 +48,12 @@ class EnclaveBlsArtifactSignerTest {
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
-      assertThat(signer.sign(root).getSignatureData())
+      assertThat(signer.sign(message).getSignatureData())
           .isEqualTo(BLS.sign(key.getSecretKey(), root));
 
       enclave.close();
 
-      assertThatThrownBy(() -> signer.sign(root))
+      assertThatThrownBy(() -> signer.sign(message))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith("Signer unavailable: ")
           .hasCauseInstanceOf(EnclaveUnavailableException.class);
@@ -65,7 +68,7 @@ class EnclaveBlsArtifactSignerTest {
             client(EnclaveAddress.tcp("127.0.0.1", silent.getLocalPort()), 200)) {
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(root))
+      assertThatThrownBy(() -> signer.sign(message))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith("Signer unavailable: Enclave signer did not answer within 200 ms")
           .hasCauseInstanceOf(EnclaveUnavailableException.class);
@@ -79,10 +82,10 @@ class EnclaveBlsArtifactSignerTest {
       enclave.load(FakeEnclaveSigner.randomKeys(1));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(root))
+      assertThatThrownBy(() -> signer.sign(message))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith(
-              "Signer unavailable: Enclave signer refused SIGN: RESOURCE_UNAVAILABLE")
+              "Signer unavailable: Enclave signer refused SIGN_OBJECT_ROOT: RESOURCE_UNAVAILABLE")
           .hasCauseInstanceOf(EnclaveException.class);
     }
   }
@@ -94,10 +97,10 @@ class EnclaveBlsArtifactSignerTest {
         EnclaveClient client = client(enclave.address(), 2000)) {
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(root))
+      assertThatThrownBy(() -> signer.sign(message))
           .isInstanceOf(SignerUnavailableException.class)
           .hasMessageStartingWith(
-              "Signer unavailable: Enclave signer refused SIGN: NOT_INITIALIZED")
+              "Signer unavailable: Enclave signer refused SIGN_OBJECT_ROOT: NOT_INITIALIZED")
           .hasCauseInstanceOf(EnclaveException.class);
     }
   }
@@ -109,12 +112,13 @@ class EnclaveBlsArtifactSignerTest {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
-      enclave.refuse(Protocol.SIGN, result);
+      enclave.refuse(Protocol.SIGN_OBJECT_ROOT, result);
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
 
-      assertThatThrownBy(() -> signer.sign(root))
+      assertThatThrownBy(() -> signer.sign(message))
           .isExactlyInstanceOf(EnclaveException.class)
-          .hasMessageStartingWith("Enclave signer refused SIGN: " + Protocol.resultName(result));
+          .hasMessageStartingWith(
+              "Enclave signer refused SIGN_OBJECT_ROOT: " + Protocol.resultName(result));
     }
   }
 
@@ -155,16 +159,52 @@ class EnclaveBlsArtifactSignerTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 32, 33, 100})
+  void rawSignIsUnsupportedForEveryMessage(final int size) {
+    try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
+      final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
+
+      assertThatThrownBy(() -> signer.sign(Bytes.random(size)))
+          .isInstanceOf(UnsupportedOperationException.class)
+          .hasMessage("Enclave keys sign typed eth2 signing requests only");
+    }
+  }
+
   @Test
-  void onlySigningRootsAreSigned() {
+  void mismatchIsAnEnclaveException() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         EnclaveClient client = client(enclave.address(), 2000)) {
       enclave.load(List.of(key));
       final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
+      final Eth2SigningMessage otherRoot =
+          new Eth2SigningMessage(Bytes.random(32), message::inputs);
 
-      assertThatThrownBy(() -> signer.sign(Bytes.random(33)))
-          .isInstanceOf(UnsupportedOperationException.class)
-          .hasMessageContaining("32-byte signing roots only");
+      assertThatThrownBy(() -> signer.sign(otherRoot))
+          .isExactlyInstanceOf(EnclaveException.class)
+          .satisfies(
+              e ->
+                  assertThat(((EnclaveException) e).result())
+                      .isEqualTo(Protocol.SIGNING_ROOT_MISMATCH))
+          .hasMessageContaining("the signing root differs from the one the enclave computed");
+    }
+  }
+
+  @Test
+  void refusesADomainTheEnclaveDoesNotSign() {
+    try (EnclaveClient client = client(EnclaveAddress.tcp("127.0.0.1", 1), 2000)) {
+      final EnclaveBlsArtifactSigner signer = new EnclaveBlsArtifactSigner(client, publicKey);
+      final Eth2SigningInputs blsToExecutionChange =
+          new Eth2SigningInputs(
+              Bytes4.fromHexString("0x00000000"),
+              Bytes32.ZERO,
+              new Eth2SigningInputs.DomainObjectRoot(
+                  Bytes4.fromHexString("0x0a000000"), Bytes32.ZERO));
+
+      assertThatThrownBy(
+              () -> signer.sign(new Eth2SigningMessage(root, () -> blsToExecutionChange)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("No sign type for domain type 0x0a000000");
     }
   }
 

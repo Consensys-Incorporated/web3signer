@@ -26,7 +26,9 @@ import org.apache.tuweni.bytes.Bytes;
  * A BLS signer whose secret key lives in an enclave signer. Read-only: the key cannot be deleted or
  * replaced through Web3Signer.
  */
-public class EnclaveBlsArtifactSigner implements ArtifactSigner {
+public class EnclaveBlsArtifactSigner implements Eth2ArtifactSigner {
+  private static final EnclaveSignRequestMapper REQUEST_MAPPER = new EnclaveSignRequestMapper();
+
   private final EnclaveClient client;
   private final byte[] publicKey;
   private final String identifier;
@@ -53,26 +55,34 @@ public class EnclaveBlsArtifactSigner implements ArtifactSigner {
   }
 
   /**
-   * Signs a 32-byte signing root, as every eth2 signing request does.
+   * Enclave keys sign eth2 messages only.
    *
-   * @throws UnsupportedOperationException for a message of any other length: the enclave signs
-   *     signing roots only, so the signing extension endpoint is not available for enclave keys
-   * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
-   *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
-   * @throws EnclaveException when the enclave signer refuses for any other reason, for example
-   *     {@code BAD_REQUEST} or {@code INTERNAL_ERROR}
+   * @throws UnsupportedOperationException always
    */
   @Override
   public BlsArtifactSignature sign(final Bytes message) {
-    if (message.size() != Protocol.SIGNING_ROOT_SIZE) {
-      throw new UnsupportedOperationException(
-          "Enclave keys sign 32-byte signing roots only, not a message of "
-              + message.size()
-              + " bytes");
-    }
+    throw new UnsupportedOperationException("Enclave keys sign typed eth2 signing requests only");
+  }
+
+  @Override
+  public boolean signsAnyMessage() {
+    return false;
+  }
+
+  /**
+   * Sends the message's inputs, so the enclave computes the signing root itself and refuses a
+   * message whose root differs.
+   *
+   * @throws SignerUnavailableException when the enclave signer cannot be reached, times out, does
+   *     not hold the key, or holds no keys yet (an enclave signer restarted but not provisioned)
+   * @throws EnclaveException when the enclave signer refuses for any other reason, for example
+   *     {@code SIGNING_ROOT_MISMATCH} or {@code BAD_REQUEST}
+   */
+  @Override
+  public BlsArtifactSignature sign(final Eth2SigningMessage message) {
     final byte[] signature;
     try {
-      signature = client.sign(publicKey, message.toArrayUnsafe());
+      signature = client.sign(REQUEST_MAPPER.map(publicKey, message));
     } catch (final EnclaveUnavailableException e) {
       throw new SignerUnavailableException(e);
     } catch (final EnclaveException e) {

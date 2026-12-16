@@ -41,7 +41,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.stream.Stream;
 
 import io.vertx.ext.web.RoutingContext;
-import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -67,10 +66,7 @@ class CommitBoostGenerateProxyKeyHandlerTest {
         .thenReturn("{\"pubkey\":\"" + consensus.getIdentifier() + "\",\"scheme\":\"ECDSA\"}");
 
     new CommitBoostGenerateProxyKeyHandler(
-            provider,
-            new TestCommitBoostParameters(keystores, passwords),
-            spec,
-            NoOpMetricsSystem.NO_OP_COUNTER)
+            provider, new TestCommitBoostParameters(keystores, passwords), spec)
         .handle(context);
 
     verify(context).fail(eq(500), any(ErrorResponseException.class));
@@ -101,10 +97,7 @@ class CommitBoostGenerateProxyKeyHandlerTest {
 
     try {
       new CommitBoostGenerateProxyKeyHandler(
-              provider,
-              new TestCommitBoostParameters(keystores, passwords),
-              spec,
-              NoOpMetricsSystem.NO_OP_COUNTER)
+              provider, new TestCommitBoostParameters(keystores, passwords), spec)
           .handle(context);
     } finally {
       Files.setPosixFilePermissions(keystoreDir, PosixFilePermissions.fromString("rwx------"));

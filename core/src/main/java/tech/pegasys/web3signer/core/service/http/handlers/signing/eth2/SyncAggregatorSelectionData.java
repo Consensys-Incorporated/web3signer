@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.core.service.http.handlers.signing.eth2;
 
 import tech.pegasys.teku.infrastructure.unsigned.UInt64;
+import tech.pegasys.teku.spec.datastructures.operations.versions.altair.SyncAggregatorSelectionDataSchema;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -37,5 +38,11 @@ public class SyncAggregatorSelectionData {
   @JsonProperty(value = "subcommittee_index")
   public UInt64 getSubcommitteeIndex() {
     return subcommitteeIndex;
+  }
+
+  public tech.pegasys.teku.spec.datastructures.operations.versions.altair
+          .SyncAggregatorSelectionData
+      asInternalSyncAggregatorSelectionData() {
+    return SyncAggregatorSelectionDataSchema.INSTANCE.create(slot, subcommitteeIndex);
   }
 }
