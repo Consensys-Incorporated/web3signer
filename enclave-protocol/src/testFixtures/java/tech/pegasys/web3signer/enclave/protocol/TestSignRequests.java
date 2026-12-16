@@ -23,12 +23,11 @@ import java.security.SecureRandom;
 import java.util.Random;
 
 /**
- * Signing requests and random values for tests. The {@code (pubKey, ...)} builders carry the
- * signing root the enclave computes.
+ * Signing requests and random values for tests. The {@code (pubKey, ..., settings)} builders sign
+ * on the network of the given settings, with the signing root the enclave computes.
  */
 public final class TestSignRequests {
   private static final byte[] FORK_VERSION = new byte[] {1, 2, 3, 4};
-  private static final byte[] GENESIS_VALIDATORS_ROOT = new byte[32];
 
   private static final Random RANDOM = new SecureRandom();
 
@@ -76,12 +75,14 @@ public final class TestSignRequests {
 
   // Requests with the right signing root
 
-  public static SignRequest block(final byte[] pubKey) {
+  public static SignRequest block(final byte[] pubKey, final KeySettings settings) {
     return request(
-        pubKey, new BeaconBlockHeader(7, 3, randomBytes(32), randomBytes(32), randomBytes(32)));
+        pubKey,
+        new BeaconBlockHeader(7, 3, randomBytes(32), randomBytes(32), randomBytes(32)),
+        settings);
   }
 
-  public static SignRequest attestation(final byte[] pubKey) {
+  public static SignRequest attestation(final byte[] pubKey, final KeySettings settings) {
     return request(
         pubKey,
         new AttestationData(
@@ -89,31 +90,38 @@ public final class TestSignRequests {
             1,
             randomBytes(32),
             new Checkpoint(1, randomBytes(32)),
-            new Checkpoint(2, randomBytes(32))));
-  }
-
-  public static SignRequest objectRoot(final byte[] pubKey, final SignType type) {
-    return objectRoot(pubKey, type, randomBytes(32));
+            new Checkpoint(2, randomBytes(32))),
+        settings);
   }
 
   public static SignRequest objectRoot(
-      final byte[] pubKey, final SignType type, final byte[] objectRoot) {
-    return request(pubKey, new ObjectRoot(type, objectRoot));
+      final byte[] pubKey, final SignType type, final KeySettings settings) {
+    return objectRoot(pubKey, type, randomBytes(32), settings);
   }
 
-  /** A RANDAO reveal, for tests that only need some request. */
+  public static SignRequest objectRoot(
+      final byte[] pubKey,
+      final SignType type,
+      final byte[] objectRoot,
+      final KeySettings settings) {
+    return request(pubKey, new ObjectRoot(type, objectRoot), settings);
+  }
+
+  /** A RANDAO reveal under the default settings, for tests that only need some request. */
   public static SignRequest any(final byte[] pubKey) {
-    return objectRoot(pubKey, SignType.RANDAO_REVEAL);
+    return objectRoot(pubKey, SignType.RANDAO_REVEAL, TestKeySettings.DEFAULT);
   }
 
-  public static SignRequest request(final byte[] pubKey, final SignPayload payload) {
+  public static SignRequest request(
+      final byte[] pubKey, final SignPayload payload, final KeySettings settings) {
+    final byte[] genesisValidatorsRoot = settings.genesisValidatorsRoot();
     final SignRequest unsigned =
-        new SignRequest(pubKey, FORK_VERSION, GENESIS_VALIDATORS_ROOT, payload, new byte[32]);
+        new SignRequest(pubKey, FORK_VERSION, genesisValidatorsRoot, payload, new byte[32]);
     return new SignRequest(
         pubKey,
         FORK_VERSION,
-        GENESIS_VALIDATORS_ROOT,
+        genesisValidatorsRoot,
         payload,
-        SignRequests.computeSigningRoot(unsigned));
+        SignRequests.computeSigningRoot(unsigned, settings));
   }
 }

@@ -37,13 +37,13 @@ import tech.pegasys.web3signer.enclave.transport.Connection;
 
 import java.io.EOFException;
 import java.io.IOException;
-import java.lang.foreign.MemorySegment;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Serves one connection on its own thread: reads a request, answers it, and reads the next.
@@ -80,6 +80,7 @@ final class ConnectionHandler {
 
   private final Connection connection;
   private final SignerContext context;
+  private final SignChecks checks = new SignChecks();
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -153,16 +154,21 @@ final class ConnectionHandler {
       return NOT_INITIALIZED;
     }
     final SignRequest request = SignRequests.decode(opcode, body);
-    final MemorySegment secret = context.keys().lookup(request.pubKey());
-    if (secret == null) {
+    final KeyTable.LoadedKey key = context.keys().lookup(request.pubKey());
+    if (key == null) {
       return UNKNOWN_KEY;
     }
-    final byte[] signingRoot = SignRequests.computeSigningRoot(request);
+    final Optional<String> refusal = checks.refusal(request, key.settings());
+    if (refusal.isPresent()) {
+      Log.warn(describe(request) + " refused: " + refusal.get());
+      return Reply.refused(Protocol.NOT_ALLOWED, refusal.get());
+    }
+    final byte[] signingRoot = SignRequests.computeSigningRoot(request, key.settings());
     if (!Arrays.equals(signingRoot, request.signingRoot())) {
       Log.warn(describe(request) + " refused: " + ROOT_MISMATCH_MESSAGE);
       return ROOT_MISMATCH;
     }
-    return Reply.ok(Messages.encodeSignature(context.blst().sign(secret, signingRoot)));
+    return Reply.ok(Messages.encodeSignature(context.blst().sign(key.scalar(), signingRoot)));
   }
 
   /** The opcode, and for an object root its sign type, which names the domain. */

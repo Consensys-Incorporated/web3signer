@@ -21,9 +21,11 @@ import static tech.pegasys.web3signer.signing.util.IdentifierUtils.normaliseIden
 import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.web3signer.core.metrics.SlashingProtectionMetrics;
 import tech.pegasys.web3signer.core.service.http.ArtifactType;
+import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
 import tech.pegasys.web3signer.core.service.http.handlers.signing.eth2.schema.AttestationData;
 import tech.pegasys.web3signer.core.service.http.metrics.HttpApiMetrics;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
+import tech.pegasys.web3signer.signing.EnclaveSigningRefusedException;
 import tech.pegasys.web3signer.signing.Eth2ArtifactSigner;
 import tech.pegasys.web3signer.signing.Eth2SigningMessage;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
@@ -59,6 +61,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
 
   public static final int NOT_FOUND = 404;
   public static final int BAD_REQUEST = 400;
+  public static final int FORBIDDEN = 403;
   public static final int SLASHING_PROTECTION_ENFORCED = 412;
 
   public Eth2SignForIdentifierHandler(
@@ -125,6 +128,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       if (slashingProtection.isPresent()) {
         handleSigning(
             routingContext,
+            eth2SigningRequestBody.type(),
             message,
             normalisedIdentifier,
             signature ->
@@ -133,6 +137,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
       } else {
         handleSigning(
             routingContext,
+            eth2SigningRequestBody.type(),
             message,
             normalisedIdentifier,
             signature -> respondWithSignature(routingContext, signature));
@@ -142,6 +147,7 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
 
   private void handleSigning(
       final RoutingContext routingContext,
+      final ArtifactType type,
       final Eth2SigningMessage message,
       final String normalisedIdentifier,
       final Consumer<String> signatureConsumer) {
@@ -155,6 +161,11 @@ public class Eth2SignForIdentifierHandler implements Handler<RoutingContext> {
     } catch (final SignerUnavailableException e) {
       httpMetrics.getSignerUnavailableCounter().inc();
       throw e;
+    } catch (final EnclaveSigningRefusedException e) {
+      LOG.warn("Enclave signer refused {} for {}: {}", type, normalisedIdentifier, e.reason());
+      routingContext.fail(
+          FORBIDDEN, new ErrorResponseException("Enclave signer refused: " + e.reason(), e));
+      return;
     }
     signature.ifPresentOrElse(
         signatureConsumer,

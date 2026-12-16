@@ -24,7 +24,10 @@ import tech.pegasys.web3signer.bls.keystore.model.CipherParam;
 import tech.pegasys.web3signer.bls.keystore.model.CipherSpec;
 import tech.pegasys.web3signer.bls.keystore.model.Pbkdf2Param;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
+import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
@@ -88,7 +91,10 @@ class KeySealerTest {
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
       sealed =
           new KeySealer(broker)
-              .sealToFile(new KeySealer.Sources(keystores, passwordFile, null, null), bundleFile);
+              .sealToFile(
+                  new KeySealer.Sources(keystores, passwordFile, null, null),
+                  TestSealSettings.SETTINGS,
+                  bundleFile);
     }
     assertThat(sealed).isEqualTo(new KeySealer.Result(3, "dev"));
 
@@ -107,11 +113,48 @@ class KeySealerTest {
   }
 
   @Test
+  void settingsAreSealedWithEachKey() {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
+    final byte[] root = new byte[32];
+    Arrays.fill(root, (byte) 7);
+    final KeyBundle.Network network = new KeyBundle.Network(root, new byte[] {0, 0, 9, 16});
+    final KeySealer.Settings settings = new KeySealer.Settings(network, true, false);
+
+    try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey);
+        FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        EnclaveClient client =
+            EnclaveClient.create(enclave.address(), EnclaveClient.Options.DEFAULT)) {
+      final KeyBundle bundle = new KeySealer(broker).seal(keys, settings);
+      assertThat(bundle.network()).isEqualTo(network);
+      for (final SealedKey key : bundle.keys()) {
+        final KeySettings sealed = key.settings();
+        assertThat(sealed.allowsVoluntaryExits()).isTrue();
+        assertThat(sealed.allowsDeposits()).isFalse();
+        assertThat(sealed.genesisValidatorsRoot()).isEqualTo(network.genesisValidatorsRoot());
+        assertThat(sealed.genesisForkVersion()).isEqualTo(network.genesisForkVersion());
+      }
+
+      // the enclave opens each entry with its public key and settings as additional data
+      final KeyProvisioner.Result result =
+          new KeyProvisioner(
+                  broker,
+                  client,
+                  new KeyProvisioner.Options(
+                      Duration.ZERO, EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null))
+              .provision(bundle);
+      assertThat(result.counts()).isEqualTo(new KeyLoadCounts(2, 0, 0));
+      assertThat(keys).allMatch(enclave::holds);
+    }
+  }
+
+  @Test
   void sealToFileReplacesAnExistingBundle() throws IOException {
     final Path raw = writeRawKeys(FakeEnclaveSigner.randomKeys(2));
     final Path bundleFile = Files.writeString(dir.resolve("keys.bundle.json"), "old");
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
-      new KeySealer(broker).sealToFile(new KeySealer.Sources(null, null, null, raw), bundleFile);
+      new KeySealer(broker)
+          .sealToFile(
+              new KeySealer.Sources(null, null, null, raw), TestSealSettings.SETTINGS, bundleFile);
     }
     assertThat(KeyBundleFile.read(bundleFile).keys()).hasSize(2);
   }
@@ -120,7 +163,7 @@ class KeySealerTest {
   void sealedKeysAreBoundToTheirPublicKeys() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
     try (DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
-      final KeyBundle bundle = new KeySealer(broker).seal(keys);
+      final KeyBundle bundle = new KeySealer(broker).seal(keys, TestSealSettings.SETTINGS);
       assertThat(bundle.dek().provider()).isEqualTo(KeyBundle.Provider.DEV);
       assertThat(bundle.keys())
           .extracting(key -> Bytes.wrap(key.pubKey()))
@@ -249,7 +292,10 @@ class KeySealerTest {
     closed.close();
     final Path raw = Files.writeString(dir.resolve("raw.txt"), "not a key\n");
     final KeySealer.Sources unreadable = new KeySealer.Sources(null, null, null, raw);
-    assertThatThrownBy(() -> new KeySealer(closed).sealToFile(unreadable, dir.resolve("out.json")))
+    assertThatThrownBy(
+            () ->
+                new KeySealer(closed)
+                    .sealToFile(unreadable, TestSealSettings.SETTINGS, dir.resolve("out.json")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("The dev key release broker is closed");
   }
@@ -265,20 +311,36 @@ class KeySealerTest {
     final Path missing = dir.resolve("typo");
 
     assertThatThrownBy(
-            () -> sealer.sealToFile(new KeySealer.Sources(missing, file, null, null), output))
+            () ->
+                sealer.sealToFile(
+                    new KeySealer.Sources(missing, file, null, null),
+                    TestSealSettings.SETTINGS,
+                    output))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Keystores directory " + missing + " does not exist or is not a directory");
     assertThatThrownBy(
-            () -> sealer.sealToFile(new KeySealer.Sources(keystores, missing, null, null), output))
+            () ->
+                sealer.sealToFile(
+                    new KeySealer.Sources(keystores, missing, null, null),
+                    TestSealSettings.SETTINGS,
+                    output))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Keystores password file " + missing + " does not exist or is not a file");
     assertThatThrownBy(
-            () -> sealer.sealToFile(new KeySealer.Sources(keystores, null, missing, null), output))
+            () ->
+                sealer.sealToFile(
+                    new KeySealer.Sources(keystores, null, missing, null),
+                    TestSealSettings.SETTINGS,
+                    output))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage(
             "Keystores passwords directory " + missing + " does not exist or is not a directory");
     assertThatThrownBy(
-            () -> sealer.sealToFile(new KeySealer.Sources(null, null, null, missing), output))
+            () ->
+                sealer.sealToFile(
+                    new KeySealer.Sources(null, null, null, missing),
+                    TestSealSettings.SETTINGS,
+                    output))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Raw keys file " + missing + " does not exist or is not a file");
   }
@@ -300,7 +362,7 @@ class KeySealerTest {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(2);
     final List<Bytes> secrets =
         keys.stream().map(key -> (Bytes) key.getSecretKey().toBytes()).toList();
-    new KeySealer(new DevKeyReleaseBroker(masterKey)).seal(keys);
+    new KeySealer(new DevKeyReleaseBroker(masterKey)).seal(keys, TestSealSettings.SETTINGS);
     assertThat(keys)
         .extracting(key -> (Bytes) key.getSecretKey().toBytes())
         .containsExactlyElementsOf(secrets);
@@ -311,7 +373,10 @@ class KeySealerTest {
     final Path raw = writeRawKeys(FakeEnclaveSigner.randomKeys(2));
     try (RecordingBroker broker = new RecordingBroker(new DevKeyReleaseBroker(masterKey))) {
       new KeySealer(broker)
-          .sealToFile(new KeySealer.Sources(null, null, null, raw), dir.resolve("out.json"));
+          .sealToFile(
+              new KeySealer.Sources(null, null, null, raw),
+              TestSealSettings.SETTINGS,
+              dir.resolve("out.json"));
       assertThat(broker.dataKey).containsOnly(0);
     }
   }
@@ -324,7 +389,9 @@ class KeySealerTest {
               () ->
                   new KeySealer(broker)
                       .sealToFile(
-                          new KeySealer.Sources(null, null, null, raw), dir.resolve("out.json")))
+                          new KeySealer.Sources(null, null, null, raw),
+                          TestSealSettings.SETTINGS,
+                          dir.resolve("out.json")))
           .isInstanceOf(EnclaveHostException.class);
       assertThat(broker.dataKey).containsOnly(0);
     }
@@ -450,7 +517,10 @@ class KeySealerTest {
     assertThatThrownBy(
             () ->
                 new KeySealer(closed)
-                    .sealToFile(new KeySealer.Sources(null, null, null, raw), output))
+                    .sealToFile(
+                        new KeySealer.Sources(null, null, null, raw),
+                        TestSealSettings.SETTINGS,
+                        output))
         .isInstanceOf(EnclaveHostException.class)
         .hasMessage("Cannot write bundle " + output + ": no such directory " + output.getParent());
   }
