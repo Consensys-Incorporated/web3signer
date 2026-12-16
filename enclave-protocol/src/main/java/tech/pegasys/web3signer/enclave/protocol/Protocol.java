@@ -12,9 +12,9 @@
  */
 package tech.pegasys.web3signer.enclave.protocol;
 
-/** Constants of the enclave signer wire protocol, version 1. */
+/** Constants of the enclave signer wire protocol, version 2. */
 public final class Protocol {
-  public static final int VERSION = 1;
+  public static final int VERSION = 2;
 
   // Opcodes: the kind of a request frame
   public static final int STATUS = 0x01;

@@ -122,7 +122,7 @@ answer to request 7 carries the error message `no key`:
 
 ## Messages
 
-Protocol version 1. A request is a frame whose `kind` is the opcode, and its body is the request
+Protocol version 2. A request is a frame whose `kind` is the opcode, and its body is the request
 content below. The response is a frame whose `kind` is the result code. With `OK` its body is the
 response content below; with any other result it is an `ErrorMessage`.
 
@@ -621,7 +621,6 @@ the body and refuses a signer that speaks another version without retrying, so a
 layout is reported as a version mismatch rather than as a malformed answer. A signer answers an
 opcode it does not know with `UNSUPPORTED`.
 
-The three signing opcodes replace an earlier `SIGN` (`0x03`), which signed any 32-byte root.
-`0x03` is not reused, and a signer answers it with `UNSUPPORTED`. A client and a signer from
-releases on either side of that change agree on `STATUS`, but every signing request is answered
-with `UNSUPPORTED`.
+Version 2 replaces the `SIGN` (`0x03`) of version 1, which signed any 32-byte root, with the three
+signing opcodes. `0x03` is not reused, and a signer answers it with `UNSUPPORTED`. A client and a
+signer from releases on either side of that change refuse each other at `STATUS`.

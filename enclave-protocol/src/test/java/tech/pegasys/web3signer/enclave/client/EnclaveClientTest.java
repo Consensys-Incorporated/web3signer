@@ -715,9 +715,12 @@ class EnclaveClientTest {
             (self, connection, index) -> {
               ScriptedTcpServer.respond(
                   connection, self.read(connection), Protocol.OK, ScriptedTcpServer.status(1));
-              // a v2 STATUS may have another layout: only the version must be readable
+              // a later version's STATUS may have another layout: only the version must be readable
               final byte[] body =
-                  ByteBuffer.allocate(60).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 2).array();
+                  ByteBuffer.allocate(60)
+                      .order(ByteOrder.LITTLE_ENDIAN)
+                      .putLong(0, Protocol.VERSION + 1)
+                      .array();
               ScriptedTcpServer.respond(connection, self.read(connection), Protocol.OK, body);
               while (true) {
                 self.read(connection);
@@ -731,7 +734,8 @@ class EnclaveClientTest {
     client.status(); // pools the connection, so the refused STATUS is one a failure could resend
     assertThatThrownBy(client::status)
         .isInstanceOfSatisfying(
-            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
+            UnsupportedProtocolVersionException.class,
+            e -> assertThat(e.version()).isEqualTo(Protocol.VERSION + 1));
     assertThat(connects).hasValue(1);
   }
 
@@ -741,7 +745,7 @@ class EnclaveClientTest {
     final ScriptedTcpServer server =
         server(
             (self, connection, index) -> {
-              final byte[] body = new byte[] {2};
+              final byte[] body = new byte[] {(byte) (Protocol.VERSION + 1)};
               ScriptedTcpServer.respond(connection, self.read(connection), Protocol.OK, body);
               self.read(connection); // the session closes instead of sending more
             });
@@ -750,7 +754,8 @@ class EnclaveClientTest {
     try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
       assertThatThrownBy(session::status)
           .isInstanceOfSatisfying(
-              UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
+              UnsupportedProtocolVersionException.class,
+              e -> assertThat(e.version()).isEqualTo(Protocol.VERSION + 1));
       assertThatThrownBy(session::status).isInstanceOf(EnclaveUnavailableException.class);
     }
     assertThat(server.received).hasSize(1);

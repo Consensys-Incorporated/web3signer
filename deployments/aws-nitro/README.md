@@ -567,22 +567,32 @@ The bundle stays valid.
 
 ### Upgrade Web3Signer
 
-The release that adds typed signing requests changes how Web3Signer talks to the enclave, and needs
-more than a restart. Move the previous distribution aside rather than deleting it, and keep it
-until the last step:
+The release that adds typed signing requests moves the enclave protocol to version 2, and needs more
+than a restart. Web3Signer, `provision` and `enclave status` refuse an enclave of another release,
+so switch the enclave image and the distribution together. Move the previous distribution aside
+rather than deleting it, and keep it until the last step:
 
-1. Follow steps 1 to 3 of [Switch to a new enclave image](#switch-to-a-new-enclave-image) with the
-   release's enclave image: allow both PCR0s, install the image and restart `web3signer-enclave`.
-2. Install the new distribution and restart Web3Signer, as described for any other release below.
+1. Follow steps 1 and 2 of [Switch to a new enclave image](#switch-to-a-new-enclave-image) with the
+   release's enclave image: build its EIF and allow both PCR0s.
+2. Install the new distribution and apply its database migrations, as described for any other
+   release below, but do not restart Web3Signer yet. Then install the new image and restart both
+   services:
+
+   ```bash
+   sudo install -m 0644 ~/web3signer-enclave-new.eif "$EIF"
+   sudo systemctl restart web3signer-enclave web3signer
+   $W3S enclave status --address=$ENCLAVE --wait-seconds=60 --min-keys=<number of your keys>
+   ```
+
 3. Once Web3Signer signs with your enclave keys again, follow step 4 of the switch to allow only the
    new PCR0.
 
-Signing stops between steps 1 and 2, so do them together. Web3Signer still loads the keys and
-reports the enclave up, but every signature with an enclave key answers 500 and Web3Signer logs
-`UNSUPPORTED`. Key bundles keep their format, so the keys do not need sealing again. To go back
-before step 3, put back both the old enclave image (`sudo cp "$EIF.old" "$EIF"`, then restart
-`web3signer-enclave`) and the previous distribution, then `sudo systemctl restart web3signer`: the
-old image alone still answers 500 to the new Web3Signer.
+Signing stops from the restart in step 2 until the enclave holds keys again and Web3Signer has
+started. While the image and the distribution are from different releases, `provision` fails with
+`Signer speaks protocol version <n>, expected <m>` and `web3signer-enclave` retries it every few
+seconds. Key bundles keep their format, so the keys do not need sealing again. To go back before
+step 3, put back both the old enclave image (`sudo cp "$EIF.old" "$EIF"`) and the previous
+distribution, then `sudo systemctl restart web3signer-enclave web3signer`.
 
 Any other release upgrades as for any Web3Signer: download and check the new release's
 distribution as in step 2, install it into an empty `/opt/web3signer`, apply new database
