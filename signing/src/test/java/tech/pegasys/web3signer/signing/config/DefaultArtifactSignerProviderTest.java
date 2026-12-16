@@ -136,8 +136,10 @@ class DefaultArtifactSignerProviderTest {
     // set up mock signers
     final ArtifactSigner mockSigner1 = mock(ArtifactSigner.class);
     when(mockSigner1.getIdentifier()).thenReturn(PUBLIC_KEY1);
+    when(mockSigner1.signsAnyMessage()).thenReturn(true);
     final ArtifactSigner mockSigner2 = mock(ArtifactSigner.class);
     when(mockSigner2.getIdentifier()).thenReturn(PUBLIC_KEY2);
+    when(mockSigner2.signsAnyMessage()).thenReturn(true);
 
     signerProvider =
         new DefaultArtifactSignerProvider(
@@ -165,6 +167,45 @@ class DefaultArtifactSignerProviderTest {
         .containsExactlyInAnyOrder(getPublicKeysArray(key2ProxyKeyPairs));
     assertThat(key2ProxyPublicKeys.get(KeyType.SECP256K1))
         .containsExactlyInAnyOrder(getCompressedSECPPublicKeysArray(key2SecpKeyPairs));
+  }
+
+  @Test
+  void proxySignersAreNotLoadedForSignerThatSignsOnlyTypedMessages() throws IOException {
+    final KeystoresParameters commitBoostParameters =
+        new TestCommitBoostParameters(commitBoostKeystoresPath, commitBoostPasswordDir);
+
+    // BLS proxy keys are seeded by index, so only the enclave key gets them
+    final List<ECKeyPair> key1SecpKeyPairs = randomSecpV3Keystores(PUBLIC_KEY1);
+    final List<BLSKeyPair> key2ProxyKeyPairs = randomBLSV4Keystores(PUBLIC_KEY2);
+    final List<ECKeyPair> key2SecpKeyPairs = randomSecpV3Keystores(PUBLIC_KEY2);
+
+    final ArtifactSigner fileSigner = mock(ArtifactSigner.class);
+    when(fileSigner.getIdentifier()).thenReturn(PUBLIC_KEY1);
+    when(fileSigner.signsAnyMessage()).thenReturn(true);
+    final ArtifactSigner enclaveSigner = mock(ArtifactSigner.class);
+    when(enclaveSigner.getIdentifier()).thenReturn(PUBLIC_KEY2);
+    when(enclaveSigner.signsAnyMessage()).thenReturn(false);
+
+    signerProvider =
+        new DefaultArtifactSignerProvider(
+            () -> MappedResults.newInstance(List.of(fileSigner, enclaveSigner), 0),
+            Optional.empty(),
+            Optional.of(commitBoostParameters));
+
+    assertThatCode(() -> signerProvider.load().get()).doesNotThrowAnyException();
+
+    final Map<KeyType, Set<String>> key1ProxyPublicKeys =
+        signerProvider.getProxyIdentifiers(PUBLIC_KEY1);
+    assertThat(key1ProxyPublicKeys.get(KeyType.SECP256K1))
+        .containsExactlyInAnyOrder(getCompressedSECPPublicKeysArray(key1SecpKeyPairs));
+
+    assertThat(signerProvider.getProxyIdentifiers(PUBLIC_KEY2)).isEmpty();
+    for (final String proxyPubKey : getPublicKeysArray(key2ProxyKeyPairs)) {
+      assertThat(signerProvider.getProxySigner(proxyPubKey)).isEmpty();
+    }
+    for (final String proxyPubKey : getCompressedSECPPublicKeysArray(key2SecpKeyPairs)) {
+      assertThat(signerProvider.getProxySigner(proxyPubKey)).isEmpty();
+    }
   }
 
   @Test
