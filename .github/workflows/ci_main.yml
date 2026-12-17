@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build:
     # 4 cpu, 16G ram
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -384,7 +384,7 @@ jobs:
       fail-fast: false
       matrix:
         variant: [default, distroless, nitro-enclave]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       # Tags the version, plus `latest` for final x.y.z releases only: not master builds (develop) or
       # release candidates, matching the pre-release rule of the release job.
@@ -473,7 +473,7 @@ jobs:
           retention-days: 1
 
   release:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     needs: [build, docker-merge]
     if: startsWith(github.ref, 'refs/tags/')
     environment: release
