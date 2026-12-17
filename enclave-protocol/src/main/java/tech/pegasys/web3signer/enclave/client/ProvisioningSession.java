@@ -16,6 +16,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveClient.BodyDecoder;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.LoadKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
@@ -35,9 +36,12 @@ import java.util.Optional;
  * key, a key broker releases the data key to that release key, the enclave unwraps it, checks the
  * trust certificate sealed under it, and then opens the sealed keys with it.
  *
- * <p>Every step runs on one connection: the enclave keeps the release key and the data key only for
- * that connection, so nothing is retried. An I/O error, a malformed answer or a signer of another
- * protocol version closes the session. Not thread safe.
+ * <p>The enclave keeps the release key and the unwrapped data key only for this connection, until
+ * {@code LOAD_TRUST} stores the data key for the whole signer; {@code LOAD_KEYS} may then come on
+ * this or a later connection, and the last one deletes it. The first {@code LOAD_TRUST} of an
+ * enclave closes every connection, this one included, so {@code LOAD_KEYS} then needs a new
+ * session. Nothing is retried. An I/O error, a malformed answer or a signer of another protocol
+ * version closes the session. Not thread safe.
  */
 public final class ProvisioningSession implements Closeable {
   private final EnclaveClient client;
@@ -49,7 +53,8 @@ public final class ProvisioningSession implements Closeable {
   }
 
   /**
-   * The signer's status: platform, key count, boot id and version.
+   * The signer's status: platform, key count, whether a trust certificate is installed, boot id and
+   * version.
    *
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version;
    *     retrying cannot help
@@ -80,7 +85,8 @@ public final class ProvisioningSession implements Closeable {
 
   /**
    * Hands the bundle's trust certificate, sealed under the data key of the last {@code UNWRAP_DEK},
-   * to the enclave. {@code LOAD_KEYS} needs it first.
+   * to the enclave, which then stores that data key for {@code LOAD_KEYS}. When no trust
+   * certificate was installed before, the enclave closes this session after answering.
    */
   public void loadTrust(final SealedTrust trust) {
     send(
@@ -105,7 +111,7 @@ public final class ProvisioningSession implements Closeable {
 
   /**
    * Loads sealed keys in requests of at most {@value Protocol#MAX_LOAD_KEYS} and adds up the
-   * counts.
+   * counts. The last request is marked as such, so the signer deletes its data key after it.
    *
    * @throws PartialLoadException when a request fails after earlier ones succeeded; their keys stay
    *     in the enclave, and the exception carries their counts. A request that failed other than by
@@ -114,14 +120,14 @@ public final class ProvisioningSession implements Closeable {
   public KeyLoadCounts loadKeys(final List<SealedKey> keys) {
     KeyLoadCounts total = KeyLoadCounts.EMPTY;
     for (int from = 0; from < keys.size(); from += Protocol.MAX_LOAD_KEYS) {
-      final List<SealedKey> chunk =
-          keys.subList(from, Math.min(keys.size(), from + Protocol.MAX_LOAD_KEYS));
+      final int to = Math.min(keys.size(), from + Protocol.MAX_LOAD_KEYS);
+      final List<SealedKey> chunk = keys.subList(from, to);
       try {
         total =
             total.plus(
                 send(
                     Protocol.LOAD_KEYS,
-                    Messages.encodeSealedKeys(chunk),
+                    Messages.encodeLoadKeysRequest(new LoadKeysRequest(to == keys.size(), chunk)),
                     body -> Messages.decodeKeyLoadCounts(body, chunk.size())));
       } catch (final EnclaveException | EnclaveUnavailableException e) {
         if (from == 0) {
@@ -140,7 +146,10 @@ public final class ProvisioningSession implements Closeable {
       throw refused; // a refusal leaves the session usable
     } catch (final IOException e) {
       client.closeConnection(connection);
-      throw new EnclaveUnavailableException("Provisioning connection failed", e);
+      // in TLS 1.3 a refused client certificate shows with the first answer
+      throw EnclaveClient.refusesClientCertificate(e)
+          ? EnclaveClient.certificateRefused(e)
+          : new EnclaveUnavailableException("Provisioning connection failed", e);
     } catch (final Throwable e) {
       // anything else, a version mismatch or an Error included, leaves the session unusable
       client.closeConnection(connection);

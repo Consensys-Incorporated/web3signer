@@ -17,6 +17,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
+import java.nio.file.Path;
+
 /** Settings of the experimental enclave signer key source. */
 public interface EnclaveSignerParameters {
   int DEFAULT_MAX_CONNECTIONS = 32;
@@ -41,6 +43,18 @@ public interface EnclaveSignerParameters {
    * read. Also caps the status check's shorter timeout. At least 1 ms.
    */
   int getRequestTimeoutMillis();
+
+  /** Keystore (PKCS#12 or JKS) with the client certificate that the trust certificate accepts. */
+  Path getTlsKeyStoreFile();
+
+  /** File whose first line is the password of {@link #getTlsKeyStoreFile()}. */
+  Path getTlsKeyStorePasswordFile();
+
+  /**
+   * File with the enclave signer's TLS public key, written by {@code web3signer enclave provision}
+   * and read again for every new connection.
+   */
+  Path getEnclavePublicKeyFile();
 
   /** Fails with an {@link IllegalArgumentException} when the address does not parse. */
   default void validateAddress() {
@@ -68,5 +82,14 @@ public interface EnclaveSignerParameters {
         getRequestTimeoutMillis() >= 1,
         "Enclave signer request timeout must be at least 1 ms: %s",
         getRequestTimeoutMillis());
+  }
+
+  /**
+   * Fails with an {@link IllegalArgumentException} when the TLS keystore does not load. The enclave
+   * public key file is not checked: it may appear later, once the enclave is provisioned.
+   */
+  default void validateTls() {
+    EnclaveTlsContexts.webSigner(
+        getTlsKeyStoreFile(), getTlsKeyStorePasswordFile(), getEnclavePublicKeyFile());
   }
 }

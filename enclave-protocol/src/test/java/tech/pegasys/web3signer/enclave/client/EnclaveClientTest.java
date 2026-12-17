@@ -23,6 +23,7 @@ import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.Evidence;
 import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
+import tech.pegasys.web3signer.enclave.protocol.Messages.LoadKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
@@ -30,16 +31,21 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -49,10 +55,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -715,9 +725,9 @@ class EnclaveClientTest {
             (self, connection, index) -> {
               ScriptedTcpServer.respond(
                   connection, self.read(connection), Protocol.OK, ScriptedTcpServer.status(1));
-              // a v2 STATUS may have another layout: only the version must be readable
+              // a v3 STATUS may have another layout: only the version must be readable
               final byte[] body =
-                  ByteBuffer.allocate(60).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 2).array();
+                  ByteBuffer.allocate(60).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 3).array();
               ScriptedTcpServer.respond(connection, self.read(connection), Protocol.OK, body);
               while (true) {
                 self.read(connection);
@@ -731,7 +741,7 @@ class EnclaveClientTest {
     client.status(); // pools the connection, so the refused STATUS is one a failure could resend
     assertThatThrownBy(client::status)
         .isInstanceOfSatisfying(
-            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
+            UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(3));
     assertThat(connects).hasValue(1);
   }
 
@@ -741,7 +751,7 @@ class EnclaveClientTest {
     final ScriptedTcpServer server =
         server(
             (self, connection, index) -> {
-              final byte[] body = new byte[] {2};
+              final byte[] body = new byte[] {3};
               ScriptedTcpServer.respond(connection, self.read(connection), Protocol.OK, body);
               self.read(connection); // the session closes instead of sending more
             });
@@ -750,7 +760,7 @@ class EnclaveClientTest {
     try (ProvisioningSession session = client.openProvisioningSession(PROVISIONING_TIMEOUT)) {
       assertThatThrownBy(session::status)
           .isInstanceOfSatisfying(
-              UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(2));
+              UnsupportedProtocolVersionException.class, e -> assertThat(e.version()).isEqualTo(3));
       assertThatThrownBy(session::status).isInstanceOf(EnclaveUnavailableException.class);
     }
     assertThat(server.received).hasSize(1);
@@ -938,7 +948,7 @@ class EnclaveClientTest {
                       connection,
                       request,
                       Protocol.OK,
-                      Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, 0, bootId, "test"));
+                      Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, 0, false, bootId, "test"));
                 } else {
                   ScriptedTcpServer.respond(
                       connection, request, Protocol.OK, Messages.encodePublicKeys(List.of()));
@@ -968,15 +978,18 @@ class EnclaveClientTest {
   }
 
   @Test
-  void loadKeysSplitsALargeSetAndAddsUpTheCounts() throws IOException {
+  void loadKeysSplitsALargeSetAndAddsUpTheCountsAndMarksTheLastRequest() throws IOException {
     final List<Integer> requestSizes = new CopyOnWriteArrayList<>();
+    final List<Boolean> lastFlags = new CopyOnWriteArrayList<>();
     final ScriptedTcpServer server =
         server(
             (self, connection, index) -> {
               while (true) {
                 final Frame request = self.read(connection);
-                final List<SealedKey> keys = Messages.decodeSealedKeys(request.body());
+                final LoadKeysRequest loadKeys = Messages.decodeLoadKeysRequest(request.body());
+                final List<SealedKey> keys = loadKeys.keys();
                 requestSizes.add(keys.size());
+                lastFlags.add(loadKeys.last());
                 // the first key of each request counts as a duplicate
                 ScriptedTcpServer.respond(
                     connection,
@@ -991,6 +1004,8 @@ class EnclaveClientTest {
           .isEqualTo(new KeyLoadCounts(Protocol.MAX_LOAD_KEYS - 1, 2, 0));
     }
     assertThat(requestSizes).containsExactly(Protocol.MAX_LOAD_KEYS, 1);
+    // only the last request tells the signer to delete its data key
+    assertThat(lastFlags).containsExactly(false, true);
   }
 
   @Test
@@ -1325,6 +1340,208 @@ class EnclaveClientTest {
     final EnclaveClient plain = client(server, EnclaveClient.Options.DEFAULT);
     try (ProvisioningSession session = plain.openProvisioningSession(PROVISIONING_TIMEOUT)) {
       assertThat(session.enclavePublicKey()).isEmpty();
+    }
+  }
+
+  // ------------------------------------------------------------------ TLS
+
+  private EnclaveClient tlsClient(
+      final EnclaveAddress address, final SSLContext tls, final EnclaveClient.Options options) {
+    final EnclaveClient client = EnclaveClient.create(address, tls, options);
+    resources.add(client);
+    return client;
+  }
+
+  /** Listens and never accepts: the connect succeeds, the TLS handshake never gets an answer. */
+  private EnclaveAddress silentBeforeTls() throws IOException {
+    final Listener listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
+    resources.add(listener);
+    return listener.address();
+  }
+
+  @Test
+  void aHandshakeThatDoesNotEndInTimeFailsTheProvisioningSessionWithinItsTimeout()
+      throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    // the handshake would otherwise read with the 5 minute response timeout
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        client.openProvisioningSession(
+                            Duration.ofMinutes(5), Duration.ofMillis(300)))
+                .isInstanceOfSatisfying(
+                    EnclaveUnavailableException.class,
+                    e -> {
+                      assertThat(e)
+                          .hasMessage(
+                              "Enclave signer did not complete the TLS handshake within 300 ms");
+                      assertThat(e.isPermanent()).isFalse();
+                    }));
+  }
+
+  @Test
+  void theHandshakeDeadlineHoldsWhileTheCommonPoolIsBusy() throws Exception {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    final ForkJoinPool common = ForkJoinPool.commonPool();
+    final CountDownLatch busy = new CountDownLatch(common.getParallelism());
+    final CountDownLatch release = new CountDownLatch(1);
+    resources.add(release::countDown);
+    for (int i = 0; i < common.getParallelism(); i++) {
+      common.execute(
+          () -> {
+            busy.countDown();
+            try {
+              release.await();
+            } catch (final InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          });
+    }
+    assertThat(busy.await(5, TimeUnit.SECONDS)).isTrue();
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        client.openProvisioningSession(
+                            Duration.ofMinutes(5), Duration.ofMillis(300)))
+                .isInstanceOf(EnclaveUnavailableException.class)
+                .hasMessage("Enclave signer did not complete the TLS handshake within 300 ms"));
+  }
+
+  @Test
+  void closeEndsAHandshakeInProgress() throws Exception {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(60)));
+    final ExecutorService executor = Executors.newSingleThreadExecutor();
+    resources.add(executor::shutdownNow);
+    final Future<?> status = executor.submit(client::status);
+    sleep(300); // the handshake is under way
+    client.close();
+    assertThatThrownBy(() -> status.get(5, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(EnclaveUnavailableException.class)
+        .cause()
+        .hasMessage("Enclave client is closed");
+  }
+
+  @Test
+  void aSignerThatRefusesTheClientCertificateFailsPermanentlyWithoutARetry() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final X509Certificate accepted = TestChannelPki.create().client().certificate();
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              final SSLEngine engine =
+                  Tls.serverEngine(
+                      Tls.context(
+                          TestChannelPki.keyManagers(pki.enclave()),
+                          new OneClientTrustManager(accepted),
+                          null));
+              engine.setNeedClientAuth(true);
+              try (TlsConnection tls = TlsConnection.handshake(connection, engine)) {
+                self.read(tls);
+              }
+            });
+    final EnclaveClient client =
+        tlsClient(
+            server.address(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    final String refused = "The enclave signer does not accept this client certificate";
+    assertThatThrownBy(client::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage(refused);
+              assertThat(e.isPermanent()).isTrue();
+            });
+    // not sent again on a new connection
+    assertThat(server.connectionCount()).isOne();
+    // a provisioning session sees the refusal with its first answer
+    assertThatThrownBy(() -> client.openProvisioningSession(PROVISIONING_TIMEOUT).status())
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage(refused);
+              assertThat(e.isPermanent()).isTrue();
+            });
+    assertThat(server.received).isEmpty();
+  }
+
+  /** As the signer once a trust certificate is installed: accepts one client certificate only. */
+  private static final class OneClientTrustManager extends X509ExtendedTrustManager {
+    private final X509Certificate accepted;
+
+    OneClientTrustManager(final X509Certificate accepted) {
+      this.accepted = accepted;
+    }
+
+    private void checkClient(final X509Certificate[] chain) throws CertificateException {
+      if (chain == null || chain.length == 0 || !chain[0].equals(accepted)) {
+        throw new CertificateException("not the accepted client certificate");
+      }
+    }
+
+    @Override
+    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      throw new CertificateException("not a client");
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      throw new CertificateException("not a client");
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      throw new CertificateException("not a client");
+    }
+
+    @Override
+    public X509Certificate[] getAcceptedIssuers() {
+      return new X509Certificate[0];
     }
   }
 }

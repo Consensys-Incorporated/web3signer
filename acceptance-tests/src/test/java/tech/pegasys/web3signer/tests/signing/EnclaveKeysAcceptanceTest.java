@@ -32,8 +32,10 @@ import tech.pegasys.web3signer.dsl.signer.SignerConfigurationBuilder;
 import tech.pegasys.web3signer.dsl.utils.Eth2RequestUtils;
 import tech.pegasys.web3signer.dsl.utils.HealthCheckResultUtil;
 import tech.pegasys.web3signer.dsl.utils.MetadataFileHelpers;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.signing.FakeEnclaveSigner;
 import tech.pegasys.web3signer.signing.KeyType;
+import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -100,6 +102,10 @@ public class EnclaveKeysAcceptanceTest extends SigningAcceptanceTestBase {
             .withMode("eth2")
             .withNetwork(Eth2Network.MINIMAL.configName())
             .withEnclaveSignerAddress(enclave.address().toString())
+            .withEnclaveSignerTls(
+                TestChannelPki.shared().clientFiles().keyStore(),
+                TestChannelPki.shared().clientFiles().keyStorePasswordFile(),
+                TestEnclaveSignerParameters.enclavePublicKeyFile())
             .withSigningExtEnabled(true)
             .withCommitBoostParameters(
                 Pair.of(

@@ -14,9 +14,9 @@ package tech.pegasys.web3signer.enclave.protocol;
 
 import java.time.Duration;
 
-/** Constants of the enclave signer wire protocol, version 1. */
+/** Constants of the enclave signer wire protocol, version 2. */
 public final class Protocol {
-  public static final int VERSION = 1;
+  public static final int VERSION = 2;
 
   /**
    * How long the signer may take to answer a request other than {@code LOAD_KEYS}. The signer ends
@@ -73,20 +73,15 @@ public final class Protocol {
   public static final int KEY_LIMIT_REACHED = 132;
 
   /**
-   * A signing request or {@code GET_PUBLIC_KEYS} before any {@code LOAD_KEYS} answered {@code OK}.
+   * A signing request or {@code GET_PUBLIC_KEYS} on a connection opened before the trust
+   * certificate was installed, or before any {@code LOAD_KEYS} answered {@code OK}.
    */
   public static final int NOT_INITIALIZED = 133;
 
   /** A {@code LOAD_TRUST} whose trust certificate the signer does not install. */
   public static final int TRUST_REJECTED = 134;
 
-  /**
-   * A request on a connection without a client certificate that the installed trust certificate
-   * accepts.
-   */
-  public static final int UNAUTHORIZED = 135;
-
-  // 136 is reserved
+  // 135 and 136 are reserved
 
   /** The signing root of a request differs from the one the enclave computed. */
   public static final int SIGNING_ROOT_MISMATCH = 137;
@@ -190,7 +185,8 @@ public final class Protocol {
       case SIGN_OBJECT_ROOT -> SIGN_REQUEST_COMMON_SIZE + 1 + ROOT_SIZE;
       case GET_EVIDENCE -> MAX_NONCE_SIZE;
       case UNWRAP_DEK -> 1 + 4 + MAX_BLOB_SIZE; // format, blob offset, blob
-      case LOAD_KEYS -> MAX_LOAD_KEYS * SEALED_KEY_SIZE;
+      // last, keys offset, keys
+      case LOAD_KEYS -> 1 + 4 + MAX_LOAD_KEYS * SEALED_KEY_SIZE;
       // nonce, tag, certificate offset, certificate
       case LOAD_TRUST -> SEALED_NONCE_SIZE + TRUST_TAG_SIZE + 4 + MAX_CERTIFICATE_SIZE;
       default -> -1;
@@ -210,7 +206,6 @@ public final class Protocol {
       case KEY_LIMIT_REACHED -> "KEY_LIMIT_REACHED";
       case NOT_INITIALIZED -> "NOT_INITIALIZED";
       case TRUST_REJECTED -> "TRUST_REJECTED";
-      case UNAUTHORIZED -> "UNAUTHORIZED";
       case SIGNING_ROOT_MISMATCH -> "SIGNING_ROOT_MISMATCH";
       default -> "RESULT_" + result;
     };
