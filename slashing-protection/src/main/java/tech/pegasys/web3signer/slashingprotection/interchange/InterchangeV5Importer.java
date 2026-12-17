@@ -25,6 +25,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.core.JsonParser;
@@ -75,10 +77,12 @@ public class InterchangeV5Importer {
 
   public void importDataWithFilter(final InputStream input, final List<String> pubkeys)
       throws IOException {
-    importDataInternal(input, Optional.of(pubkeys));
+    // compare keys as bytes, so that the hex case of the interchange file does not matter
+    importDataInternal(
+        input, Optional.of(pubkeys.stream().map(Bytes::fromHexString).collect(Collectors.toSet())));
   }
 
-  private void importDataInternal(final InputStream input, final Optional<List<String>> pubkeys)
+  private void importDataInternal(final InputStream input, final Optional<Set<Bytes>> pubkeys)
       throws IOException {
     try (final JsonParser jsonParser = JSON_MAPPER.getFactory().createParser(input)) {
       final ObjectNode rootNode = JSON_MAPPER.readTree(jsonParser);
@@ -122,7 +126,7 @@ public class InterchangeV5Importer {
   }
 
   private void importValidator(
-      final Handle handle, final JsonNode node, final Optional<List<String>> pubkeys)
+      final Handle handle, final JsonNode node, final Optional<Set<Bytes>> pubkeys)
       throws JsonProcessingException {
     if (node.isArray()) {
       throw new IllegalStateException("Element of 'data' was not an object");
@@ -130,7 +134,7 @@ public class InterchangeV5Importer {
     final ObjectNode parentNode = (ObjectNode) node;
     final String pubKey = parentNode.required("pubkey").textValue();
 
-    if (pubkeys.isPresent() && !pubkeys.get().contains(pubKey)) {
+    if (pubkeys.isPresent() && !pubkeys.get().contains(Bytes.fromHexString(pubKey))) {
       LOG.info("Skipping data import for validator " + pubKey);
       return;
     }
