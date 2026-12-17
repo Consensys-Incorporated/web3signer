@@ -13,7 +13,7 @@ ARG DIST_SOURCE=${DIST_FROM_TAR:-gradle}
 # The source tree is bind-mounted (not copied) so it never lands in a layer; .git
 # must be in the build context for correct version information, and the version
 # calculation runs the git CLI, which the JDK image does not ship.
-FROM --platform=$BUILDPLATFORM eclipse-temurin:25-jdk@sha256:ce2ef9d2d67a68de5e196d4de9d743327c44a10b57fe02ec39f572c652cacfd3 AS dist-gradle
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25-jdk@sha256:eb239215d8ac266fa3bee3a79b24274dcfb53ce7e762d24d2147685435b1aaec AS dist-gradle
 RUN apt-get update && \
     apt-get install -y --no-install-recommends git && \
     rm -rf /var/lib/apt/lists/*
@@ -25,14 +25,14 @@ RUN --mount=type=bind,target=/src,rw \
     cp build/distributions/web3signer-*.tar.gz /dist/web3signer.tar.gz
 
 # Use a pre-built distribution from the build context.
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS dist-tar
+FROM alpine@sha256:00bf191114badd78fb4f7e6bf660e95a73979d7c7dffe2a36b4a089ccbc017c8 AS dist-tar
 ARG TAR_FILE
 COPY ${TAR_FILE} /dist/web3signer.tar.gz
 
 FROM dist-${DIST_SOURCE} AS dist
 
 # Validate and extract the distribution
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS app-extract
+FROM alpine@sha256:00bf191114badd78fb4f7e6bf660e95a73979d7c7dffe2a36b4a089ccbc017c8 AS app-extract
 COPY --from=dist /dist/web3signer.tar.gz /tmp/web3signer.tar.gz
 RUN gzip -t /tmp/web3signer.tar.gz || (echo "ERROR: web3signer distribution is not a valid gzip archive" && exit 1) && \
     mkdir -p /opt/web3signer && \
@@ -40,7 +40,7 @@ RUN gzip -t /tmp/web3signer.tar.gz || (echo "ERROR: web3signer distribution is n
     rm /tmp/web3signer.tar.gz
 
 # Final image with Ubuntu base for latest security patches
-FROM ubuntu:26.04@sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 ARG BUILD_DATE
 ARG VCS_REF
@@ -76,7 +76,7 @@ RUN apt-get update && \
     useradd --system --no-create-home --shell /bin/false web3signer
 
 # Copy full JRE from Eclipse Temurin (no module complexity, all features available)
-COPY --from=eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa /opt/java/openjdk /opt/java/openjdk
+COPY --from=eclipse-temurin:25-jre@sha256:9d77fb5aea608a432ba5d27f56955e785b8f7f2f646672f702d1c662d4de556c /opt/java/openjdk /opt/java/openjdk
 COPY --from=app-extract --chown=web3signer:web3signer /opt/web3signer /opt/web3signer
 
 USER web3signer
