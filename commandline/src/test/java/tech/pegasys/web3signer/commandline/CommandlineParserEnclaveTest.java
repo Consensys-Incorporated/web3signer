@@ -16,7 +16,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.commandline.CommandlineParserTest.MockEth2SubCommand;
+import tech.pegasys.web3signer.commandline.subcommands.EnclaveProvisionSubCommand;
 import tech.pegasys.web3signer.enclave.host.FakeEnclaveSigner;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -47,6 +49,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import picocli.CommandLine;
 
 class CommandlineParserEnclaveTest {
   private final StringWriter commandOutput = new StringWriter();
@@ -293,6 +296,18 @@ class CommandlineParserEnclaveTest {
     assertThat(commandError.toString())
         .contains("--response-timeout-seconds must be at most 2147483, not 3000000");
     assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void provisionWaitsLongerByDefaultThanTheEnclaveMayTakeToLoadKeys() {
+    final int responseTimeoutSeconds =
+        new CommandLine(new EnclaveProvisionSubCommand())
+            .getCommandSpec()
+            .findOption("--response-timeout-seconds")
+            .getValue();
+    // a slow LOAD_KEYS that the enclave still finishes must not time out on the host first
+    assertThat(Duration.ofSeconds(responseTimeoutSeconds))
+        .isGreaterThan(Protocol.LOAD_KEYS_TIME_LIMIT);
   }
 
   @Test

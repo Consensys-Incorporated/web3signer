@@ -60,7 +60,10 @@ public final class Protocol {
   public static final int BAD_REQUEST = 1;
   public static final int INTERNAL_ERROR = 2;
 
-  /** Initialized, but missing the key a signing request asked for; see {@link #NOT_INITIALIZED}. */
+  /**
+   * Initialized, but missing the key a signing request asked for; see {@link #NOT_INITIALIZED}. To
+   * {@code GET_EVIDENCE}: another {@code GET_EVIDENCE} is running.
+   */
   public static final int RESOURCE_UNAVAILABLE = 3;
 
   public static final int UNSUPPORTED = 128;

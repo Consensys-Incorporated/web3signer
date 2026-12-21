@@ -62,6 +62,11 @@ final class ConnectionHandler {
       Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
   private static final Reply NOT_INITIALIZED =
       Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
+  private static final Reply EVIDENCE_RUNNING =
+      Reply.refused(
+          RESOURCE_UNAVAILABLE,
+          "another GET_EVIDENCE is running: another process is provisioning or talking to this"
+              + " enclave");
   private static final String ROOT_MISMATCH_MESSAGE =
       "the signing root differs from the one the enclave computed";
   private static final Reply ROOT_MISMATCH =
@@ -215,24 +220,36 @@ final class ConnectionHandler {
     }
   }
 
+  /**
+   * One runs at a time across every connection, and one that arrives meanwhile is refused without
+   * changing anything: a provisioning needs only one, and many at once could keep one of them
+   * running past the watchdog's limit.
+   */
   private Reply evidence(final byte[] body) throws IOException {
     final byte[] nonce = Messages.decodeNonce(body);
-    discardProvisioningState();
-    final KeyPair keyPair = newReleaseKey();
-    final EvidenceProvider provider = context.evidenceProvider();
-    final byte[] releaseKey = keyPair.getPublic().getEncoded();
-    final byte[] evidence;
-    try {
-      evidence = provider.evidence(releaseKey, nonce);
-    } catch (final EvidenceProvider.EvidenceException e) {
-      Log.warn("evidence failed: " + e.getMessage());
-      return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
+    if (!context.evidenceRunning().compareAndSet(false, true)) {
+      return EVIDENCE_RUNNING;
     }
-    final byte[] reply =
-        Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence));
-    pendingKey = keyPair.getPrivate();
-    Log.info("evidence issued (" + evidence.length + " bytes)");
-    return Reply.ok(reply);
+    try {
+      discardProvisioningState();
+      final KeyPair keyPair = newReleaseKey();
+      final EvidenceProvider provider = context.evidenceProvider();
+      final byte[] releaseKey = keyPair.getPublic().getEncoded();
+      final byte[] evidence;
+      try {
+        evidence = provider.evidence(releaseKey, nonce);
+      } catch (final EvidenceProvider.EvidenceException e) {
+        Log.warn("evidence failed: " + e.getMessage());
+        return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
+      }
+      final byte[] reply =
+          Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence));
+      pendingKey = keyPair.getPrivate();
+      Log.info("evidence issued (" + evidence.length + " bytes)");
+      return Reply.ok(reply);
+    } finally {
+      context.evidenceRunning().set(false);
+    }
   }
 
   private Reply unwrapDek(final byte[] body) throws IOException {

@@ -27,8 +27,13 @@ import tech.pegasys.web3signer.enclave.transport.Tls;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loads sealed BLS keys into the enclave signer. The enclave gives evidence for a fresh release
@@ -38,14 +43,45 @@ import java.util.Optional;
  * <p>Every step runs on one connection: the enclave keeps the release key and the data key only for
  * that connection, so nothing is retried. An I/O error, a malformed answer or a signer of another
  * protocol version closes the session. Not thread safe.
+ *
+ * <p>Each read waits up to the session's response timeout, sized for {@code LOAD_KEYS}. Every other
+ * request has a deadline of its own, the request timeout: an answer that has not come by then
+ * closes the session, and the request fails with a transient {@link EnclaveUnavailableException}.
  */
 public final class ProvisioningSession implements Closeable {
+  /**
+   * How long a request other than {@code LOAD_KEYS} may take by default: the signer ends itself on
+   * one that runs longer than {@link Protocol#REQUEST_TIME_LIMIT}, plus a margin for the network.
+   */
+  public static final Duration REQUEST_TIMEOUT = Protocol.REQUEST_TIME_LIMIT.plusSeconds(10);
+
+  /** Closes the sessions of late answers; its one daemon thread starts with the first request. */
+  private static final ScheduledThreadPoolExecutor DEADLINES =
+      new ScheduledThreadPoolExecutor(
+          1,
+          runnable ->
+              Thread.ofPlatform()
+                  .name("enclave-provisioning-deadline")
+                  .daemon(true)
+                  .unstarted(runnable));
+
+  static {
+    // a cancelled deadline must not keep its session reachable until its time has passed
+    DEADLINES.setRemoveOnCancelPolicy(true);
+  }
+
   private final EnclaveClient client;
   private final Connection connection;
+  private final Duration requestTimeout;
 
-  ProvisioningSession(final EnclaveClient client, final Connection connection) {
+  /**
+   * @param requestTimeout the deadline of every request but {@code LOAD_KEYS}
+   */
+  ProvisioningSession(
+      final EnclaveClient client, final Connection connection, final Duration requestTimeout) {
     this.client = client;
     this.connection = connection;
+    this.requestTimeout = requestTimeout;
   }
 
   /**
@@ -55,7 +91,18 @@ public final class ProvisioningSession implements Closeable {
    *     retrying cannot help
    */
   public Status status() {
-    return send(Protocol.STATUS, Messages.encodeStatusRequest(), Messages::decodeStatus);
+    return status(requestTimeout);
+  }
+
+  /**
+   * The signer's status, with {@code timeout} in place of the request timeout: for a first status
+   * that waits for a signer that is still starting.
+   *
+   * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version;
+   *     retrying cannot help
+   */
+  public Status status(final Duration timeout) {
+    return send(Protocol.STATUS, Messages.encodeStatusRequest(), timeout, Messages::decodeStatus);
   }
 
   /**
@@ -133,7 +180,63 @@ public final class ProvisioningSession implements Closeable {
     return total;
   }
 
+  /**
+   * {@code LOAD_KEYS} has only the response timeout of each read; every other request also has the
+   * request timeout.
+   */
   private <T> T send(final int opcode, final byte[] body, final BodyDecoder<T> decoder) {
+    return opcode == Protocol.LOAD_KEYS
+        ? exchange(opcode, body, decoder)
+        : send(opcode, body, requestTimeout, decoder);
+  }
+
+  /**
+   * Sends a request whose answer must come within {@code timeout}. Each read waits up to the
+   * response timeout, which can be far longer, so the connection is closed from another thread once
+   * the answer is late.
+   *
+   * @throws EnclaveUnavailableException (transient) when the answer did not come in time; the
+   *     session is closed
+   */
+  private <T> T send(
+      final int opcode, final byte[] body, final Duration timeout, final BodyDecoder<T> decoder) {
+    final AtomicBoolean waiting = new AtomicBoolean(true);
+    final ScheduledFuture<?> deadline =
+        DEADLINES.schedule(
+            () -> {
+              if (waiting.compareAndSet(true, false)) {
+                client.closeConnection(connection);
+              }
+            },
+            timeout.toNanos(),
+            TimeUnit.NANOSECONDS);
+    try {
+      final T answer = exchange(opcode, body, decoder);
+      if (waiting.compareAndSet(true, false)) {
+        return answer;
+      }
+      // the deadline closed the connection just after the answer came in
+    } catch (final EnclaveException refused) {
+      // an answer: the deadline must not close the session now
+      waiting.set(false);
+      throw refused;
+    } catch (final EnclaveUnavailableException e) {
+      if (waiting.compareAndSet(true, false)) {
+        throw e;
+      }
+      // the deadline closed the connection: the signer was slow, the connection did not drop
+    } finally {
+      deadline.cancel(false);
+    }
+    throw new EnclaveUnavailableException(
+        "The enclave did not answer "
+            + Protocol.opcodeName(opcode)
+            + " within "
+            + timeout.toMillis()
+            + " ms");
+  }
+
+  private <T> T exchange(final int opcode, final byte[] body, final BodyDecoder<T> decoder) {
     try {
       return decoder.decode(client.sendAndReceive(connection, opcode, body));
     } catch (final EnclaveException refused) {

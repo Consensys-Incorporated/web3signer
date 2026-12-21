@@ -43,6 +43,8 @@ import org.bouncycastle.cms.CMSEnvelopedData;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class KeyProvisionerTest {
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -490,15 +492,16 @@ class KeyProvisionerTest {
                       () -> new KeyProvisioner(dev, shortRequests, longResponses).provision(bundle))
                   .isInstanceOf(EnclaveHostException.class)
                   .hasMessage(
-                      "Enclave connection failed: The enclave accepted the connection but did not"
-                          + " answer STATUS within 2000 ms"));
+                      "Enclave connection failed: The enclave did not answer STATUS within 2000"
+                          + " ms"));
     }
     assertThat(enclave.keyCount()).isZero();
   }
 
-  @Test
-  void requestsOtherThanLoadKeysGetTheShortTimeout() {
-    enclave.neverAnswer(Protocol.GET_EVIDENCE);
+  @ParameterizedTest
+  @ValueSource(ints = {Protocol.GET_EVIDENCE, Protocol.UNWRAP_DEK})
+  void requestsOtherThanLoadKeysGetTheShortTimeout(final int kind) {
+    enclave.neverAnswer(kind);
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     final KeyProvisioner.Options longResponses =
         new KeyProvisioner.Options(Duration.ZERO, Duration.ofMinutes(5), false, null);
@@ -512,12 +515,13 @@ class KeyProvisionerTest {
                             .provision(bundle))
                 .isInstanceOf(EnclaveHostException.class)
                 .hasMessage(
-                    "Enclave connection failed: The enclave did not answer GET_EVIDENCE within"
-                        + " 500 ms")
+                    "Enclave connection failed: The enclave did not answer "
+                        + Protocol.opcodeName(kind)
+                        + " within 500 ms")
                 .cause()
                 .isInstanceOfSatisfying(
                     EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse()));
-    assertThat(enclave.unwrapRequests()).isZero();
+    assertThat(enclave.keyCount()).isZero();
   }
 
   @Test

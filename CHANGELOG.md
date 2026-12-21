@@ -17,7 +17,7 @@
 
 ### Features Added
 - Enclave signer: the enclave signs only under eth2 domains and computes the signing root itself, refusing a request whose root differs. It hashes blocks and attestations itself, and for other message types computes the root from the object root and type it is sent. A process on the instance can no longer get a root signed under another domain. [#1327][issue_1327]
-- Enclave signer: a watchdog ends the signer, and so its enclave, when a request runs longer than 30 s (5 min for loading keys), so an enclave stuck on a request is restarted and provisioned again instead of hanging. [#1374][PR_1374]
+- Enclave signer: a watchdog ends the signer, and so its enclave, when a request runs longer than 30 s (5 min for loading keys), so an enclave stuck on a request is restarted and provisioned again instead of hanging. The enclave gives evidence to one request at a time and refuses others meanwhile with `RESOURCE_UNAVAILABLE`, so that many at once cannot keep one past its limit. [#1374][PR_1374]
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 [PR_1372]: https://github.com/Consensys-Incorporated/web3signer/pull/1372

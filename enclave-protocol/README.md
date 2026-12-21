@@ -424,6 +424,10 @@ evidence from an earlier request. The key release service never sees the nonce, 
 host, not someone who can call that service directly. Dev evidence proves nothing and is not
 checked.
 
+One `GET_EVIDENCE` runs at a time across all connections: one that arrives while another runs
+answers `RESOURCE_UNAVAILABLE` and changes nothing. A provisioning needs only one, and many at once
+could keep one of them running past the watchdog's limit.
+
 The release key travels beside the evidence because some platforms only have room for a hash of it
 inside: SEV-SNP and TDX reports carry 64 bytes of our data. The key release service must encrypt to
 a release key the evidence binds. For AWS Nitro it does by construction: KMS verifies the document
@@ -494,7 +498,7 @@ start at 128.
 | 0 | `OK` | Success |
 | 1 | `BAD_REQUEST` | Malformed body (req/resp `InvalidRequest`) |
 | 2 | `INTERNAL_ERROR` | The signer failed (req/resp `ServerError`) |
-| 3 | `RESOURCE_UNAVAILABLE` | The signer is initialized but does not hold the key a signing request asks for (req/resp `ResourceUnavailable`); see below |
+| 3 | `RESOURCE_UNAVAILABLE` | The signer is initialized but does not hold the key a signing request asks for (req/resp `ResourceUnavailable`); see below. To `GET_EVIDENCE`: another `GET_EVIDENCE` is running |
 | 128 | `UNSUPPORTED` | Unknown opcode, blob format or sign type |
 | 129 | `INVALID_STATE` | Provisioning step out of order |
 | 130 | `UNWRAP_FAILED` | The release blob did not open |
@@ -552,7 +556,8 @@ Failures:
 
 - **`GET_EVIDENCE` refused** (`EVIDENCE_FAILED`, `INTERNAL_ERROR`): → Idle from any state. The old
   release key and data key are discarded before the new key is made, so nothing is left behind. A
-  malformed request (`BAD_REQUEST`) changes nothing.
+  malformed request (`BAD_REQUEST`), or one refused because another `GET_EVIDENCE` is running
+  (`RESOURCE_UNAVAILABLE`), changes nothing.
 - **`UNWRAP_DEK` refused** (`UNWRAP_FAILED`, `UNSUPPORTED`, `BAD_REQUEST`) in KeyPending: → Idle. The
   release key is used up whatever the outcome.
 - **`LOAD_KEYS` refused** (`BAD_REQUEST`, `KEY_LIMIT_REACHED`) in DekHeld: stays DekHeld.
@@ -596,17 +601,19 @@ Invariants:
   shorter than the first `STATUS` key count or longer than the second: keys are only ever added.
 - **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection and each read
   and write call; provisioning responses take the session's timeout (default
-  `DEFAULT_PROVISIONING_TIMEOUT`, 310 s: the 5 min a `LOAD_KEYS` may run, plus a margin).
-  `KeyProvisioner` gives that timeout to `LOAD_KEYS` only and waits at most 40 s for every other
-  request, the final key-count `STATUS` included, which is best effort. `connectTimeout` bounds each
-  connect, pooled or provisioning; it equals `requestTimeout` unless given, so that a client with a
-  long request timeout can still give up quickly on an address that drops packets. A frame takes at
-  least two reads, the header and the body, so a signer that answers slowly but steadily can take
-  longer than one timeout. A request to a signer that stops answering fails after about one request
-  timeout (the read on its pooled connection). The worst case is a full wait for a free connection,
-  then a stale pooled connection, then a new one whose connect runs up to the connect timeout and
-  whose write and read each run up to the request timeout: 4 request timeouts and 1 connect
-  timeout, 10 s with the defaults.
+  `DEFAULT_PROVISIONING_TIMEOUT`, 310 s: the 5 min a `LOAD_KEYS` may run, plus a margin), which is
+  the only limit of a `LOAD_KEYS`. Every other provisioning request also has a deadline of its own,
+  `ProvisioningSession.REQUEST_TIMEOUT` (40 s: the 30 s the signer allows it, plus a margin) or the
+  session's timeout if shorter, after which the session closes its connection. `KeyProvisioner`
+  gives its first `STATUS` what is left of its wait instead, at least 2 s; its final key-count
+  `STATUS` is best effort. `connectTimeout` bounds each connect, pooled or provisioning; it equals
+  `requestTimeout` unless given, so that a client with a long request timeout can still give up
+  quickly on an address that drops packets. A frame takes at least two reads, the header and the
+  body, so a signer that answers slowly but steadily can take longer than one timeout. A request to
+  a signer that stops answering fails after about one request timeout (the read on its pooled
+  connection). The worst case is a full wait for a free connection, then a stale pooled connection,
+  then a new one whose connect runs up to the connect timeout and whose write and read each run up
+  to the request timeout: 4 request timeouts and 1 connect timeout, 10 s with the defaults.
 - **Closing:** `close` closes every connection, provisioning sessions included, which fails the
   requests in flight, and fails the callers that wait for a connection. A connection can be closed
   while another thread is inside a call on it: the socket is shut down at once, which wakes that

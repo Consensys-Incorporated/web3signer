@@ -24,10 +24,14 @@ import tech.pegasys.web3signer.enclave.transport.Connection;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
@@ -81,6 +85,26 @@ class ConnectionHandlerTest {
 
     @Override
     public void close() {}
+
+    /** The first answer the handler wrote. */
+    Frame response() throws IOException {
+      final ByteArrayInputStream written = new ByteArrayInputStream(out.toByteArray());
+      return Frames.readResponse(
+          new Connection() {
+            @Override
+            public int read(final byte[] buffer, final int offset, final int length) {
+              return written.read(buffer, offset, length);
+            }
+
+            @Override
+            public void write(final byte[] buffer, final int offset, final int length) {
+              throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public void close() {}
+          });
+    }
   }
 
   @Test
@@ -136,5 +160,68 @@ class ConnectionHandlerTest {
     new ConnectionHandler(connection, context, watchdog).run();
     assertThat(halts).isEmpty();
     assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
+  }
+
+  @Test
+  void anEvidenceRequestWhileAnotherRunsIsRefused() throws IOException, InterruptedException {
+    final CountDownLatch firstStarted = new CountDownLatch(1);
+    final CountDownLatch releaseFirst = new CountDownLatch(1);
+    final AtomicBoolean first = new AtomicBoolean(true);
+    // the first request waits inside the evidence call until released; later ones do not
+    final EvidenceProvider held =
+        new EvidenceProvider() {
+          @Override
+          public int type() {
+            return Protocol.EVIDENCE_DEV;
+          }
+
+          @Override
+          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+            if (first.getAndSet(false)) {
+              firstStarted.countDown();
+              try {
+                releaseFirst.await(10, TimeUnit.SECONDS);
+              } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+            return releaseKeySpki.clone();
+          }
+        };
+    final SignerContext context =
+        SignerContext.create(BlstTestLibrary.blst(), held, Map.of(), Protocol.PLATFORM_DEV, "test");
+    final Frame evidenceRequest =
+        new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
+    final ScriptedConnection running = new ScriptedConnection(evidenceRequest);
+    final Thread runningThread =
+        Thread.ofPlatform()
+            .start(
+                () -> {
+                  try {
+                    new ConnectionHandler(running, context, watchdog).run();
+                  } catch (final IOException e) {
+                    throw new UncheckedIOException(e);
+                  }
+                });
+    try {
+      assertThat(firstStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      final ScriptedConnection meanwhile = new ScriptedConnection(evidenceRequest);
+      new ConnectionHandler(meanwhile, context, watchdog).run();
+      final Frame refused = meanwhile.response();
+      assertThat(refused.kind()).isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
+      assertThat(Messages.decodeErrorMessage(refused.body()))
+          .isEqualTo(
+              "another GET_EVIDENCE is running: another process is provisioning or talking to"
+                  + " this enclave");
+    } finally {
+      releaseFirst.countDown();
+      runningThread.join(10_000);
+    }
+    assertThat(running.response().kind()).isEqualTo(Protocol.OK);
+
+    // once the first one answered, the next one gets evidence
+    final ScriptedConnection after = new ScriptedConnection(evidenceRequest);
+    new ConnectionHandler(after, context, watchdog).run();
+    assertThat(after.response().kind()).isEqualTo(Protocol.OK);
   }
 }

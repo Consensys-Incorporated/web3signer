@@ -215,18 +215,40 @@ public final class EnclaveClient implements Closeable {
   }
 
   /**
-   * Opens a provisioning session on a connection of its own.
+   * Opens a provisioning session on a connection of its own, whose requests other than {@code
+   * LOAD_KEYS} may take at most {@link ProvisioningSession#REQUEST_TIMEOUT}, or {@code
+   * responseTimeout} if that is shorter.
    *
-   * @param responseTimeout how long each provisioning response may take, for example while a key
-   *     release waits for approval
+   * @param responseTimeout how long each read of a response may take; sized for {@code LOAD_KEYS},
+   *     which has no other limit
    * @throws IllegalArgumentException when the timeout is under 1 ms or over {@link
    *     Integer#MAX_VALUE} ms
    * @throws EnclaveUnavailableException when the client is closed or the connect fails
    */
   public ProvisioningSession openProvisioningSession(final Duration responseTimeout) {
+    return openProvisioningSession(responseTimeout, ProvisioningSession.REQUEST_TIMEOUT);
+  }
+
+  /**
+   * Opens a provisioning session on a connection of its own.
+   *
+   * @param responseTimeout how long each read of a response may take; sized for {@code LOAD_KEYS},
+   *     which has no other limit
+   * @param requestTimeout how long any other request may take, or {@code responseTimeout} if that
+   *     is shorter; a later answer closes the session
+   * @throws IllegalArgumentException when a timeout is under 1 ms or over {@link Integer#MAX_VALUE}
+   *     ms
+   * @throws EnclaveUnavailableException when the client is closed or the connect fails
+   */
+  public ProvisioningSession openProvisioningSession(
+      final Duration responseTimeout, final Duration requestTimeout) {
     final int millis = timeoutMillis(responseTimeout, "provisioning timeout");
+    timeoutMillis(requestTimeout, "provisioning request timeout");
     requireOpen();
-    return new ProvisioningSession(this, connect(millis));
+    return new ProvisioningSession(
+        this,
+        connect(millis),
+        requestTimeout.compareTo(responseTimeout) < 0 ? requestTimeout : responseTimeout);
   }
 
   // ------------------------------------------------------------------ requests
