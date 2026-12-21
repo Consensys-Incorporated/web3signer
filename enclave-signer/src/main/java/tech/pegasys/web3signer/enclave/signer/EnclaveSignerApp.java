@@ -88,14 +88,15 @@ public final class EnclaveSignerApp {
   }
 
   /**
-   * Starts a signer on {@code listen} that serves {@code context}, its requests on {@code
-   * watchdog}.
+   * Starts a signer on {@code listen} that serves {@code context}, and {@code watchdog}, which
+   * halts it when one of its requests is stuck.
    */
   static SignerServer start(
       final SignerContext context, final EnclaveAddress listen, final Watchdog watchdog)
       throws IOException {
     final SignerServer server = new SignerServer(listen.listen(), context, watchdog);
     server.start();
+    watchdog.start();
     return server;
   }
 
@@ -113,9 +114,7 @@ public final class EnclaveSignerApp {
             new Blst(arguments.blstLibrary()),
             evidenceProviderFor(arguments.platform()),
             arguments.platform());
-    final Watchdog watchdog = Watchdog.halting();
-    final SignerServer server = start(context, arguments.listen(), watchdog);
-    watchdog.start();
+    final SignerServer server = start(context, arguments.listen(), Watchdog.halting());
     Log.info(
         "enclave signer "
             + context.version()

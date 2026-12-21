@@ -124,14 +124,11 @@ final class ConnectionHandler {
         } catch (final EOFException peerClosed) {
           return;
         }
-        // the request runs until its answer is ready; writing it is not timed
-        final Reply reply;
+        // the request runs until its answer is ready; writing it is not timed. handle answers
+        // every exception, and an Error ends the connection, whose slot then leaves the watchdog
         slot.begin(request.kind());
-        try {
-          reply = handle(request.kind(), request.body());
-        } finally {
-          slot.end();
-        }
+        final Reply reply = handle(request.kind(), request.body());
+        slot.end();
         Frames.write(connection, new Frame(request.requestId(), reply.result(), reply.body()));
       }
     } finally {

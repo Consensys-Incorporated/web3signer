@@ -33,13 +33,14 @@ public final class InProcessEnclaveSigner implements AutoCloseable {
         EnclaveSignerApp.createContext(
             BlstTestLibrary.blst(), evidenceProvider, Protocol.PLATFORM_DEV);
     try {
-      // the watchdog records requests but never checks them: a slow test must not halt the JVM
+      // the watchdog records requests but is never started: a slow test must not halt the JVM
       server =
-          EnclaveSignerApp.start(
-              context, EnclaveAddress.parseListen("tcp:127.0.0.1:0"), Watchdog.halting());
+          new SignerServer(
+              EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(), context, Watchdog.halting());
     } catch (final IOException e) {
       throw new UncheckedIOException(e);
     }
+    server.start();
   }
 
   public EnclaveAddress address() {

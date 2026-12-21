@@ -438,10 +438,15 @@ sequence when the enclave stops. `web3signer.service` starts Web3Signer once the
 What happens next:
 
 - **On a reboot**, the enclave is started and provisioned before Web3Signer starts.
-- **When the enclave stops**, a new one is started and provisioned about 15 to 20 s later. The
-  signer stops itself when a request runs longer than 30 s (5 min for `LOAD_KEYS`), so a stuck
-  enclave is replaced rather than left hanging.
+- **When the enclave stops**, a new one is started and provisioned about 15 to 20 s later.
   Web3Signer keeps running; signing answers 503 `Signer unavailable` until the keys are back.
+- **An enclave stuck on a request is replaced**: the signer stops itself when a request runs longer
+  than 30 s (5 min for `LOAD_KEYS`). It says why only on the enclave's console, which only a debug
+  enclave has. The host logs no more than `enclave <name> is no longer running`, as when the signer
+  runs out of memory or crashes, so a restart that nothing else explains can be any of the three.
+- **An enclave whose JVM or kernel stalls is not replaced**: the watchdog stalls with it. The
+  enclave keeps running without answering, and the `enclave-signer` check of `/healthcheck` is DOWN
+  with `Signer unavailable`. Restart it with `sudo systemctl restart web3signer-enclave`.
 - **Web3Signer reloads its signers by itself** within about 10 s of the enclave getting keys, after
   a restart or a `provision`. You never need to restart Web3Signer or call `/reload` for enclave keys.
 

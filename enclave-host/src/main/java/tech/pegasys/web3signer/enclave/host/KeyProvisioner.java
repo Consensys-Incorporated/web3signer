@@ -96,25 +96,25 @@ public final class KeyProvisioner {
 
   public KeyProvisioner(
       final KeyReleaseBroker broker, final EnclaveClient client, final Options options) {
-    this(
-        broker,
-        client,
-        options,
-        options.responseTimeout().compareTo(REQUEST_TIMEOUT) < 0
-            ? options.responseTimeout()
-            : REQUEST_TIMEOUT);
+    this(broker, client, options, REQUEST_TIMEOUT);
   }
 
-  /** With {@code requestTimeout} for every response but {@code LOAD_KEYS}, for tests. */
+  /**
+   * With {@code maxRequestTimeout} in place of {@link #REQUEST_TIMEOUT}, for tests. Every response
+   * but {@code LOAD_KEYS} waits at most the shorter of it and the response timeout.
+   */
   KeyProvisioner(
       final KeyReleaseBroker broker,
       final EnclaveClient client,
       final Options options,
-      final Duration requestTimeout) {
+      final Duration maxRequestTimeout) {
     this.broker = broker;
     this.client = client;
     this.options = options;
-    this.requestTimeout = requestTimeout;
+    this.requestTimeout =
+        options.responseTimeout().compareTo(maxRequestTimeout) < 0
+            ? options.responseTimeout()
+            : maxRequestTimeout;
   }
 
   /**

@@ -255,12 +255,13 @@ class SignerServerTest {
   @Test
   void closeEndsTheActiveConnectionsAndTheAcceptLoop() throws IOException {
     final SignerServer server =
-        EnclaveSignerApp.start(
+        new SignerServer(
+            EnclaveAddress.parseListen("tcp:127.0.0.1:0").listen(),
             EnclaveSignerApp.createContext(
                 BlstTestLibrary.blst(), new DevEvidenceProvider(), Protocol.PLATFORM_DEV),
-            EnclaveAddress.parseListen("tcp:127.0.0.1:0"),
             Watchdog.halting());
     resources.add(server);
+    server.start();
     final List<Connection> connections = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
       final Connection connection = server.address().connect(5000, 10_000);
