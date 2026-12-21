@@ -87,6 +87,11 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
   private record SignerState(
       Map<String, ArtifactSigner> signers, Map<String, Set<ArtifactSigner>> proxySigners) {}
 
+  // the callback gets its changes against these, so a failed callback gets them again next load
+  private Set<String> acceptedIdentifiers = new HashSet<>();
+  // added keys of failed callbacks: they may be registered, so they are reported once removed
+  private final Set<String> unconfirmedIdentifiers = new HashSet<>();
+
   private final ExecutorService executorService =
       Executors.newSingleThreadExecutor(
           r -> {
@@ -119,6 +124,7 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
    *   <li>If commit boost parameters are enabled, loads proxy signers for each consensus public key
    *   <li>Atomically swaps the volatile references to the new immutable maps
    *   <li>Invokes the optional post-loading callback (e.g., for slashing protection registration)
+   *       with the signers added and removed since the last load whose callback succeeded
    * </ol>
    *
    * <p>The atomic swap ensures that concurrent readers see either the complete old state or the
@@ -128,7 +134,9 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
    * <p><b>Error Handling:</b> Individual signer loading failures (e.g., malformed keystores,
    * invalid keys) are counted but do not prevent the loading of other valid signers. Successfully
    * loaded signers are made available even if some configurations fail. The returned error count
-   * allows callers to detect partial failures.
+   * allows callers to detect partial failures. When the post-loading callback fails, the new
+   * signers stay available and the returned {@link Future} fails; the next load gives the callback
+   * the same changes again.
    *
    * <p>This method is typically invoked:
    *
@@ -214,13 +222,18 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
           // Compute delta and invoke callback only when callback is configured
           postLoadingCallback.ifPresent(
               callback -> {
-                final Set<String> addedKeys = new HashSet<>(state.signers.keySet());
-                addedKeys.removeAll(currentState.signers.keySet());
+                final Set<String> loadedKeys = state.signers.keySet();
+                final Set<String> addedKeys = new HashSet<>(loadedKeys);
+                addedKeys.removeAll(acceptedIdentifiers);
 
-                final Set<String> removedKeys = new HashSet<>(currentState.signers.keySet());
-                removedKeys.removeAll(state.signers.keySet());
+                final Set<String> removedKeys = new HashSet<>(acceptedIdentifiers);
+                removedKeys.addAll(unconfirmedIdentifiers);
+                removedKeys.removeAll(loadedKeys);
 
+                unconfirmedIdentifiers.addAll(addedKeys);
                 callback.accept(addedKeys, removedKeys);
+                acceptedIdentifiers = new HashSet<>(loadedKeys);
+                unconfirmedIdentifiers.clear();
               });
 
           LOG.info("Total signers (keys) currently loaded in memory: {}", state.signers.size());
@@ -295,6 +308,7 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
           // intermediate modifications, volatile write guarantees immediate visibility across
           // threads
           state = new SignerState(Map.copyOf(newSigners), Map.copyOf(newProxySigners));
+          acceptedIdentifiers.add(signer.getIdentifier());
           LOG.info("Loaded new signer for identifier '{}'", signer.getIdentifier());
           return null;
         });
@@ -317,6 +331,8 @@ public class DefaultArtifactSignerProvider implements ArtifactSignerProvider {
           // threads
           this.state = new SignerState(Map.copyOf(newSigners), Map.copyOf(newProxySigners));
 
+          acceptedIdentifiers.remove(identifier);
+          unconfirmedIdentifiers.remove(identifier);
           LOG.info("Removed signer with identifier '{}'", identifier);
           return null;
         });
