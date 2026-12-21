@@ -17,11 +17,13 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.teku.infrastructure.bytes.Bytes4;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.KeySettings;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
+import tech.pegasys.web3signer.enclave.protocol.TestKeySettings;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
@@ -51,10 +53,10 @@ import org.apache.tuweni.bytes.Bytes32;
 
 /**
  * An enclave signer on {@code tcp:127.0.0.1:<free port>} that answers {@code STATUS}, {@code
- * GET_PUBLIC_KEYS} and the typed signing requests with Teku BLS. It checks the signing root like
- * the real signer. Keys are added with {@link #load}, without provisioning. Not initialized until
- * the first load, like a signer that has just started. Like the real signer, it closes any
- * connection past {@link Protocol#MAX_CONNECTIONS}.
+ * GET_PUBLIC_KEYS} and the five signing requests with Teku BLS. It checks the signing root like the
+ * real signer, but not the key settings policy. Keys are added with {@link #load}, without
+ * provisioning. Not initialized until the first load, like a signer that has just started. Like the
+ * real signer, it closes any connection past {@link Protocol#MAX_CONNECTIONS}.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final Bytes4 RANDAO_DOMAIN = Bytes4.fromHexString("0x02000000");
@@ -69,6 +71,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final AtomicInteger peakConnections = new AtomicInteger();
   private final List<BLSKeyPair> keys = new CopyOnWriteArrayList<>();
   private final Map<Bytes, BLSKeyPair> byPublicKey = new ConcurrentHashMap<>();
+  private final Map<Bytes, KeySettings> settingsByPublicKey = new ConcurrentHashMap<>();
+  private final AtomicReference<Refusal> nextRefusal = new AtomicReference<>();
   private volatile byte[] bootId = newBootId();
   private volatile boolean initialized;
   private final Map<Integer, Integer> refusals = new ConcurrentHashMap<>();
@@ -86,6 +90,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
     acceptThread = Thread.ofPlatform().daemon(true).start(this::acceptLoop);
   }
+
+  private record Refusal(int result, String message) {}
 
   private static byte[] newBootId() {
     final byte[] id = new byte[16];
@@ -110,7 +116,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
                 new byte[Protocol.PUBLIC_KEY_SIZE],
                 new Eth2SigningMessage(Bytes32.ZERO, () -> inputs));
     return new Eth2SigningMessage(
-        Bytes.wrap(SignRequests.computeSigningRoot(request)), () -> inputs);
+        Bytes.wrap(SignRequests.computeSigningRoot(request, TestKeySettings.DEFAULT)),
+        () -> inputs);
   }
 
   public EnclaveAddress address() {
@@ -131,6 +138,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     } else {
       refusals.put(kind, result);
     }
+  }
+
+  /**
+   * Answers the next request for a key the fake holds with {@code result} and {@code message},
+   * once.
+   */
+  public void refuseNext(final int result, final String message) {
+    nextRefusal.set(new Refusal(result, message));
   }
 
   /** The most connections that were open at once. */
@@ -190,11 +205,22 @@ public final class FakeEnclaveSigner implements AutoCloseable {
    * @throws IllegalArgumentException when {@code newKeys} is empty, which the real signer refuses
    */
   public synchronized void load(final List<BLSKeyPair> newKeys) {
+    load(newKeys, TestKeySettings.DEFAULT);
+  }
+
+  /**
+   * Adds keys sealed with {@code settings}, as a successful {@code LOAD_KEYS} would.
+   *
+   * @throws IllegalArgumentException when {@code newKeys} is empty, which the real signer refuses
+   */
+  public synchronized void load(final List<BLSKeyPair> newKeys, final KeySettings settings) {
     if (newKeys.isEmpty()) {
       throw new IllegalArgumentException("LOAD_KEYS needs at least one key");
     }
     for (final BLSKeyPair key : newKeys) {
-      if (byPublicKey.putIfAbsent(key.getPublicKey().toBytesCompressed(), key) == null) {
+      final Bytes publicKey = key.getPublicKey().toBytesCompressed();
+      if (byPublicKey.putIfAbsent(publicKey, key) == null) {
+        settingsByPublicKey.put(publicKey, settings);
         keys.add(key);
       }
     }
@@ -223,6 +249,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private void startNewBoot() {
     keys.clear();
     byPublicKey.clear();
+    settingsByPublicKey.clear();
     initialized = false;
     bootId = newBootId();
   }
@@ -320,7 +347,12 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         if (key == null) {
           yield error(request, Protocol.RESOURCE_UNAVAILABLE, "the enclave does not hold this key");
         }
-        final byte[] computed = SignRequests.computeSigningRoot(sign);
+        final Refusal canned = nextRefusal.getAndSet(null);
+        if (canned != null) {
+          yield error(request, canned.result(), canned.message());
+        }
+        final byte[] computed =
+            SignRequests.computeSigningRoot(sign, settingsByPublicKey.get(publicKey));
         if (!Arrays.equals(computed, sign.signingRoot())) {
           yield error(
               request,

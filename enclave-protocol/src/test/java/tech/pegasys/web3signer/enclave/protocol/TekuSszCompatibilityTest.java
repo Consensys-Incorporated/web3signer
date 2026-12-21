@@ -34,6 +34,7 @@ import tech.pegasys.teku.infrastructure.ssz.schema.collections.SszByteListSchema
 import tech.pegasys.teku.infrastructure.ssz.schema.collections.SszByteVectorSchema;
 import tech.pegasys.teku.infrastructure.ssz.sos.SszDeserializeException;
 import tech.pegasys.teku.infrastructure.unsigned.UInt64;
+import tech.pegasys.teku.spec.Spec;
 import tech.pegasys.teku.spec.SpecFactory;
 import tech.pegasys.teku.spec.constants.Domain;
 import tech.pegasys.teku.spec.datastructures.blocks.BeaconBlockHeader;
@@ -81,11 +82,17 @@ class TekuSszCompatibilityTest {
   private static final int MAX_CERTIFICATE_SIZE = 4096;
 
   private static final SszByteVectorSchema<?> PUBLIC_KEY = SszByteVectorSchema.create(48);
+  private static final SszContainerSchema<SszContainer> KEY_SETTINGS =
+      container(
+          SszByteVectorSchema.create(32),
+          SszByteVectorSchema.create(4),
+          SszPrimitiveSchemas.UINT8_SCHEMA);
   private static final SszContainerSchema<SszContainer> SEALED_KEY =
       container(
           SszByteVectorSchema.create(48),
           SszByteVectorSchema.create(12),
-          SszByteVectorSchema.create(48));
+          SszByteVectorSchema.create(48),
+          KEY_SETTINGS);
 
   private final Random random = new Random(42);
 
@@ -253,8 +260,8 @@ class TekuSszCompatibilityTest {
 
   // ------------------------------------------------------------------ typed signing requests
 
-  private static final MiscHelpers MISC_HELPERS =
-      SpecFactory.create("minimal").getGenesisSpec().miscHelpers();
+  private static final Spec SPEC = SpecFactory.create("minimal");
+  private static final MiscHelpers MISC_HELPERS = SPEC.getGenesisSpec().miscHelpers();
 
   private static Bytes32 root(final byte[] value) {
     return Bytes32.wrap(value);
@@ -363,13 +370,14 @@ class TekuSszCompatibilityTest {
       final byte[] objectRoot = randomBytes(random, 32);
       final SignRequest request =
           randomRequest(random, new SignRequests.ObjectRoot(type, objectRoot));
-      // genesis-domain types ignore the request's genesis validators root
-      final Bytes32 gvr =
-          GENESIS_DOMAIN_TYPES.contains(type)
-              ? Bytes32.ZERO
-              : root(request.genesisValidatorsRoot());
+      // genesis-domain types ignore the request's fork fields
       final Bytes32 domain =
-          MISC_HELPERS.computeDomain(tekuDomainType(type), bytes4(request.forkVersion()), gvr);
+          GENESIS_DOMAIN_TYPES.contains(type)
+              ? MISC_HELPERS.computeDomain(tekuDomainType(type))
+              : MISC_HELPERS.computeDomain(
+                  tekuDomainType(type),
+                  bytes4(request.forkVersion()),
+                  root(request.genesisValidatorsRoot()));
       rows.add(
           arguments(
               type.name(),
@@ -432,7 +440,13 @@ class TekuSszCompatibilityTest {
   @ParameterizedTest(name = "{0}")
   @MethodSource("signingRoots")
   void signingRootMatchesTeku(final String name, final SignRequest request, final byte[] tekuRoot) {
-    assertThat(SignRequests.computeSigningRoot(request)).isEqualTo(tekuRoot);
+    final byte[] genesisForkVersion =
+        SPEC.getGenesisSpecConfig().getGenesisForkVersion().getWrappedBytes().toArrayUnsafe();
+    // a zero genesis fork version would not show a request's fork version used by mistake
+    assertThat(genesisForkVersion).isNotEqualTo(new byte[4]);
+    final KeySettings settings = KeySettings.of(new byte[32], genesisForkVersion, true, true);
+
+    assertThat(SignRequests.computeSigningRoot(request, settings)).isEqualTo(tekuRoot);
   }
 
   @Test
@@ -527,7 +541,11 @@ class TekuSszCompatibilityTest {
     final List<SszData> elements = new ArrayList<>();
     for (int i = 0; i < count; i++) {
       final SealedKey key =
-          new SealedKey(randomBytes(random, 48), randomBytes(random, 12), randomBytes(random, 48));
+          new SealedKey(
+              randomBytes(random, 48),
+              randomBytes(random, 12),
+              randomBytes(random, 48),
+              randomSettings());
       keys.add(key);
       elements.add(sealedKey(key));
     }
@@ -538,9 +556,23 @@ class TekuSszCompatibilityTest {
         .isEqualTo(keys);
   }
 
+  private KeySettings randomSettings() {
+    final int flags = random.nextInt(4);
+    return new KeySettings(randomBytes(random, 32), randomBytes(random, 4), flags);
+  }
+
   private static SszData sealedKey(final SealedKey key) {
+    final KeySettings settings = key.settings();
     return SEALED_KEY.createFromFieldValues(
-        List.of(vector(key.pubKey()), vector(key.nonce()), vector(key.ciphertext())));
+        List.of(
+            vector(key.pubKey()),
+            vector(key.nonce()),
+            vector(key.ciphertext()),
+            KEY_SETTINGS.createFromFieldValues(
+                List.of(
+                    vector(settings.genesisValidatorsRoot()),
+                    vector(settings.genesisForkVersion()),
+                    uint8(settings.flags())))));
   }
 
   @Test
@@ -679,7 +711,11 @@ class TekuSszCompatibilityTest {
     final List<SszData> sealedKeyElements = new ArrayList<>();
     for (int i = 0; i <= MAX_LOAD_KEYS; i++) {
       sealedKeys.add(
-          new SealedKey(randomBytes(random, 48), randomBytes(random, 12), randomBytes(random, 48)));
+          new SealedKey(
+              randomBytes(random, 48),
+              randomBytes(random, 12),
+              randomBytes(random, 48),
+              randomSettings()));
       sealedKeyElements.add(sealedKey(sealedKeys.get(i)));
     }
     assertBothRefuse(

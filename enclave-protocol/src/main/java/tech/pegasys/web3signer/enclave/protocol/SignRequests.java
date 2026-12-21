@@ -38,9 +38,9 @@ public final class SignRequests {
   private SignRequests() {}
 
   /**
-   * A request to sign: the key, the fork fields and what is signed. The fork version is the one the
-   * spec's domain uses for the message, such as a deposit's own genesis fork version. A {@linkplain
-   * SignType#genesisDomain() genesis domain} payload ignores the genesis validators root.
+   * A request to sign: the key, the fork fields of the network and what is signed. The fork fields
+   * are ignored for a {@linkplain #genesisDomain() genesis domain} payload, which the enclave signs
+   * under the key's settings instead.
    *
    * @param signingRoot the root the caller computed, which the enclave compares with its own.
    *     Compute it independently, not with {@link #computeSigningRoot}, or the check can never
@@ -60,6 +60,13 @@ public final class SignRequests {
       checkSize(genesisValidatorsRoot, ROOT_SIZE, "genesisValidatorsRoot");
       Objects.requireNonNull(payload, "payload");
       checkSize(signingRoot, SIGNING_ROOT_SIZE, "signingRoot");
+    }
+
+    /**
+     * Whether the domain uses the key's genesis fork version and a zero root, not the request's.
+     */
+    public boolean genesisDomain() {
+      return payload instanceof ObjectRoot o && o.type().genesisDomain();
     }
 
     /** The opcode of the request frame. */
@@ -110,14 +117,14 @@ public final class SignRequests {
    * The signing root the enclave computes, which the request's own {@code signingRoot} must equal.
    * Callers must not use it to fill {@code signingRoot}: the check would then always pass.
    */
-  public static byte[] computeSigningRoot(final SignRequest request) {
+  public static byte[] computeSigningRoot(final SignRequest request, final KeySettings settings) {
     final byte[] forkVersion = request.forkVersion();
     final byte[] gvr = request.genesisValidatorsRoot();
     final byte[] domain =
         switch (request.payload()) {
-          case ObjectRoot o ->
-              computeDomain(
-                  o.type().domainType(), forkVersion, o.type().genesisDomain() ? ZERO_ROOT : gvr);
+          case ObjectRoot o when o.type().genesisDomain() ->
+              computeDomain(o.type().domainType(), settings.genesisForkVersion(), ZERO_ROOT);
+          case ObjectRoot o -> computeDomain(o.type().domainType(), forkVersion, gvr);
           case BeaconBlockHeader _ -> computeDomain(BEACON_PROPOSER, forkVersion, gvr);
           case AttestationData _ -> computeDomain(BEACON_ATTESTER, forkVersion, gvr);
         };
