@@ -25,6 +25,7 @@ import tech.pegasys.teku.infrastructure.bytes.Bytes4;
 import tech.pegasys.teku.infrastructure.ssz.SszContainer;
 import tech.pegasys.teku.infrastructure.ssz.SszData;
 import tech.pegasys.teku.infrastructure.ssz.impl.SszContainerImpl;
+import tech.pegasys.teku.infrastructure.ssz.primitive.SszBoolean;
 import tech.pegasys.teku.infrastructure.ssz.primitive.SszByte;
 import tech.pegasys.teku.infrastructure.ssz.schema.SszContainerSchema;
 import tech.pegasys.teku.infrastructure.ssz.schema.SszListSchema;
@@ -142,6 +143,7 @@ class TekuSszCompatibilityTest {
         SszPrimitiveSchemas.UINT8_SCHEMA,
         UINT16,
         UINT32,
+        SszPrimitiveSchemas.BOOLEAN_SCHEMA,
         SszByteVectorSchema.create(16),
         SszByteListSchema.create(maxVersionSize));
   }
@@ -187,7 +189,7 @@ class TekuSszCompatibilityTest {
   private void assertStatus(final String version) throws Exception {
     final byte[] bootId = randomBytes(random, 16);
     final byte[] ours =
-        Messages.encodeStatus(Protocol.PLATFORM_AWS_NITRO, 4, 1000, bootId, version);
+        Messages.encodeStatus(Protocol.PLATFORM_AWS_NITRO, 4, 1000, true, bootId, version);
     assertSameEncoding(
         ours,
         statusSchema(MAX_VERSION_SIZE),
@@ -195,6 +197,7 @@ class TekuSszCompatibilityTest {
         uint8(Protocol.PLATFORM_AWS_NITRO),
         uint16(4),
         uint32(1000),
+        SszBoolean.of(true),
         vector(bootId),
         list(MAX_VERSION_SIZE, version.getBytes(US_ASCII)));
     assertThat(Messages.decodeStatus(ours))
@@ -204,6 +207,7 @@ class TekuSszCompatibilityTest {
                 Protocol.PLATFORM_AWS_NITRO,
                 4,
                 1000,
+                true,
                 HexFormat.of().formatHex(bootId),
                 version));
   }
@@ -593,6 +597,7 @@ class TekuSszCompatibilityTest {
                     uint8(Protocol.PLATFORM_AWS_NITRO),
                     uint16(4),
                     uint32(1000),
+                    SszBoolean.of(false),
                     vector(bootId),
                     list(MAX_VERSION_SIZE + 1, randomBytes(MAX_VERSION_SIZE + 1))))
             .sszSerialize(),

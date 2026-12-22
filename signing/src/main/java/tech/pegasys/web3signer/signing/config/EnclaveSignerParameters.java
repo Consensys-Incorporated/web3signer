@@ -44,7 +44,7 @@ public interface EnclaveSignerParameters {
    */
   int getRequestTimeoutMillis();
 
-  /** Keystore (PKCS#12 or JKS) with the client certificate that Web3Signer presents. */
+  /** Keystore (PKCS#12 or JKS) with the client certificate that the trust certificate accepts. */
   Path getTlsKeyStoreFile();
 
   /** File whose first line is the password of {@link #getTlsKeyStoreFile()}. */

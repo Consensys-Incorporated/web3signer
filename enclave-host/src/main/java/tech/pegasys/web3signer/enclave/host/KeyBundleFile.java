@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.enclave.host;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -48,7 +49,7 @@ import com.fasterxml.jackson.databind.type.LogicalType;
 /** The key bundle file: its JSON format, and reading and writing it on disk. */
 public final class KeyBundleFile {
   /** Bundle file format version. */
-  public static final int VERSION = 1;
+  public static final int VERSION = 2;
 
   // strict about structure: no duplicate, missing or null fields or entries, no type coercion,
   // nothing after it
@@ -72,7 +73,7 @@ public final class KeyBundleFile {
               })
           .build();
 
-  private record FileJson(int version, DekJson dek, List<KeyJson> keys) {}
+  private record FileJson(int version, DekJson dek, TrustJson trust, List<KeyJson> keys) {}
 
   private record DekJson(
       String provider, String keyId, Map<String, String> encryptionContext, String wrapped) {
@@ -88,6 +89,24 @@ public final class KeyBundleFile {
           keyId,
           encryptionContext,
           unhex("dek.wrapped", wrapped));
+    }
+  }
+
+  private record TrustJson(String certificate, String nonce, String tag) {
+    static TrustJson of(final SealedTrust trust) {
+      return new TrustJson(hex(trust.certificate()), hex(trust.nonce()), hex(trust.tag()));
+    }
+
+    /** {@link SealedTrust} checks the sizes. */
+    SealedTrust toSealedTrust() {
+      final byte[] certificateBytes = unhex("trust.certificate", certificate);
+      final byte[] nonceBytes = unhex("trust.nonce", nonce);
+      final byte[] tagBytes = unhex("trust.tag", tag);
+      try {
+        return new SealedTrust(nonceBytes, tagBytes, certificateBytes);
+      } catch (final IllegalArgumentException e) {
+        throw invalidAt("trust", e);
+      }
     }
   }
 
@@ -115,7 +134,10 @@ public final class KeyBundleFile {
     try {
       return MAPPER.writeValueAsString(
           new FileJson(
-              VERSION, DekJson.of(bundle.dek()), bundle.keys().stream().map(KeyJson::of).toList()));
+              VERSION,
+              DekJson.of(bundle.dek()),
+              TrustJson.of(bundle.trust()),
+              bundle.keys().stream().map(KeyJson::of).toList()));
     } catch (final IOException e) {
       throw new IllegalStateException("Cannot serialise key bundle", e);
     }
@@ -148,6 +170,7 @@ public final class KeyBundleFile {
     }
     return new KeyBundle(
         file.dek().toDek(),
+        file.trust().toSealedTrust(),
         IntStream.range(0, file.keys().size())
             .mapToObj(i -> file.keys().get(i).toSealedKey("keys." + i))
             .toList());
@@ -175,12 +198,15 @@ public final class KeyBundleFile {
       Set.of(
           "version",
           "dek",
+          "trust",
           "keys",
           "provider",
           "keyId",
           "encryptionContext",
           "wrapped",
+          "certificate",
           "nonce",
+          "tag",
           "pubkey",
           "ciphertext");
 

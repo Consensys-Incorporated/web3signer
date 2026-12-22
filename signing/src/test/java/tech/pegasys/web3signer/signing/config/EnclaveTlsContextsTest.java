@@ -240,6 +240,15 @@ class EnclaveTlsContextsTest {
                 + ")");
   }
 
+  /** A CA certificate may be its own trust certificate, as {@code openssl req -x509} makes it. */
+  @Test
+  void aCaCertificateIsAccepted() throws IOException {
+    final Path file = PKI.writeKeyStore(PKI.caIdentity(), dir.resolve("ca.p12"));
+
+    assertThat(EnclaveTlsContexts.provisionerWithChain(file, passwordFile(file)).clientChain())
+        .containsExactly(PKI.ca());
+  }
+
   @Test
   void aSelfSignedCertificateWithoutExtensionsIsAccepted() throws IOException {
     final Identity leaf = PKI.selfSigned("leaf");

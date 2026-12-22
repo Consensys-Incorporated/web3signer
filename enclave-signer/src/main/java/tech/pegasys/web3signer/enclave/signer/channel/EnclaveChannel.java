@@ -12,6 +12,7 @@
  */
 package tech.pegasys.web3signer.enclave.signer.channel;
 
+import tech.pegasys.web3signer.enclave.signer.Log;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 
 import java.net.Socket;
@@ -34,13 +35,15 @@ import javax.net.ssl.X509ExtendedKeyManager;
  * {@code CN=web3signer enclave signer}. The host learns the key from the attestation document of
  * {@code GET_EVIDENCE}, which carries it in {@code user_data}.
  *
- * <p>The server requires a client certificate on every connection and accepts any client chain;
- * JSSE verifies the client's CertificateVerify, so the certificate belongs to the peer. Which
- * clients may use the keys is not decided here yet.
+ * <p>The server requires a client certificate on every connection. While no trust certificate is
+ * installed it accepts any client chain; afterwards only one whose certificate the {@link
+ * TrustCertificate} accepts, checked at the handshake. Either way JSSE verifies the client's
+ * CertificateVerify, so the certificate belongs to the peer.
  *
- * <p>A resumed session would skip any check of the client certificate. The signer turns TLS session
- * tickets off before its first TLS use ({@link #turnOffSessionTickets}) and refuses to start where
- * a session can still be resumed ({@link #requireNoResumedSessions}).
+ * <p>A resumed session skips that check. The signer turns TLS session tickets off before its first
+ * TLS use ({@link #turnOffSessionTickets}) and refuses to start where a session can still be
+ * resumed ({@link #requireNoResumedSessions}); the {@code ConnectionHandler} checks the client
+ * certificate again in any case.
  */
 public final class EnclaveChannel {
   private static final String ALIAS = "channel";
@@ -51,7 +54,10 @@ public final class EnclaveChannel {
   private final SSLContext context;
   private final SecureRandom random;
 
-  public EnclaveChannel(final SecureRandom random) {
+  /**
+   * @param trust decides which client certificates the handshake accepts once it is installed
+   */
+  public EnclaveChannel(final SecureRandom random, final TrustCertificate trust) {
     this.random = random;
     try {
       final KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
@@ -64,7 +70,7 @@ public final class EnclaveChannel {
     this.context =
         Tls.context(
             new KeyManager[] {new ChannelKeyManager(keyPair.getPrivate(), certificate)},
-            Tls.clientTrust(EnclaveChannel::checkClient),
+            Tls.clientTrust(chain -> checkClient(trust, chain)),
             random);
   }
 
@@ -155,10 +161,19 @@ public final class EnclaveChannel {
     }
   }
 
-  /** Accepts any client chain that is not empty. */
-  private static void checkClient(final X509Certificate[] chain) throws CertificateException {
+  /**
+   * Accepts any client chain while no trust certificate is installed, afterwards a chain that the
+   * trust certificate accepts.
+   */
+  private static void checkClient(final TrustCertificate trust, final X509Certificate[] chain)
+      throws CertificateException {
     if (chain == null || chain.length == 0) {
       throw new CertificateException("no client certificate");
+    }
+    final String rejection = trust.rejection(chain);
+    if (rejection != null) {
+      Log.warn("client certificate refused: " + rejection);
+      throw new CertificateException(rejection);
     }
   }
 }

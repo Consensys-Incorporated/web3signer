@@ -17,14 +17,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import tech.pegasys.web3signer.enclave.protocol.Frames;
 import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
 import tech.pegasys.web3signer.enclave.protocol.Messages;
+import tech.pegasys.web3signer.enclave.protocol.Messages.PublicKeysRequest;
+import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -38,6 +42,8 @@ import org.junit.jupiter.api.Test;
 
 /** The handler on a scripted connection, for what a real one cannot time. */
 class ConnectionHandlerTest {
+  private static final TestChannelPki PKI = TestChannelPki.shared();
+
   private final AtomicLong clock = new AtomicLong();
   private final List<Integer> halts = new ArrayList<>();
   private final Watchdog watchdog = new Watchdog(clock::get, halts::add);
@@ -85,26 +91,156 @@ class ConnectionHandlerTest {
 
     @Override
     public void close() {}
+  }
 
-    /** The first answer the handler wrote. */
-    Frame response() throws IOException {
-      final ByteArrayInputStream written = new ByteArrayInputStream(out.toByteArray());
-      return Frames.readResponse(
-          new Connection() {
-            @Override
-            public int read(final byte[] buffer, final int offset, final int length) {
-              return written.read(buffer, offset, length);
-            }
+  private SignerContext context(final EvidenceProvider evidence) {
+    return SignerContext.create(
+        BlstTestLibrary.blst(), evidence, Map.of(), Protocol.PLATFORM_DEV, "test");
+  }
 
-            @Override
-            public void write(final byte[] buffer, final int offset, final int length) {
-              throw new UnsupportedOperationException();
-            }
+  private void serve(
+      final SignerContext context, final boolean trusted, final ScriptedConnection connection)
+      throws IOException {
+    serve(context, trusted, PKI.client().certificate(), () -> {}, connection);
+  }
 
-            @Override
-            public void close() {}
-          });
+  private void serve(
+      final SignerContext context,
+      final boolean trusted,
+      final X509Certificate client,
+      final Runnable closeOtherUntrustedConnections,
+      final ScriptedConnection connection)
+      throws IOException {
+    new ConnectionHandler(
+            connection,
+            context,
+            new X509Certificate[] {client},
+            trusted,
+            closeOtherUntrustedConnections,
+            watchdog)
+        .run();
+  }
+
+  /** The answers written to {@code connection}. */
+  private static List<Frame> answers(final ScriptedConnection connection) throws IOException {
+    final ByteArrayInputStream written = new ByteArrayInputStream(connection.out.toByteArray());
+    final Connection reader =
+        new Connection() {
+          @Override
+          public int read(final byte[] buffer, final int offset, final int length) {
+            return written.read(buffer, offset, length);
+          }
+
+          @Override
+          public void write(final byte[] buffer, final int offset, final int length) {}
+
+          @Override
+          public void close() {}
+        };
+    final List<Frame> answers = new ArrayList<>();
+    while (written.available() > 0) {
+      answers.add(Frames.readResponse(reader));
     }
+    return answers;
+  }
+
+  /**
+   * A resumed TLS session skips the handshake's check of the client certificate: the handler checks
+   * it again before it serves a trusted connection.
+   */
+  @Test
+  void aTrustedConnectionWhoseClientTheTrustCertificateRefusesIsNotServed() throws Exception {
+    final SignerContext context = context(new DevEvidenceProvider());
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    context
+        .trust()
+        .load(
+            TestEnvelopes.sealTrust(dek, PKI.ca()),
+            dek,
+            new X509Certificate[] {PKI.client().certificate()});
+    final Frame status = new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest());
+
+    final ScriptedConnection refused = new ScriptedConnection(status, status);
+    serve(context, true, PKI.selfSigned("another client").certificate(), () -> {}, refused);
+    assertThat(refused.out.size()).isZero();
+
+    final ScriptedConnection accepted = new ScriptedConnection(status, status);
+    serve(context, true, accepted);
+    assertThat(answers(accepted)).hasSize(2);
+  }
+
+  /**
+   * The other untrusted connections are closed before the installer's answer goes out, and the
+   * installer goes on as a trusted connection.
+   */
+  @Test
+  void theInstallClosesTheOtherUntrustedConnectionsBeforeItsAnswerAndTrustsTheInstaller()
+      throws Exception {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    final SignerContext context =
+        SignerContext.create(
+            BlstTestLibrary.blst(),
+            new DevEvidenceProvider(),
+            Map.of(Protocol.BLOB_FORMAT_CMS, (key, blob) -> dek.clone()),
+            Protocol.PLATFORM_DEV,
+            "test");
+    final ScriptedConnection installer =
+        new ScriptedConnection(
+            new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])),
+            new Frame(
+                2,
+                Protocol.UNWRAP_DEK,
+                Messages.encodeUnwrapDekRequest(
+                    new UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, new byte[] {1}))),
+            new Frame(
+                3,
+                Protocol.LOAD_TRUST,
+                Messages.encodeLoadTrustRequest(TestEnvelopes.sealTrust(dek, PKI.ca()))),
+            new Frame(4, Protocol.STATUS, Messages.encodeStatusRequest()),
+            new Frame(
+                5,
+                Protocol.GET_PUBLIC_KEYS,
+                Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 10))));
+    final List<Integer> writtenAtSweep = new ArrayList<>();
+
+    serve(
+        context,
+        false,
+        PKI.client().certificate(),
+        () -> writtenAtSweep.add(installer.out.size()),
+        installer);
+
+    final List<Frame> answers = answers(installer);
+    assertThat(answers).extracting(Frame::requestId).containsExactly(1, 2, 3, 4, 5);
+    assertThat(answers.get(2).kind()).isEqualTo(Protocol.OK);
+    // trusted now: a key call gets past the trust check, to the signer that holds no keys yet
+    assertThat(answers.get(4).kind()).isEqualTo(Protocol.NOT_INITIALIZED);
+    assertThat(Messages.decodeErrorMessage(answers.get(4).body()))
+        .isEqualTo("no LOAD_KEYS answered OK since the start");
+    final int beforeLoadTrust =
+        2 * Frames.HEADER_SIZE + answers.get(0).body().length + answers.get(1).body().length;
+    assertThat(writtenAtSweep).containsExactly(beforeLoadTrust);
+  }
+
+  @Test
+  void aConnectionOpenedBeforeTheInstallIsClosedAtItsNextRequestWithoutAnAnswer() throws Exception {
+    final SignerContext context = context(new DevEvidenceProvider());
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    context
+        .trust()
+        .load(
+            TestEnvelopes.sealTrust(dek, PKI.ca()),
+            dek,
+            new X509Certificate[] {PKI.client().certificate()});
+    final Frame status = new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest());
+
+    final ScriptedConnection untrusted = new ScriptedConnection(status, status);
+    serve(context, false, untrusted);
+    assertThat(untrusted.out.size()).isZero();
+
+    final ScriptedConnection trusted = new ScriptedConnection(status, status);
+    serve(context, true, trusted);
+    assertThat(trusted.out.size()).isGreaterThan(2 * Frames.HEADER_SIZE);
   }
 
   @Test
@@ -125,15 +261,12 @@ class ConnectionHandlerTest {
             return releaseKeySpki.clone();
           }
         };
-    final SignerContext context =
-        SignerContext.create(
-            BlstTestLibrary.blst(), stuck, Map.of(), Protocol.PLATFORM_DEV, "test");
-    final ScriptedConnection connection =
+    serve(
+        context(stuck),
+        false,
         new ScriptedConnection(
-            new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])));
-    new ConnectionHandler(connection, context, watchdog).run();
+            new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]))));
     assertThat(halts).containsExactly(Watchdog.HALT_STATUS);
-    assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
 
     // once the connection ended, nothing halts
     halts.clear();
@@ -144,13 +277,7 @@ class ConnectionHandlerTest {
 
   @Test
   void aPeerThatDoesNotReadDoesNotHaltTheSigner() throws IOException {
-    final SignerContext context =
-        SignerContext.create(
-            BlstTestLibrary.blst(),
-            new DevEvidenceProvider(),
-            Map.of(),
-            Protocol.PLATFORM_DEV,
-            "test");
+    final SignerContext context = context(new DevEvidenceProvider());
     final ScriptedConnection connection =
         new ScriptedConnection(new Frame(1, Protocol.STATUS, Messages.encodeStatusRequest()));
     connection.beforeWrite =
@@ -158,7 +285,7 @@ class ConnectionHandlerTest {
           clock.addAndGet(Duration.ofMinutes(10).toNanos());
           watchdog.check();
         };
-    new ConnectionHandler(connection, context, watchdog).run();
+    serve(context, false, connection);
     assertThat(halts).isEmpty();
     assertThat(connection.out.size()).isGreaterThan(Frames.HEADER_SIZE);
   }
@@ -190,8 +317,7 @@ class ConnectionHandlerTest {
             return releaseKeySpki.clone();
           }
         };
-    final SignerContext context =
-        SignerContext.create(BlstTestLibrary.blst(), held, Map.of(), Protocol.PLATFORM_DEV, "test");
+    final SignerContext context = context(held);
     final Frame evidenceRequest =
         new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
     final ScriptedConnection running = new ScriptedConnection(evidenceRequest);
@@ -200,7 +326,7 @@ class ConnectionHandlerTest {
             .start(
                 () -> {
                   try {
-                    new ConnectionHandler(running, context, watchdog).run();
+                    serve(context, false, running);
                   } catch (final IOException e) {
                     throw new UncheckedIOException(e);
                   }
@@ -208,8 +334,8 @@ class ConnectionHandlerTest {
     try {
       assertThat(firstStarted.await(10, TimeUnit.SECONDS)).isTrue();
       final ScriptedConnection meanwhile = new ScriptedConnection(evidenceRequest);
-      new ConnectionHandler(meanwhile, context, watchdog).run();
-      final Frame refused = meanwhile.response();
+      serve(context, false, meanwhile);
+      final Frame refused = answers(meanwhile).get(0);
       assertThat(refused.kind()).isEqualTo(Protocol.RESOURCE_UNAVAILABLE);
       assertThat(Messages.decodeErrorMessage(refused.body()))
           .isEqualTo(
@@ -219,11 +345,11 @@ class ConnectionHandlerTest {
       releaseFirst.countDown();
       runningThread.join(10_000);
     }
-    assertThat(running.response().kind()).isEqualTo(Protocol.OK);
+    assertThat(answers(running).get(0).kind()).isEqualTo(Protocol.OK);
 
     // once the first one answered, the next one gets evidence
     final ScriptedConnection after = new ScriptedConnection(evidenceRequest);
-    new ConnectionHandler(after, context, watchdog).run();
-    assertThat(after.response().kind()).isEqualTo(Protocol.OK);
+    serve(context, false, after);
+    assertThat(answers(after).get(0).kind()).isEqualTo(Protocol.OK);
   }
 }

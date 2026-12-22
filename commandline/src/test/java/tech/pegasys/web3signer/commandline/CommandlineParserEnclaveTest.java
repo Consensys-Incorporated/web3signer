@@ -58,6 +58,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import picocli.CommandLine;
 
 class CommandlineParserEnclaveTest {
+  private static final String TRUST_OPTION =
+      "--trust-certificate-file=" + TestChannelPki.shared().clientFiles().caCertificate();
 
   private final StringWriter commandOutput = new StringWriter();
   private final StringWriter commandError = new StringWriter();
@@ -129,6 +131,7 @@ class CommandlineParserEnclaveTest {
             parser.parseCommandLine(
                 "enclave",
                 "seal",
+                TRUST_OPTION,
                 "--platform=dev",
                 "--dev-master-key-file=" + masterKeyFile(),
                 "--raw-keys-file=" + raw,
@@ -160,6 +163,7 @@ class CommandlineParserEnclaveTest {
                 + enclavePublicKeyFile());
     assertThat(keys).allMatch(enclave::holds);
     assertThat(EnclavePublicKeyFile.read(enclavePublicKeyFile())).isEqualTo(enclave.tlsPublicKey());
+    assertThat(enclave.trustCertificate()).contains(TestChannelPki.shared().ca());
 
     assertThat(
             parser.parseCommandLine(withKeystore("enclave", "status", address(), "--min-keys=2")))
@@ -167,6 +171,7 @@ class CommandlineParserEnclaveTest {
     assertThat(commandOutput.toString())
         .contains("platform dev")
         .contains("keys 2")
+        .contains("trust certificate installed")
         .doesNotContain("Starting Web3Signer version");
   }
 
@@ -211,6 +216,60 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void aClientCertificateTheTrustCertificateRefusesFailsBeforeTheKeyRelease() throws IOException {
+    final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
+    // issued by another CA than the bundle's trust certificate
+    final ClientFiles other = TestChannelPki.create().clientFiles();
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "provision",
+            address(),
+            "--bundle=" + bundle,
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--tls-keystore-file=" + other.keyStore(),
+            "--tls-keystore-password-file=" + other.keyStorePasswordFile(),
+            "--enclave-public-key-file=" + enclavePublicKeyFile());
+    assertThat(result).isEqualTo(1);
+    assertThat(commandError.toString())
+        .contains(
+            "The enclave would refuse the trust certificate in "
+                + bundle
+                + " for the client certificate in "
+                + other.keyStore()
+                + ": PKIX path");
+    assertThat(enclave.unwrapRequests()).isZero();
+    assertThat(enclave.trustCertificate()).isEmpty();
+  }
+
+  /**
+   * The bundle's trust certificate is a CA certificate, and the client presents that certificate
+   * itself, with the CA's key: accepted, as by the JDK, although its key usage allows certificate
+   * signing only.
+   */
+  @Test
+  void aCaCertificateProvisionsAsItsOwnTrustCertificate() throws IOException {
+    final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(1);
+    final Path bundle = sealDev(keys);
+    final Path keyStore =
+        TestChannelPki.shared()
+            .writeKeyStore(TestChannelPki.shared().caIdentity(), dir.resolve("ca.p12"));
+    final int result =
+        parser.parseCommandLine(
+            "enclave",
+            "provision",
+            address(),
+            "--bundle=" + bundle,
+            "--dev-master-key-file=" + masterKeyFile(),
+            "--tls-keystore-file=" + keyStore,
+            "--tls-keystore-password-file=" + keyStore.resolveSibling("ca.p12.password"),
+            "--enclave-public-key-file=" + enclavePublicKeyFile());
+    assertThat(result).as(commandError.toString()).isZero();
+    assertThat(keys).allMatch(enclave::holds);
+    assertThat(enclave.trustCertificate()).contains(TestChannelPki.shared().ca());
+  }
+
+  @Test
   void provisioningADevBundleNeedsTheMasterKey() throws IOException {
     final Path bundle = sealDev(FakeEnclaveSigner.randomKeys(1));
     final int result =
@@ -226,6 +285,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -240,6 +300,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=alias/validators",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -254,6 +315,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
             "--aws-region=us-east-1",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
@@ -269,6 +331,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=arn:aws:s3:eu-west-1:111122223333:bucket/x",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -283,6 +346,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + dir.resolve("m"),
             "--output=" + dir.resolve("out.json"));
@@ -297,6 +361,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
@@ -314,6 +379,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--aws-kms-key-id=arn:aws:kms:eu-west-1:111122223333:key/abc",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + dir.resolve("keys.txt"),
@@ -431,6 +497,29 @@ class CommandlineParserEnclaveTest {
   }
 
   @Test
+  void statusShowsWhetherATrustCertificateIsInstalled() {
+    assertThat(parser.parseCommandLine(withKeystore("enclave", "status", address()))).isZero();
+    assertThat(commandOutput.toString()).contains("trust certificate not installed");
+
+    enclave.installTrust(TestChannelPki.shared().ca());
+    assertThat(parser.parseCommandLine(withKeystore("enclave", "status", address()))).isZero();
+    assertThat(commandOutput.toString()).contains("trust certificate installed");
+  }
+
+  @Test
+  void statusFailsAtOnceWhenTheEnclaveRefusesTheClientCertificate() {
+    enclave.installTrust(TestChannelPki.create().ca());
+    final long start = System.nanoTime();
+    final int result =
+        parser.parseCommandLine(withKeystore("enclave", "status", address(), "--wait-seconds=60"));
+    assertThat(result).isEqualTo(1);
+    // waiting cannot help
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(30));
+    assertThat(commandError.toString())
+        .startsWith("Error: The enclave signer does not accept this client certificate");
+  }
+
+  @Test
   void statusNeedsTheTlsKeystoreAndItsPassword() {
     final ClientFiles files = TestChannelPki.shared().clientFiles();
     assertThat(parser.parseCommandLine("enclave", "status", address())).isNotZero();
@@ -464,6 +553,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--keystores-password-file=" + dir.resolve("pw.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -480,6 +570,7 @@ class CommandlineParserEnclaveTest {
             List.of(
                 "enclave",
                 "seal",
+                TRUST_OPTION,
                 "--keystores-path=" + dir.resolve("keys"),
                 "--output=" + dir.resolve("out.json")));
     if (both) {
@@ -500,6 +591,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=sgx",
             "--raw-keys-file=" + dir.resolve("keys.txt"),
             "--output=" + dir.resolve("out.json"));
@@ -598,6 +690,7 @@ class CommandlineParserEnclaveTest {
               "--logging=DEBUG",
               "enclave",
               "seal",
+              TRUST_OPTION,
               "--aws-kms-key-id=" + keyArn,
               "--raw-keys-file=" + raw,
               "--output=" + dir.resolve("out.json"));
@@ -648,6 +741,7 @@ class CommandlineParserEnclaveTest {
             "--config-file=" + config,
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + raw);
@@ -657,6 +751,35 @@ class CommandlineParserEnclaveTest {
     final int status = parser.parseCommandLine("--config-file=" + config, "enclave", "status");
     assertThat(status).as(commandError.toString()).isZero();
     assertThat(commandOutput.toString()).contains("platform dev");
+  }
+
+  @Test
+  void sealNeedsExactlyOneTrustCertificate() throws IOException {
+    final Path raw = Files.writeString(dir.resolve("raw.txt"), "");
+    final String[] seal = {
+      "enclave",
+      "seal",
+      "--platform=dev",
+      "--dev-master-key-file=" + masterKeyFile(),
+      "--raw-keys-file=" + raw,
+      "--output=" + dir.resolve("out.json")
+    };
+    assertThat(parser.parseCommandLine(seal)).isNotZero();
+    assertThat(commandError.toString())
+        .contains("Missing required option: '--trust-certificate-file=<FILE>'");
+
+    final Path ca = TestChannelPki.shared().clientFiles().caCertificate();
+    final Path two =
+        Files.writeString(dir.resolve("two.pem"), Files.readString(ca) + Files.readString(ca));
+    final Path none = Files.writeString(dir.resolve("none.pem"), "");
+    for (final Path file : List.of(two, none)) {
+      final String[] withFile = Arrays.copyOf(seal, seal.length + 1);
+      withFile[seal.length] = "--trust-certificate-file=" + file;
+      assertThat(parser.parseCommandLine(withFile)).isNotZero();
+      assertThat(commandError.toString())
+          .contains("--trust-certificate-file must hold exactly one certificate");
+    }
+    assertThat(dir.resolve("out.json")).doesNotExist();
   }
 
   @Test
@@ -752,6 +875,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--raw-keys-file=" + Files.writeString(dir.resolve("bad-keys.txt"), "not a key\n"),
@@ -774,6 +898,7 @@ class CommandlineParserEnclaveTest {
         parser.parseCommandLine(
             "enclave",
             "seal",
+            TRUST_OPTION,
             "--platform=dev",
             "--dev-master-key-file=" + masterKeyFile(),
             "--keystores-path=" + typo,

@@ -36,21 +36,25 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignPayload;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.SignType;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
+import tech.pegasys.web3signer.enclave.signer.channel.TrustCertificate.TrustRejectedException;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.Identity;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -92,8 +96,30 @@ class SignerServerTest {
     return client;
   }
 
-  /** Puts keys into the key table and initializes the signer, as a provisioning would. */
+  /**
+   * Installs {@link TestChannelPki#ca()} as the trust certificate, as a LOAD_TRUST would: the
+   * connections opened afterwards are trusted.
+   */
+  private void installTrust() {
+    final byte[] dek = TestEnvelopes.randomBytes(32);
+    try {
+      context
+          .trust()
+          .load(
+              TestEnvelopes.sealTrust(dek, PKI.ca()),
+              dek,
+              new X509Certificate[] {PKI.client().certificate()});
+    } catch (final TrustRejectedException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /**
+   * Installs the trust certificate, puts keys into the key table and initializes the signer, as a
+   * provisioning would.
+   */
   private void preload(final List<BLSKeyPair> keys) {
+    installTrust();
     TestKeys.load(context.keys(), context.blst(), keys);
     context.initialized().set(true);
   }
@@ -139,6 +165,7 @@ class SignerServerTest {
     startServer();
     preload(TestKeys.random(2));
     final Status status = client().status();
+    assertThat(status.trustInstalled()).isTrue();
     assertThat(status.protocolVersion()).isEqualTo(Protocol.VERSION);
     assertThat(status.platformName()).isEqualTo("dev");
     assertThat(status.keyCount()).isEqualTo(2);
@@ -198,6 +225,7 @@ class SignerServerTest {
   @Test
   void signAndListKeysAreRefusedBeforeAnyLoadAnswerOk() throws IOException {
     startServer();
+    installTrust();
     final Connection connection = connect();
     final byte[] signRequest = SignRequests.encode(TestSignRequests.any(new byte[48]));
     assertThat(exchange(connection, 1, Protocol.SIGN_OBJECT_ROOT, signRequest).kind())
@@ -228,6 +256,7 @@ class SignerServerTest {
   void publicKeyPagesAreCompleteAndOrdered() throws IOException {
     startServer();
     final int count = 20_000;
+    installTrust();
     final List<byte[]> keys = TestKeys.addRandom(context.keys(), count);
     context.initialized().set(true);
     final List<byte[]> listed = client().publicKeys();
@@ -536,6 +565,7 @@ class SignerServerTest {
   @Test
   void malformedRequestsAreBadRequestsAndKeepTheConnection() throws IOException {
     startServer();
+    installTrust();
     context.initialized().set(true); // otherwise signing and GET_PUBLIC_KEYS answer NOT_INITIALIZED
     final Connection connection = connect();
     // every signing opcode takes a body of exactly its size
@@ -622,11 +652,135 @@ class SignerServerTest {
   }
 
   @Test
-  void aHandshakeWithoutAClientCertificateFails() throws IOException {
+  void aHandshakeWithoutAClientCertificateFailsBeforeAndAfterTheInstall() throws IOException {
     startServer();
+    assertHandshakeRefused(PKI.anonymousContext());
+    installTrust();
     assertHandshakeRefused(PKI.anonymousContext());
     // a connection with an accepted certificate is served
     assertThat(exchange(connect(), 1, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
+  }
+
+  @Test
+  void beforeTheInstallAnyClientCertificateIsAcceptedAfterItOnlyTheTrustedOnes()
+      throws IOException {
+    startServer();
+    final Instant now = Instant.now();
+    final Identity expired =
+        PKI.issue(
+            "expired",
+            Tls.CLIENT_AUTH,
+            now.minus(Duration.ofDays(2)),
+            now.minus(Duration.ofDays(1)));
+    final Identity otherCa = TestChannelPki.create().client();
+    for (final Identity identity : List.of(expired, otherCa)) {
+      try (Connection connection = connect(signer.address(), 5000, PKI.clientContext(identity))) {
+        assertThat(exchange(connection, 1, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+            .isEqualTo(Protocol.OK);
+      }
+    }
+    installTrust();
+    for (final Identity identity : List.of(expired, otherCa)) {
+      assertHandshakeRefused(PKI.clientContext(identity));
+    }
+  }
+
+  @Test
+  void anUntrustedConnectionMayOnlyProvision() throws IOException {
+    startServer();
+    // even with keys in the table, as a provisioning running on another connection loads them
+    final BLSKeyPair key = TestKeys.random(1).get(0);
+    TestKeys.load(context.keys(), context.blst(), List.of(key));
+    context.initialized().set(true);
+    final Connection connection = connect();
+    int requestId = 1;
+
+    final Frame status =
+        exchange(connection, requestId++, Protocol.STATUS, Messages.encodeStatusRequest());
+    assertThat(status.kind()).isEqualTo(Protocol.OK);
+    assertThat(Messages.decodeStatus(status.body()).trustInstalled()).isFalse();
+    final Frame evidence =
+        exchange(connection, requestId++, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
+    assertThat(evidence.kind()).isEqualTo(Protocol.OK);
+    final byte[] releaseKey = Messages.decodeEvidence(evidence.body()).releaseKey();
+    final byte[] blob =
+        TestEnvelopes.envelope(
+            TestEnvelopes.rsaPublicKey(releaseKey), TestEnvelopes.randomBytes(32), true);
+    assertThat(
+            exchange(
+                    connection,
+                    requestId++,
+                    Protocol.UNWRAP_DEK,
+                    Messages.encodeUnwrapDekRequest(
+                        new Messages.UnwrapDekRequest(Protocol.BLOB_FORMAT_CMS, blob)))
+                .kind())
+        .isEqualTo(Protocol.OK);
+
+    // a data key is pending on this connection: key calls are still refused
+    final List<Frame> keyCalls = new ArrayList<>();
+    keyCalls.add(
+        new Frame(
+            0,
+            Protocol.GET_PUBLIC_KEYS,
+            Messages.encodePublicKeysRequest(new PublicKeysRequest(0, 10))));
+    for (final SignRequest request : oneRequestPerOpcode(publicKey(key))) {
+      keyCalls.add(new Frame(0, request.opcode(), SignRequests.encode(request)));
+    }
+    for (final Frame call : keyCalls) {
+      final Frame refused = exchange(connection, requestId++, call.kind(), call.body());
+      assertThat(refused.kind())
+          .as(Protocol.opcodeName(call.kind()))
+          .isEqualTo(Protocol.NOT_INITIALIZED);
+      assertThat(Messages.decodeErrorMessage(refused.body()))
+          .isEqualTo("provision the enclave first");
+    }
+    final Frame loadKeys =
+        exchange(
+            connection,
+            requestId++,
+            Protocol.LOAD_KEYS,
+            Messages.encodeSealedKeys(
+                List.of(TestEnvelopes.seal(new byte[32], publicKey(key), new byte[32]))));
+    assertThat(loadKeys.kind()).isEqualTo(Protocol.INVALID_STATE);
+    assertThat(Messages.decodeErrorMessage(loadKeys.body()))
+        .isEqualTo(
+            "LOAD_KEYS needs a trusted connection: the one that installed the trust certificate,"
+                + " or one opened after");
+    assertThat(exchange(connection, requestId, 0x7f, new byte[0]).kind())
+        .isEqualTo(Protocol.UNSUPPORTED);
+  }
+
+  @Test
+  void theFirstInstallClosesOnlyTheConnectionsAcceptedBeforeIt() throws IOException {
+    context =
+        EnclaveSignerApp.createContext(
+            BlstTestLibrary.blst(), new DevEvidenceProvider(), Protocol.PLATFORM_DEV);
+    final SignerServer server =
+        EnclaveSignerApp.start(
+            context, EnclaveAddress.parseListen("tcp:127.0.0.1:0"), Watchdog.halting());
+    resources.add(server);
+    final Connection before = connect(server.address(), 10_000);
+    resources.add(before);
+    assertThat(exchange(before, 1, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
+    installTrust();
+    // a connection opened right after the install, as a second provisioner's
+    final Connection after = connect(server.address(), 10_000);
+    resources.add(after);
+    assertThat(exchange(after, 2, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
+
+    // as an installer that is not one of the active connections
+    server.closeUntrustedConnections(null);
+    try {
+      assertThat(before.read(new byte[1], 0, 1)).isEqualTo(-1);
+    } catch (final SocketTimeoutException e) {
+      throw new AssertionError("the connection accepted before the install is still open", e);
+    } catch (final IOException reset) {
+      // closed: a reset
+    }
+    assertThat(exchange(after, 3, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
         .isEqualTo(Protocol.OK);
   }
 }

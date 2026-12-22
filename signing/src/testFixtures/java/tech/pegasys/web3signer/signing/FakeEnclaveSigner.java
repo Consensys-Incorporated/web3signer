@@ -30,6 +30,7 @@ import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki.Identity;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
+import tech.pegasys.web3signer.enclave.transport.TrustRules;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -37,6 +38,7 @@ import java.io.UncheckedIOException;
 import java.security.SecureRandom;
 import java.security.cert.CertificateException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
@@ -63,14 +65,15 @@ import org.apache.tuweni.bytes.Bytes32;
  * the first load, like a signer that has just started. Like the real signer, it closes any
  * connection past {@link Protocol#MAX_CONNECTIONS}, and speaks TLS with {@link
  * TestChannelPki#enclave()}'s key, which {@link TestChannelPki#clientContext()} pins, unless {@link
- * #presentEnclaveIdentity} gives it another. Like the real signer, it requires a client
- * certificate, and admits any.
+ * #presentEnclaveIdentity} gives it another. Like a signer provisioned for the test CA, it requires
+ * a client certificate, and admits only a chain that the CA accepts by the {@link TrustRules}.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final Bytes4 RANDAO_DOMAIN = Bytes4.fromHexString("0x02000000");
   private static final SecureRandom RANDOM = new SecureRandom();
   // the real signer's message
   private static final String NOT_INITIALIZED_MESSAGE = "no LOAD_KEYS answered OK since the start";
+  private static final TrustRules CLIENTS = new TrustRules(TestChannelPki.shared().ca());
 
   private final Listener listener;
   private final Thread acceptThread;
@@ -103,8 +106,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         TestChannelPki.keyManagers(enclave),
         Tls.clientTrust(
             chain -> {
-              if (chain == null || chain.length == 0) {
-                throw new CertificateException("no client certificate");
+              final String rejection = CLIENTS.clientRejection(chain, Instant.now());
+              if (rejection != null) {
+                throw new CertificateException(rejection);
               }
             }),
         null);
@@ -316,7 +320,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     return switch (request.kind()) {
       case Protocol.STATUS -> {
         final byte[] status =
-            Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, keys.size(), bootId, "fake");
+            Messages.encodeStatus(
+                Protocol.PLATFORM_DEV, 1, keys.size(), !keys.isEmpty(), bootId, "fake");
         // the protocol version is the first field
         status[0] = (byte) protocolVersion;
         yield ok(request, status);

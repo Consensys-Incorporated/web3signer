@@ -38,9 +38,10 @@ import java.util.Optional;
  * key, a key broker releases the data key to that release key, the enclave unwraps it, checks the
  * trust certificate sealed under it, and then opens the sealed keys with it.
  *
- * <p>Every step runs on one connection: the enclave keeps the release key and the data key only for
- * that connection, so nothing is retried. An I/O error, a malformed answer or a signer of another
- * protocol version closes the session. Not thread safe.
+ * <p>Every step runs on this connection: the enclave keeps the release key and the data key only
+ * for it, and a {@code LOAD_TRUST} that installs the trust certificate leaves it open and makes it
+ * trusted, so {@code LOAD_KEYS} follows on the same session. Nothing is retried. An I/O error, a
+ * malformed answer or a signer of another protocol version closes the session. Not thread safe.
  *
  * <p>Each read waits up to the session's response timeout, sized for {@code LOAD_KEYS}. Every other
  * request has a deadline of its own, the request timeout: an answer that has not come by then
@@ -68,7 +69,8 @@ public final class ProvisioningSession implements Closeable {
   }
 
   /**
-   * The signer's status: platform, key count, boot id and version.
+   * The signer's status: platform, key count, whether a trust certificate is installed, boot id and
+   * version.
    *
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version;
    *     retrying cannot help
@@ -110,7 +112,8 @@ public final class ProvisioningSession implements Closeable {
 
   /**
    * Hands the bundle's trust certificate, sealed under the data key of the last {@code UNWRAP_DEK},
-   * to the enclave. {@code LOAD_KEYS} needs it first.
+   * to the enclave, which then keeps that data key on this connection for {@code LOAD_KEYS}. When
+   * no trust certificate was installed before, this one is, and this connection becomes trusted.
    */
   public void loadTrust(final SealedTrust trust) {
     send(

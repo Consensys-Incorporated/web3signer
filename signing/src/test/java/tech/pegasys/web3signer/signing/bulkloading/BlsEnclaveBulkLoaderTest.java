@@ -21,6 +21,7 @@ import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.ClientFiles;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
 import tech.pegasys.web3signer.signing.ArtifactSignature;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
@@ -34,9 +35,11 @@ import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.TestEnclaveSignerParameters;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveSignerStatus;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSigners;
+import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -597,6 +600,49 @@ class BlsEnclaveBulkLoaderTest {
     return new BlsEnclaveBulkLoader(new TestEnclaveSignerParameters(enclave.address().toString()));
   }
 
+  /** The test parameters, but presenting the client certificate of {@code client}. */
+  private static EnclaveSignerParameters presenting(
+      final FakeEnclaveSigner enclave, final ClientFiles client) {
+    final TestEnclaveSignerParameters parameters =
+        new TestEnclaveSignerParameters(enclave.address().toString());
+    return new EnclaveSignerParameters() {
+      @Override
+      public boolean isEnabled() {
+        return true;
+      }
+
+      @Override
+      public String getAddress() {
+        return parameters.getAddress();
+      }
+
+      @Override
+      public int getMaxConnections() {
+        return parameters.getMaxConnections();
+      }
+
+      @Override
+      public int getRequestTimeoutMillis() {
+        return parameters.getRequestTimeoutMillis();
+      }
+
+      @Override
+      public Path getTlsKeyStoreFile() {
+        return client.keyStore();
+      }
+
+      @Override
+      public Path getTlsKeyStorePasswordFile() {
+        return client.keyStorePasswordFile();
+      }
+
+      @Override
+      public Path getEnclavePublicKeyFile() {
+        return parameters.getEnclavePublicKeyFile();
+      }
+    };
+  }
+
   @Test
   void loadsNothingFromAnEnclaveThatPresentsAnotherKeyThanThePinnedOne() {
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
@@ -612,6 +658,26 @@ class BlsEnclaveBulkLoaderTest {
           .warningMessages()
           .extracting(LogEvent::getMessage)
           .anySatisfy(message -> assertThat(message).contains("TLS key differs from"));
+    }
+  }
+
+  @Test
+  void loadsNothingWhenTheEnclaveRefusesTheClientCertificate() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader =
+            new BlsEnclaveBulkLoader(presenting(enclave, TestChannelPki.create().clientFiles()))) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+
+      final MappedResults<ArtifactSigner> result = loader.load();
+      assertThat(result.getErrorCount()).isEqualTo(1);
+      assertThat(result.getValues()).isEmpty();
+      ExpectedLoggingAssertions.assertThat(logging)
+          .warningMessages()
+          .extracting(LogEvent::getMessage)
+          .anySatisfy(
+              message ->
+                  assertThat(message)
+                      .contains("The enclave signer does not accept this client certificate"));
     }
   }
 }

@@ -86,7 +86,7 @@ class KeyProvisionerTest {
   }
 
   private KeyBundle seal(final List<BLSKeyPair> keys) {
-    return new KeySealer(dev).seal(keys);
+    return new KeySealer(dev).seal(keys, PKI.ca());
   }
 
   private KeyProvisioner.Result provision(final KeyBundle bundle, final KeyReleaseBroker broker) {
@@ -111,7 +111,7 @@ class KeyProvisionerTest {
       assertThat(result.counts()).isEqualTo(new KeyLoadCounts(keys.size(), 0, 0));
       assertThat(broker.releases).isOne();
     }
-    // one connection for the evidence, the release and the keys
+    // the install left the provisioning connection open, trusted, for the keys
     assertThat(enclave.acceptedConnections()).isOne();
     assertThat(enclave.unwrapRequests()).isOne();
     assertThat(keys).allMatch(enclave::holds);
@@ -126,6 +126,27 @@ class KeyProvisionerTest {
     assertThat(enclave.acceptedConnections()).isEqualTo(2);
     assertThat(enclave.unwrapRequests()).isEqualTo(2);
     assertThat(keys).allMatch(enclave::holds);
+  }
+
+  @Test
+  void anEnclaveThatRefusesTheClientCertificateFailsAtOnce() {
+    enclave.installTrust(TestChannelPki.create().ca());
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final KeyProvisioner.Options waitLong =
+        new KeyProvisioner.Options(
+            Duration.ofMinutes(1), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(10),
+        () ->
+            assertThatThrownBy(() -> new KeyProvisioner(dev, client, waitLong).provision(bundle))
+                .isInstanceOf(EnclaveHostException.class)
+                .hasMessage(
+                    "Enclave connection failed: The enclave signer does not accept this client"
+                        + " certificate")
+                .cause()
+                .isInstanceOfSatisfying(
+                    EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isTrue()));
+    assertThat(enclave.acceptedConnections()).isOne();
   }
 
   @Test
@@ -152,9 +173,10 @@ class KeyProvisionerTest {
   }
 
   @Test
-  void returnsTheEnclaveKey() {
+  void returnsTheEnclaveKeyAndHandsOverTheTrustCertificate() {
     final KeyProvisioner.Result result = provision(seal(FakeEnclaveSigner.randomKeys(1)), dev);
     assertThat(result.enclavePublicKey()).isEqualTo(enclave.tlsPublicKey());
+    assertThat(enclave.trustCertificate()).contains(PKI.ca());
   }
 
   @Test
@@ -185,6 +207,21 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void reportsATrustCertificateTheEnclaveRejects() {
+    final KeyBundle sealed = seal(FakeEnclaveSigner.randomKeys(1));
+    try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), PKI.ca());
+      // the trust certificate's tag was made under another data key
+      final KeyBundle bundle = new KeyBundle(sealed.dek(), otherDek.trust(), sealed.keys());
+      assertThatThrownBy(() -> provision(bundle, dev))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessageContaining("TRUST_REJECTED")
+          .hasMessageContaining("the trust certificate is not sealed under this data key");
+    }
+  }
+
+  @Test
   void aRefusedReleaseSendsTheEnclaveNothing() {
     final Path blob = dir.resolve("release.der");
     try (TestBroker broker = new TestBroker(dev)) {
@@ -197,6 +234,7 @@ class KeyProvisionerTest {
     }
     assertThat(enclave.unwrapRequests()).isZero();
     assertThat(enclave.keyCount()).isZero();
+    assertThat(enclave.trustCertificate()).isEmpty();
     assertThat(blob).doesNotExist();
   }
 
@@ -250,9 +288,11 @@ class KeyProvisionerTest {
   @Test
   void failsWhenEveryEntryIsSealedUnderAnotherDataKey() {
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
-      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), PKI.ca());
       final KeyBundle mixed =
-          new KeyBundle(otherDek.dek(), seal(FakeEnclaveSigner.randomKeys(3)).keys());
+          new KeyBundle(
+              otherDek.dek(), otherDek.trust(), seal(FakeEnclaveSigner.randomKeys(3)).keys());
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -267,10 +307,11 @@ class KeyProvisionerTest {
     final KeyBundle held = seal(FakeEnclaveSigner.randomKeys(2));
     provision(held, dev);
     try (DevKeyReleaseBroker other = new DevKeyReleaseBroker(randomMasterKey())) {
-      final KeyBundle otherDek = new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1));
+      final KeyBundle otherDek =
+          new KeySealer(other).seal(FakeEnclaveSigner.randomKeys(1), PKI.ca());
       final List<SealedKey> entries = new ArrayList<>(held.keys());
       entries.addAll(seal(FakeEnclaveSigner.randomKeys(3)).keys());
-      final KeyBundle mixed = new KeyBundle(otherDek.dek(), entries);
+      final KeyBundle mixed = new KeyBundle(otherDek.dek(), otherDek.trust(), entries);
       assertThatThrownBy(() -> provision(mixed, other))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessage(
@@ -290,6 +331,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle =
         new KeyBundle(
             sealed.dek(),
+            sealed.trust(),
             List.of(new SealedKey(first.pubKey(), first.nonce(), damaged), sealed.keys().get(1)));
     // a duplicate would pass, and the damaged entry fail only at the next start; the duplicate
     // opened, so the data key is the bundle's: incomplete, not a data key mismatch
@@ -307,6 +349,7 @@ class KeyProvisionerTest {
     final KeyBundle bundle =
         new KeyBundle(
             sealed.dek(),
+            sealed.trust(),
             List.of(
                 new SealedKey(first.pubKey(), first.nonce(), damaged),
                 sealed.keys().get(1),
@@ -326,6 +369,7 @@ class KeyProvisionerTest {
     final KeyBundle swapped =
         new KeyBundle(
             sealed.dek(),
+            sealed.trust(),
             List.of(new SealedKey(first.pubKey(), second.nonce(), second.ciphertext())));
     assertThatThrownBy(() -> provision(swapped, dev))
         .isInstanceOf(EnclaveHostException.class)

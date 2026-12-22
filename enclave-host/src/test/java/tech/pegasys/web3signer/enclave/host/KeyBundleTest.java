@@ -16,6 +16,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
+import tech.pegasys.web3signer.enclave.protocol.Messages.SealedTrust;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,6 +32,9 @@ class KeyBundleTest {
   private static final String KEY_ARN = "arn:aws:kms:us-east-1:111122223333:key/0b9c";
   private static final KeyBundle.Dek DEK =
       new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, Map.of("a", "b"), filled(20, 7));
+  // format-only: the bundle does not check the tag or the certificate
+  private static final SealedTrust TRUST =
+      new SealedTrust(new byte[12], new byte[16], new byte[] {1});
 
   private static byte[] filled(final int size, final int value) {
     final byte[] bytes = new byte[size];
@@ -44,21 +48,29 @@ class KeyBundleTest {
 
   @Test
   void needsADek() {
-    assertThatThrownBy(() -> new KeyBundle(null, List.of()))
+    assertThatThrownBy(() -> new KeyBundle(null, TRUST, List.of()))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("dek");
   }
 
   @Test
+  void needsATrustCertificate() {
+    assertThatThrownBy(() -> new KeyBundle(DEK, null, List.of()))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("trust");
+  }
+
+  @Test
   void refusesTheSamePublicKeyTwice() {
-    assertThatThrownBy(() -> new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4), sealedKey(1))))
+    assertThatThrownBy(
+            () -> new KeyBundle(DEK, TRUST, List.of(sealedKey(1), sealedKey(4), sealedKey(1))))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Key bundle holds public key 0x" + "01".repeat(48) + " more than once");
   }
 
   @Test
   void allowsNoKeys() {
-    assertThat(new KeyBundle(DEK, List.of()).keys()).isEmpty();
+    assertThat(new KeyBundle(DEK, TRUST, List.of()).keys()).isEmpty();
   }
 
   @Test
@@ -135,7 +147,7 @@ class KeyBundleTest {
     final List<SealedKey> keys = new ArrayList<>(List.of(sealedKey(1)));
     final KeyBundle bundle =
         new KeyBundle(
-            new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, context, wrapped), keys);
+            new KeyBundle.Dek(KeyBundle.Provider.AWS_KMS, KEY_ARN, context, wrapped), TRUST, keys);
 
     wrapped[0] = 0;
     context.put("c", "d");
@@ -150,7 +162,7 @@ class KeyBundleTest {
     final byte[] pubKey = filled(48, 4);
     final KeyBundle bundle =
         new KeyBundle(
-            DEK, List.of(sealedKey(1), new SealedKey(pubKey, filled(12, 2), filled(48, 3))));
+            DEK, TRUST, List.of(sealedKey(1), new SealedKey(pubKey, filled(12, 2), filled(48, 3))));
 
     Arrays.fill(pubKey, (byte) 1);
     final byte[] fromBundle = bundle.keys().get(1).pubKey();
@@ -162,8 +174,8 @@ class KeyBundleTest {
 
   @Test
   void bundlesWithTheSameContentAreEqual() {
-    assertThat(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))))
-        .isEqualTo(new KeyBundle(DEK, List.of(sealedKey(1), sealedKey(4))));
+    assertThat(new KeyBundle(DEK, TRUST, List.of(sealedKey(1), sealedKey(4))))
+        .isEqualTo(new KeyBundle(DEK, TRUST, List.of(sealedKey(1), sealedKey(4))));
   }
 
   @ParameterizedTest
@@ -205,7 +217,7 @@ class KeyBundleTest {
     assertThatThrownBy(() -> new KeyBundle.Dek(KeyBundle.Provider.DEV, "dev", Map.of(), null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("wrapped");
-    assertThatThrownBy(() -> new KeyBundle(DEK, null))
+    assertThatThrownBy(() -> new KeyBundle(DEK, TRUST, null))
         .isInstanceOf(NullPointerException.class)
         .hasMessage("keys");
     assertThatThrownBy(() -> new KeyReleaseBroker.DataKey(null, DEK))
