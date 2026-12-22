@@ -60,6 +60,7 @@ dependencies {
   testImplementation (testFixtures(project(":keystorage")))
   testImplementation (testFixtures(project(":slashing-protection")))
   testImplementation (testFixtures(project(":signing")))
+  testImplementation (testFixtures(project(":enclave-signer")))
   testImplementation enforcedPlatform('io.zonky.test.postgres:embedded-postgres-binaries-bom')
   testImplementation 'io.zonky.test:embedded-postgres'
   testImplementation 'org.bouncycastle:bcprov-jdk18on'
