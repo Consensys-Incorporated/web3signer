@@ -47,6 +47,8 @@ dependencies {
   runtimeOnly 'software.amazon.awssdk:ssooidc'
   runtimeOnly 'tech.pegasys:jblst'
 
+  // the real enclave signer in this JVM, for KeyProvisionerRealSignerTest
+  testImplementation testFixtures(project(':enclave-signer'))
   testImplementation 'org.assertj:assertj-core'
   testImplementation 'org.mockito:mockito-core'
   testImplementation 'org.mockito:mockito-junit-jupiter'

@@ -94,7 +94,8 @@ class KeySealerTest {
 
     try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
         EnclaveClient client =
-            EnclaveClient.create(enclave.address(), EnclaveClient.Options.DEFAULT);
+            EnclaveClient.create(
+                enclave.address(), enclave.clientContext(), EnclaveClient.Options.DEFAULT);
         DevKeyReleaseBroker broker = new DevKeyReleaseBroker(masterKey)) {
       new KeyProvisioner(
               broker,
@@ -627,8 +628,12 @@ class KeySealerTest {
     }
 
     @Override
-    public byte[] release(final KeyBundle.Dek dek, final Evidence evidence, final byte[] nonce) {
-      return delegate.release(dek, evidence, nonce);
+    public byte[] release(
+        final KeyBundle.Dek dek,
+        final Evidence evidence,
+        final byte[] nonce,
+        final byte[] enclavePublicKey) {
+      return delegate.release(dek, evidence, nonce, enclavePublicKey);
     }
 
     @Override

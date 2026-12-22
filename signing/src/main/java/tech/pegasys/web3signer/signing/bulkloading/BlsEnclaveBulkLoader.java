@@ -23,11 +23,13 @@ import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.EnclaveBlsArtifactSigner;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
+import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
 
 import java.io.Closeable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import javax.net.ssl.SSLContext;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -87,16 +89,23 @@ public class BlsEnclaveBulkLoader implements Closeable {
    * Creates the clients without connecting; connections are opened on demand.
    *
    * @throws IllegalArgumentException when the enclave signer address is invalid, the max
-   *     connections are fewer than 2 or {@link Protocol#MAX_CONNECTIONS} or more, or the request
-   *     timeout is under 1 ms
+   *     connections are fewer than 2 or {@link Protocol#MAX_CONNECTIONS} or more, the request
+   *     timeout is under 1 ms, or the TLS keystore does not load
    */
   public BlsEnclaveBulkLoader(final EnclaveSignerParameters parameters) {
     address = EnclaveAddress.parseConnect(parameters.getAddress());
     parameters.validateMaxConnections();
     parameters.validateRequestTimeout();
+    // the enclave key is read from its file at every handshake, so the file may come later
+    final SSLContext tls =
+        EnclaveTlsContexts.webSigner(
+            parameters.getTlsKeyStoreFile(),
+            parameters.getTlsKeyStorePasswordFile(),
+            parameters.getEnclavePublicKeyFile());
     client =
         EnclaveClient.create(
             address,
+            tls,
             new EnclaveClient.Options(
                 parameters.getMaxConnections() - 1,
                 Duration.ofMillis(parameters.getRequestTimeoutMillis())));
@@ -104,6 +113,7 @@ public class BlsEnclaveBulkLoader implements Closeable {
     statusClient =
         EnclaveClient.create(
             address,
+            tls,
             new EnclaveClient.Options(
                 1,
                 Duration.ofMillis(
@@ -113,8 +123,8 @@ public class BlsEnclaveBulkLoader implements Closeable {
   /**
    * Asks the enclave signer for its status, and compares it with the last successful {@link
    * #load()}. The wait for the connection, and connect, write and read each, are bounded by {@value
-   * #STATUS_TIMEOUT_MILLIS} ms (or the configured request timeout, if shorter); a stale connection
-   * is replaced once.
+   * #STATUS_TIMEOUT_MILLIS} ms (or the configured request timeout, if shorter), and the TLS
+   * handshake of a new connection by twice that; a stale connection is replaced once.
    *
    * @throws SignerUnavailableException on any failure, for example when the enclave signer does not
    *     answer, speaks another protocol version, or this loader is closed

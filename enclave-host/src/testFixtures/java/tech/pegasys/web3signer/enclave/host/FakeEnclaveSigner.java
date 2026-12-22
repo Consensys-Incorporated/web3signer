@@ -25,13 +25,20 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.Identity;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +47,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -53,19 +62,28 @@ import org.bouncycastle.cms.jcajce.JceKeyTransEnvelopedRecipient;
  * {@code GET_EVIDENCE}, {@code UNWRAP_DEK} and {@code LOAD_KEYS}. It does the same crypto as the
  * real one: a fresh RSA release key per {@code GET_EVIDENCE}, a CMS unwrap of the data key, and an
  * AES-GCM open of each sealed key, checked against its public key.
+ *
+ * <p>Like the real signer it speaks TLS with a fresh self-signed key per start and per {@link
+ * #restart()}, and requires a client certificate, any.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final SecureRandom RANDOM = new SecureRandom();
+  private static final String ENCLAVE_NAME = "web3signer enclave signer";
+
+  /** The TLS context of one start, and the public key it presents. */
+  private record Channel(SSLContext context, PublicKey publicKey) {}
 
   private final Listener listener;
   private final Thread acceptThread;
   private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
   private final Set<Thread> serveThreads = ConcurrentHashMap.newKeySet();
   private final Map<Bytes, BLSSecretKey> keys = new ConcurrentHashMap<>();
-  private final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
   private final AtomicInteger loadRequests = new AtomicInteger();
   private final List<byte[]> evidenceNonces = new CopyOnWriteArrayList<>();
   private final AtomicInteger unwrapRequests = new AtomicInteger();
+  private final AtomicInteger acceptedConnections = new AtomicInteger();
+  private volatile byte[] bootId;
+  private volatile Channel channel;
   private volatile int loadRequestLimit = Integer.MAX_VALUE;
   private volatile boolean dropAfterLoadKeys;
   private volatile boolean silentAfterLoadKeys;
@@ -76,7 +94,8 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private volatile int protocolVersion = Protocol.VERSION;
 
   public FakeEnclaveSigner() {
-    RANDOM.nextBytes(bootId);
+    bootId = newBootId();
+    channel = newChannel();
     try {
       listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
     } catch (final IOException e) {
@@ -87,6 +106,33 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   public static List<BLSKeyPair> randomKeys(final int count) {
     return IntStream.range(0, count).mapToObj(i -> BLSKeyPair.random(RANDOM)).toList();
+  }
+
+  /** The DER SubjectPublicKeyInfo of the TLS key of this start. */
+  public byte[] tlsPublicKey() {
+    return channel.publicKey().getEncoded();
+  }
+
+  /**
+   * A client context that presents {@link TestChannelPki#client()} and accepts the TLS key of this
+   * start only, as Web3Signer pins the provisioned key.
+   */
+  public SSLContext clientContext() {
+    final TestChannelPki pki = TestChannelPki.shared();
+    return pki.clientContext(pki.client(), channel.publicKey());
+  }
+
+  /**
+   * Restarts the signer at the same address: a new boot id and TLS key, no keys; every open
+   * connection, and with it every data key, is closed.
+   */
+  public void restart() {
+    synchronized (this) {
+      bootId = newBootId();
+      channel = newChannel();
+      keys.clear();
+    }
+    connections.forEach(Connection::close);
   }
 
   public EnclaveAddress address() {
@@ -111,6 +157,11 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   /** The number of {@code UNWRAP_DEK} requests so far, whatever their outcome. */
   public int unwrapRequests() {
     return unwrapRequests.get();
+  }
+
+  /** The number of connections accepted so far, whatever became of them. */
+  public int acceptedConnections() {
+    return acceptedConnections.get();
   }
 
   /** Holds {@code key} as if it had been provisioned. */
@@ -169,6 +220,29 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     loadRequestLimit = requests;
   }
 
+  private static byte[] newBootId() {
+    final byte[] id = new byte[Protocol.BOOT_ID_SIZE];
+    RANDOM.nextBytes(id);
+    return id;
+  }
+
+  private static Channel newChannel() {
+    final Identity identity = TestChannelPki.shared().selfSigned(ENCLAVE_NAME);
+    return new Channel(
+        Tls.context(
+            TestChannelPki.keyManagers(identity),
+            Tls.clientTrust(FakeEnclaveSigner::checkClient),
+            null),
+        identity.certificate().getPublicKey());
+  }
+
+  /** Accepts any client chain that is not empty. */
+  private static void checkClient(final X509Certificate[] chain) throws CertificateException {
+    if (chain == null || chain.length == 0) {
+      throw new CertificateException("no client certificate");
+    }
+  }
+
   private void acceptLoop() {
     while (true) {
       final Connection connection;
@@ -178,6 +252,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
         return;
       }
       connections.add(connection);
+      acceptedConnections.incrementAndGet();
       serveThreads.add(
           Thread.ofPlatform().daemon(true).start(() -> new Session(connection).serve()));
     }
@@ -185,16 +260,21 @@ public final class FakeEnclaveSigner implements AutoCloseable {
 
   /** Provisioning state of one connection, as in the real enclave signer. */
   private final class Session {
-    private final Connection connection;
+    private final Connection raw;
     private KeyPair releaseKey;
     private byte[] dek;
 
-    Session(final Connection connection) {
-      this.connection = connection;
+    /**
+     * @param raw the accepted connection, which {@code connections} holds
+     */
+    Session(final Connection raw) {
+      this.raw = raw;
     }
 
     void serve() {
-      try (connection) {
+      try (raw) {
+        final SSLEngine engine = Tls.serverEngine(channel.context());
+        final TlsConnection connection = TlsConnection.handshake(raw, engine);
         // whether this connection stopped answering after a LOAD_KEYS
         boolean stalled = false;
         while (answering) {
@@ -218,9 +298,9 @@ public final class FakeEnclaveSigner implements AutoCloseable {
           }
         }
       } catch (final IOException e) {
-        // peer gone, or closed by close()
+        // peer gone, refused at the handshake, or closed by close()
       } finally {
-        connections.remove(connection);
+        connections.remove(raw);
       }
     }
 

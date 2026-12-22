@@ -40,21 +40,31 @@ import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 class SignerServerTest {
+  private static final TestChannelPki PKI = TestChannelPki.shared();
+
   private final List<AutoCloseable> resources = new ArrayList<>();
   private InProcessEnclaveSigner signer;
   private SignerContext context;
@@ -74,21 +84,36 @@ class SignerServerTest {
 
   private EnclaveClient client() {
     final EnclaveClient client =
-        EnclaveClient.create(signer.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+        EnclaveClient.create(
+            signer.address(),
+            PKI.clientContext(PKI.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
     resources.add(client);
     return client;
   }
 
-  /** Puts keys into the key table and initializes the signer, as a LOAD_KEYS answered OK would. */
+  /** Puts keys into the key table and initializes the signer, as a provisioning would. */
   private void preload(final List<BLSKeyPair> keys) {
     TestKeys.load(context.keys(), context.blst(), keys);
     context.initialized().set(true);
   }
 
   private Connection connect() throws IOException {
-    final Connection connection = signer.address().connect(5000, 5000);
+    final Connection connection = connect(signer.address(), 5000);
     resources.add(connection);
     return connection;
+  }
+
+  /** A TLS connection that presents {@link TestChannelPki#client()}. */
+  private static Connection connect(final EnclaveAddress address, final int ioTimeoutMillis)
+      throws IOException {
+    return connect(address, ioTimeoutMillis, PKI.clientContext(PKI.client()));
+  }
+
+  private static Connection connect(
+      final EnclaveAddress address, final int ioTimeoutMillis, final SSLContext tls)
+      throws IOException {
+    return TlsConnection.handshake(address.connect(5000, ioTimeoutMillis), Tls.clientEngine(tls));
   }
 
   private static void send(final Connection connection, final byte[] bytes) throws IOException {
@@ -232,14 +257,13 @@ class SignerServerTest {
       assertThat(exchange(connection, i, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
           .isEqualTo(Protocol.OK);
     }
-    final Connection extra = connect();
-    Frames.write(extra, new Frame(65, Protocol.STATUS, Messages.encodeStatusRequest()));
-    assertThat(readOrEnd(extra)).isEqualTo(-1);
+    // the server closes the extra connection before its handshake: worth trying again later
+    assertThatThrownBy(this::connect).isInstanceOf(ConnectException.class);
 
     // the slot of a connection that ends is free again once the server sees the end
     connections.get(0).close();
     for (int attempt = 1; ; attempt++) {
-      try (Connection next = signer.address().connect(5000, 5000)) {
+      try (Connection next = connect(signer.address(), 5000)) {
         assertThat(exchange(next, 66, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
             .isEqualTo(Protocol.OK);
         return;
@@ -264,7 +288,7 @@ class SignerServerTest {
     server.start();
     final List<Connection> connections = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
-      final Connection connection = server.address().connect(5000, 10_000);
+      final Connection connection = connect(server.address(), 10_000);
       resources.add(connection);
       connections.add(connection);
       assertThat(exchange(connection, i, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
@@ -314,7 +338,7 @@ class SignerServerTest {
             Watchdog.halting());
     resources.add(server);
     server.start();
-    final Connection connection = server.address().connect(5000, 10_000);
+    final Connection connection = connect(server.address(), 10_000);
     resources.add(connection);
     assertThat(exchange(connection, 1, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
         .isEqualTo(Protocol.OK);
@@ -557,5 +581,52 @@ class SignerServerTest {
             .array();
     send(connection, header);
     assertThat(readOrEnd(connection)).isEqualTo(-1);
+  }
+
+  @Test
+  void aPlaintextRequestGetsNoAnswer() throws IOException {
+    startServer();
+    final Connection plaintext = signer.address().connect(5000, 5000);
+    resources.add(plaintext);
+    Frames.write(plaintext, new Frame(7, Protocol.STATUS, Messages.encodeStatusRequest()));
+    // the signer's TLS alert is shorter than a frame header: an older Web3Signer reads no answer
+    assertThatThrownBy(() -> Frames.readResponse(plaintext))
+        .isInstanceOf(EOFException.class)
+        .hasMessage("Connection closed by peer");
+  }
+
+  @Test
+  void everyConnectionPresentsTheChannelKey() throws IOException {
+    startServer();
+    final Connection connection = connect();
+    final X509Certificate certificate =
+        Tls.peerCertificate(connection.tlsSession().orElseThrow()).orElseThrow();
+    assertThat(certificate.getPublicKey().getEncoded())
+        .isEqualTo(context.channel().publicKeySpki());
+    // TLS 1.3 implementations such as rustls refuse older versions
+    assertThat(certificate.getVersion()).isEqualTo(3);
+    assertThat(connection.tlsSession().orElseThrow().getProtocol()).isEqualTo(Tls.PROTOCOL);
+    assertThat(connection.tlsSession().orElseThrow().getCipherSuite()).isEqualTo(Tls.CIPHER_SUITE);
+  }
+
+  /** Asserts that the signer refuses {@code tls} at the handshake: no request gets an answer. */
+  private void assertHandshakeRefused(final SSLContext tls) {
+    assertThatThrownBy(
+            () -> {
+              try (Connection connection = connect(signer.address(), 5000, tls)) {
+                // TLS 1.3: the client may finish its side before the server's alert arrives
+                exchange(connection, 1, Protocol.STATUS, Messages.encodeStatusRequest());
+              }
+            })
+        .isInstanceOf(SSLException.class);
+  }
+
+  @Test
+  void aHandshakeWithoutAClientCertificateFails() throws IOException {
+    startServer();
+    assertHandshakeRefused(PKI.anonymousContext());
+    // a connection with an accepted certificate is served
+    assertThat(exchange(connect(), 1, Protocol.STATUS, Messages.encodeStatusRequest()).kind())
+        .isEqualTo(Protocol.OK);
   }
 }

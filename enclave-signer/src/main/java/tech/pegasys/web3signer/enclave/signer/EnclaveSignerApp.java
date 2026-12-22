@@ -15,6 +15,7 @@ package tech.pegasys.web3signer.enclave.signer;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.aws.KmsDekUnwrapper;
 import tech.pegasys.web3signer.enclave.signer.aws.NsmEvidenceProvider;
+import tech.pegasys.web3signer.enclave.signer.channel.EnclaveChannel;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
@@ -101,6 +102,8 @@ public final class EnclaveSignerApp {
   }
 
   public static void main(final String[] args) throws Exception {
+    // before this JVM's first TLS use, else the JDK ignores it
+    EnclaveChannel.turnOffSessionTickets();
     final Arguments arguments;
     try {
       arguments = Arguments.parse(args);
@@ -114,6 +117,7 @@ public final class EnclaveSignerApp {
             new Blst(arguments.blstLibrary()),
             evidenceProviderFor(arguments.platform()),
             arguments.platform());
+    context.channel().requireNoResumedSessions();
     final SignerServer server = start(context, arguments.listen(), Watchdog.halting());
     Log.info(
         "enclave signer "

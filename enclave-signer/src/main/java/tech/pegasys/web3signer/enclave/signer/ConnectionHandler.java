@@ -237,7 +237,7 @@ final class ConnectionHandler {
       final byte[] releaseKey = keyPair.getPublic().getEncoded();
       final byte[] evidence;
       try {
-        evidence = provider.evidence(releaseKey, nonce);
+        evidence = provider.evidence(releaseKey, context.channel().publicKeySpki(), nonce);
       } catch (final EvidenceProvider.EvidenceException e) {
         Log.warn("evidence failed: " + e.getMessage());
         return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());

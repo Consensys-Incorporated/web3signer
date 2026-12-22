@@ -20,6 +20,7 @@ import tech.pegasys.teku.bls.BLSKeyPair;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.keystorage.common.MappedResults;
 import tech.pegasys.web3signer.signing.ArtifactSignature;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
@@ -560,7 +561,9 @@ class BlsEnclaveBulkLoaderTest {
         // the host can still connect to provision the enclave signer
         try (EnclaveClient host =
             EnclaveClient.create(
-                enclave.address(), new EnclaveClient.Options(1, Duration.ofSeconds(5)))) {
+                enclave.address(),
+                TestChannelPki.shared().clientContext(),
+                new EnclaveClient.Options(1, Duration.ofSeconds(5)))) {
           assertThat(host.status().keyCount()).isEqualTo(1);
         }
         assertThat(enclave.peakConnections()).isEqualTo(Protocol.MAX_CONNECTIONS);
@@ -592,5 +595,23 @@ class BlsEnclaveBulkLoaderTest {
 
   private BlsEnclaveBulkLoader loader(final FakeEnclaveSigner enclave) {
     return new BlsEnclaveBulkLoader(new TestEnclaveSignerParameters(enclave.address().toString()));
+  }
+
+  @Test
+  void loadsNothingFromAnEnclaveThatPresentsAnotherKeyThanThePinnedOne() {
+    try (FakeEnclaveSigner enclave = new FakeEnclaveSigner();
+        BlsEnclaveBulkLoader loader = loader(enclave)) {
+      enclave.load(FakeEnclaveSigner.randomKeys(2));
+      // an enclave that restarted with a new TLS key and was not provisioned again, or another one
+      enclave.presentEnclaveIdentity(TestChannelPki.create().enclave());
+
+      final MappedResults<ArtifactSigner> result = loader.load();
+      assertThat(result.getErrorCount()).isEqualTo(1);
+      assertThat(result.getValues()).isEmpty();
+      ExpectedLoggingAssertions.assertThat(logging)
+          .warningMessages()
+          .extracting(LogEvent::getMessage)
+          .anySatisfy(message -> assertThat(message).contains("TLS key differs from"));
+    }
   }
 }

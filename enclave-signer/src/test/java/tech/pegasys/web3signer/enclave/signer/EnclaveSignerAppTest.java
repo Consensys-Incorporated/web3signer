@@ -24,6 +24,9 @@ import tech.pegasys.web3signer.enclave.signer.aws.NsmEvidenceProvider;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -117,7 +120,8 @@ class EnclaveSignerAppTest {
           }
 
           @Override
-          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+          public byte[] evidence(
+              final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
             evidenceRequested.countDown();
             try {
               releaseEvidence.await(10, TimeUnit.SECONDS);
@@ -143,7 +147,11 @@ class EnclaveSignerAppTest {
                     BlstTestLibrary.blst(), stuck, Protocol.PLATFORM_DEV),
                 EnclaveAddress.parseListen("tcp:127.0.0.1:0"),
                 watchdog);
-        Connection connection = server.address().connect(5000, 10_000)) {
+        Connection connection =
+            TlsConnection.handshake(
+                server.address().connect(5000, 10_000),
+                Tls.clientEngine(
+                    TestChannelPki.shared().clientContext(TestChannelPki.shared().client())))) {
       try {
         Frames.write(
             connection, new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])));

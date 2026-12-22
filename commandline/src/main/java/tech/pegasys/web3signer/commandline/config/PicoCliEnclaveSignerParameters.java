@@ -14,6 +14,8 @@ package tech.pegasys.web3signer.commandline.config;
 
 import tech.pegasys.web3signer.signing.config.EnclaveSignerParameters;
 
+import java.nio.file.Path;
+
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
 import picocli.CommandLine.ParameterException;
@@ -25,6 +27,10 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
   public static final String ENCLAVE_SIGNER_ADDRESS_OPTION = "--Xenclave-signer-address";
   private static final String MAX_CONNECTIONS_OPTION = "--Xenclave-signer-max-connections";
   private static final String REQUEST_TIMEOUT_OPTION = "--Xenclave-signer-request-timeout-ms";
+  public static final String TLS_KEYSTORE_FILE_OPTION = "--Xenclave-signer-tls-keystore-file";
+  public static final String TLS_KEYSTORE_PASSWORD_FILE_OPTION =
+      "--Xenclave-signer-tls-keystore-password-file";
+  public static final String PUBLIC_KEY_FILE_OPTION = "--Xenclave-signer-public-key-file";
 
   @Spec private CommandSpec commandSpec; // injected by picocli
 
@@ -67,6 +73,34 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
       hidden = true)
   private int requestTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MILLIS;
 
+  @Option(
+      names = TLS_KEYSTORE_FILE_OPTION,
+      description =
+          "PKCS#12 or JKS keystore with the TLS client certificate that the key bundle's trust"
+              + " certificate accepts.",
+      paramLabel = "<FILE>",
+      arity = "1",
+      hidden = true)
+  private Path tlsKeyStoreFile;
+
+  @Option(
+      names = TLS_KEYSTORE_PASSWORD_FILE_OPTION,
+      description = "File whose first line is the password of the TLS keystore.",
+      paramLabel = "<FILE>",
+      arity = "1",
+      hidden = true)
+  private Path tlsKeyStorePasswordFile;
+
+  @Option(
+      names = PUBLIC_KEY_FILE_OPTION,
+      description =
+          "File with the enclave signer's TLS public key, written by `web3signer enclave"
+              + " provision`; read again for every new connection.",
+      paramLabel = "<FILE>",
+      arity = "1",
+      hidden = true)
+  private Path enclavePublicKeyFile;
+
   @Override
   public boolean isEnabled() {
     return enabled;
@@ -87,6 +121,21 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
     return requestTimeoutMillis;
   }
 
+  @Override
+  public Path getTlsKeyStoreFile() {
+    return tlsKeyStoreFile;
+  }
+
+  @Override
+  public Path getTlsKeyStorePasswordFile() {
+    return tlsKeyStorePasswordFile;
+  }
+
+  @Override
+  public Path getEnclavePublicKeyFile() {
+    return enclavePublicKeyFile;
+  }
+
   /** Fails the command line when the enclave signer is enabled with invalid options. */
   public void validateParameters() throws ParameterException {
     if (!enabled) {
@@ -98,8 +147,19 @@ public class PicoCliEnclaveSignerParameters implements EnclaveSignerParameters {
           ENCLAVE_SIGNER_ENABLED_OPTION + "=true requires " + ENCLAVE_SIGNER_ADDRESS_OPTION);
     }
     check(ENCLAVE_SIGNER_ADDRESS_OPTION, this::validateAddress);
+    requireOption(tlsKeyStoreFile, TLS_KEYSTORE_FILE_OPTION);
+    requireOption(tlsKeyStorePasswordFile, TLS_KEYSTORE_PASSWORD_FILE_OPTION);
+    requireOption(enclavePublicKeyFile, PUBLIC_KEY_FILE_OPTION);
     check(MAX_CONNECTIONS_OPTION, this::validateMaxConnections);
     check(REQUEST_TIMEOUT_OPTION, this::validateRequestTimeout);
+    check(TLS_KEYSTORE_FILE_OPTION, this::validateTls);
+  }
+
+  private void requireOption(final Object value, final String option) {
+    if (value == null) {
+      throw new ParameterException(
+          commandSpec.commandLine(), ENCLAVE_SIGNER_ENABLED_OPTION + "=true requires " + option);
+    }
   }
 
   private void check(final String option, final Runnable validation) {

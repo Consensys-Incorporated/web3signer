@@ -24,6 +24,7 @@ import tech.pegasys.web3signer.BLSTestUtil;
 import tech.pegasys.web3signer.core.service.http.SigningObjectMapperFactory;
 import tech.pegasys.web3signer.enclave.client.EnclaveClient;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.signing.ArtifactSigner;
 import tech.pegasys.web3signer.signing.ArtifactSignerProvider;
 import tech.pegasys.web3signer.signing.BlsArtifactSigner;
@@ -48,7 +49,10 @@ class ListKeystoresHandlerTest {
   void listsEnclaveKeysAsReadOnlyAlongsideTheOtherBlsKeys() throws Exception {
     // never connects: listing does not reach the enclave signer
     try (EnclaveClient client =
-        EnclaveClient.create(EnclaveAddress.tcp("127.0.0.1", 1), EnclaveClient.Options.DEFAULT)) {
+        EnclaveClient.create(
+            EnclaveAddress.tcp("127.0.0.1", 1),
+            TestChannelPki.shared().anonymousContext(),
+            EnclaveClient.Options.DEFAULT)) {
       final ArtifactSigner fileSigner =
           new BlsArtifactSigner(
               BLSTestUtil.randomKeyPair(1), SignerOrigin.FILE_KEYSTORE, DERIVATION_PATH);

@@ -118,7 +118,8 @@ class ConnectionHandlerTest {
           }
 
           @Override
-          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+          public byte[] evidence(
+              final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
             clock.addAndGet(Duration.ofSeconds(31).toNanos());
             watchdog.check();
             return releaseKeySpki.clone();
@@ -176,7 +177,8 @@ class ConnectionHandlerTest {
           }
 
           @Override
-          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+          public byte[] evidence(
+              final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
             if (first.getAndSet(false)) {
               firstStarted.countDown();
               try {

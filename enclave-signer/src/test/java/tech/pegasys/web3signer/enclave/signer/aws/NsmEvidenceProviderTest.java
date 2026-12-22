@@ -30,7 +30,7 @@ class NsmEvidenceProviderTest {
   void aDeviceThatDoesNotExistIsReportedWithItsErrno() {
     final NsmEvidenceProvider provider = new NsmEvidenceProvider("/dev/no-such-nsm");
 
-    assertThatThrownBy(() -> provider.evidence(new byte[294], new byte[0]))
+    assertThatThrownBy(() -> provider.evidence(new byte[294], new byte[91], new byte[0]))
         .isExactlyInstanceOf(EvidenceException.class)
         .hasMessage("open /dev/no-such-nsm failed, errno " + ENOENT);
   }
@@ -40,7 +40,7 @@ class NsmEvidenceProviderTest {
     final NsmEvidenceProvider provider = new NsmEvidenceProvider("/dev/null");
 
     // ENOTTY on Linux, ENODEV on macOS: what matters is that the errno of the failed call is there
-    assertThatThrownBy(() -> provider.evidence(new byte[294], new byte[0]))
+    assertThatThrownBy(() -> provider.evidence(new byte[294], new byte[91], new byte[0]))
         .isExactlyInstanceOf(EvidenceException.class)
         .hasMessageMatching("NSM ioctl failed, errno [1-9][0-9]*");
   }
@@ -49,7 +49,7 @@ class NsmEvidenceProviderTest {
   void aRequestThatDoesNotFitTheDeviceBufferIsRefusedBeforeTheDeviceIsOpened() {
     final NsmEvidenceProvider provider = new NsmEvidenceProvider("/dev/no-such-nsm");
 
-    assertThatThrownBy(() -> provider.evidence(new byte[5000], new byte[0]))
+    assertThatThrownBy(() -> provider.evidence(new byte[5000], new byte[91], new byte[0]))
         .isExactlyInstanceOf(EvidenceException.class)
         .hasMessage("NSM request too large");
   }
