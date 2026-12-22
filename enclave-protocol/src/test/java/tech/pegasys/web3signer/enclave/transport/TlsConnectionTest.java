@@ -21,7 +21,6 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.net.ConnectException;
-import java.net.Socket;
 import java.net.SocketException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -38,7 +37,6 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
-import javax.net.ssl.X509ExtendedTrustManager;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -217,8 +215,22 @@ class TlsConnectionTest {
 
   @Test
   void everyConnectionFromOneClientContextChecksTheEnclaveCertificate() throws Exception {
-    final CountingTrustManager trust = new CountingTrustManager();
-    final SSLContext context = Tls.context(null, trust, null);
+    // accepts the test enclave's key only, as Web3Signer pins the enclave's, and counts the checks,
+    // which a resumed session would skip
+    final byte[] enclaveKey = PKI.enclave().certificate().getPublicKey().getEncoded();
+    final AtomicInteger serverChecks = new AtomicInteger();
+    final SSLContext context =
+        Tls.context(
+            null,
+            Tls.serverTrust(
+                chain -> {
+                  serverChecks.incrementAndGet();
+                  if (chain.length == 0
+                      || !Arrays.equals(enclaveKey, chain[0].getPublicKey().getEncoded())) {
+                    throw new CertificateException("not the test enclave key");
+                  }
+                }),
+            null);
     // one server context, as in the enclave: only its own session tickets can resume a session
     final SSLContext serverContext = PKI.enclaveContext();
     for (int i = 0; i < 2; i++) {
@@ -229,7 +241,7 @@ class TlsConnectionTest {
         Frames.readResponse(pair.client());
       }
     }
-    assertThat(trust.serverChecks).hasValue(2);
+    assertThat(serverChecks).hasValue(2);
   }
 
   @Test
@@ -355,67 +367,6 @@ class TlsConnectionTest {
     public void close() {
       closed = true;
       delegate.close();
-    }
-  }
-
-  /**
-   * Accepts the test enclave's key only, as Web3Signer pins the enclave's, and counts the checks,
-   * which a resumed session would skip.
-   */
-  private static final class CountingTrustManager extends X509ExtendedTrustManager {
-    private final byte[] enclaveKey = PKI.enclave().certificate().getPublicKey().getEncoded();
-    private final AtomicInteger serverChecks = new AtomicInteger();
-
-    private void checkServer(final X509Certificate[] chain) throws CertificateException {
-      serverChecks.incrementAndGet();
-      if (chain.length == 0 || !Arrays.equals(enclaveKey, chain[0].getPublicKey().getEncoded())) {
-        throw new CertificateException("not the test enclave key");
-      }
-    }
-
-    @Override
-    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
-        throws CertificateException {
-      throw new CertificateException("not a server");
-    }
-
-    @Override
-    public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket)
-        throws CertificateException {
-      throw new CertificateException("not a server");
-    }
-
-    @Override
-    public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine)
-        throws CertificateException {
-      throw new CertificateException("not a server");
-    }
-
-    @Override
-    public X509Certificate[] getAcceptedIssuers() {
-      return new X509Certificate[0];
     }
   }
 }

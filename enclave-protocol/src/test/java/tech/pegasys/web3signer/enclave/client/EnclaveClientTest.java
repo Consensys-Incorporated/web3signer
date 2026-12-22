@@ -31,6 +31,8 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Listener;
 import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
@@ -41,6 +43,9 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.security.PublicKey;
+import java.security.cert.CertificateException;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -50,10 +55,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -1239,7 +1248,8 @@ class EnclaveClientTest {
         client(silentServer(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
     // each read may wait a minute, as for a LOAD_KEYS
     try (ProvisioningSession session =
-        client.openProvisioningSession(Duration.ofMinutes(1), Duration.ofMillis(300))) {
+        client.openProvisioningSession(
+            Duration.ofMinutes(1), Duration.ofMillis(300), Duration.ofSeconds(5))) {
       final long start = System.nanoTime();
       assertTimeoutPreemptively(
           Duration.ofSeconds(10),
@@ -1270,7 +1280,8 @@ class EnclaveClientTest {
             });
     final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
     try (ProvisioningSession session =
-        client.openProvisioningSession(PROVISIONING_TIMEOUT, Duration.ofMillis(200))) {
+        client.openProvisioningSession(
+            PROVISIONING_TIMEOUT, Duration.ofMillis(200), Duration.ofSeconds(5))) {
       assertThat(session.loadKeys(sealedKeys(1))).isEqualTo(new KeyLoadCounts(1, 0, 0));
     }
   }
@@ -1373,5 +1384,334 @@ class EnclaveClientTest {
     try (ProvisioningSession session = plain.openProvisioningSession(PROVISIONING_TIMEOUT)) {
       assertThat(session.enclavePublicKey()).isEmpty();
     }
+  }
+
+  // ------------------------------------------------------------------ TLS
+
+  private EnclaveClient tlsClient(
+      final EnclaveAddress address, final SSLContext tls, final EnclaveClient.Options options) {
+    final EnclaveClient client = EnclaveClient.create(address, tls, options);
+    resources.add(client);
+    return client;
+  }
+
+  /** Listens and never accepts: the connect succeeds, the TLS handshake never gets an answer. */
+  private EnclaveAddress silentBeforeTls() throws IOException {
+    final Listener listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
+    resources.add(listener);
+    return listener.address();
+  }
+
+  @Test
+  void aHandshakeThatDoesNotEndInTimeFailsTheProvisioningSessionWithinItsTimeout()
+      throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    // the handshake would otherwise read with the 5 minute response timeout
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        client.openProvisioningSession(
+                            Duration.ofMinutes(5),
+                            ProvisioningSession.REQUEST_TIMEOUT,
+                            Duration.ofMillis(300)))
+                .isInstanceOfSatisfying(
+                    EnclaveUnavailableException.class,
+                    e -> {
+                      assertThat(e)
+                          .hasMessage(
+                              "Enclave signer did not complete the TLS handshake within 300 ms");
+                      assertThat(e.isPermanent()).isFalse();
+                    }));
+  }
+
+  @Test
+  void theHandshakeDeadlineHoldsWhileTheCommonPoolIsBusy() throws Exception {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    final ForkJoinPool common = ForkJoinPool.commonPool();
+    final CountDownLatch busy = new CountDownLatch(common.getParallelism());
+    final CountDownLatch release = new CountDownLatch(1);
+    resources.add(release::countDown);
+    for (int i = 0; i < common.getParallelism(); i++) {
+      common.execute(
+          () -> {
+            busy.countDown();
+            try {
+              release.await();
+            } catch (final InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+          });
+    }
+    assertThat(busy.await(5, TimeUnit.SECONDS)).isTrue();
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        client.openProvisioningSession(
+                            Duration.ofMinutes(5),
+                            ProvisioningSession.REQUEST_TIMEOUT,
+                            Duration.ofMillis(300)))
+                .isInstanceOf(EnclaveUnavailableException.class)
+                .hasMessage("Enclave signer did not complete the TLS handshake within 300 ms"));
+  }
+
+  /**
+   * A signer that answers the handshake one byte at a time, each read well within the request
+   * timeout, never finishes it: only the handshake's own deadline ends a pooled call.
+   */
+  @Test
+  void aPooledHandshakeThatTricklesFailsWithinTheRequestAndConnectTimeouts() throws Exception {
+    final Listener listener = EnclaveAddress.tcp("127.0.0.1", 0).listen();
+    resources.add(listener);
+    final ExecutorService trickler = Executors.newSingleThreadExecutor();
+    resources.add(trickler::shutdownNow);
+    trickler.execute(
+        () -> {
+          try (Connection connection = listener.accept()) {
+            connection.read(new byte[16_384], 0, 16_384); // the ClientHello
+            // a handshake record of almost 16 KiB, sent a byte at a time
+            connection.write(new byte[] {0x16, 0x03, 0x03, 0x3f, 0x00}, 0, 5);
+            while (!Thread.currentThread().isInterrupted()) {
+              connection.write(new byte[1], 0, 1);
+              Thread.sleep(100);
+            }
+          } catch (final IOException | InterruptedException e) {
+            // the client gave up
+          }
+        });
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            listener.address(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofMillis(300)));
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(client::status)
+                .isInstanceOf(EnclaveUnavailableException.class)
+                .hasMessage("Enclave signer did not complete the TLS handshake within 600 ms"));
+  }
+
+  /**
+   * The deadline has started to close the connection, and is still inside close, when the handshake
+   * returns: the handshake has expired, although cancelling the deadline would succeed.
+   */
+  @Test
+  void aHandshakeThatEndsWhileItsDeadlineIsClosingTheConnectionFails() throws Exception {
+    final CountDownLatch closing = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    resources.add(release::countDown);
+    final AtomicInteger closes = new AtomicInteger();
+    final Connection raw =
+        new Connection() {
+          @Override
+          public int read(final byte[] buffer, final int offset, final int length) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void write(final byte[] buffer, final int offset, final int length) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void close() {
+            // the deadline's close, the first, stays inside until the test is over
+            if (closes.incrementAndGet() == 1) {
+              closing.countDown();
+              try {
+                release.await(5, TimeUnit.SECONDS);
+              } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+          }
+        };
+    final EnclaveClient client =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> raw,
+            connection -> {
+              try {
+                assertThat(closing.await(5, TimeUnit.SECONDS)).isTrue();
+              } catch (final InterruptedException e) {
+                throw new AssertionError(e);
+              }
+              return connection;
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    resources.add(client);
+
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(5),
+        () ->
+            assertThatThrownBy(
+                    () ->
+                        client.openProvisioningSession(
+                            Duration.ofMinutes(5),
+                            ProvisioningSession.REQUEST_TIMEOUT,
+                            Duration.ofMillis(300)))
+                .isInstanceOf(EnclaveUnavailableException.class)
+                .hasMessage("Enclave signer did not complete the TLS handshake within 300 ms"));
+  }
+
+  @Test
+  void aHandshakeThatEndsAfterItsDeadlineClosedTheConnectionFails() {
+    final CountDownLatch closed = new CountDownLatch(1);
+    final Connection raw =
+        new Connection() {
+          @Override
+          public int read(final byte[] buffer, final int offset, final int length) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void write(final byte[] buffer, final int offset, final int length) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void close() {
+            closed.countDown();
+          }
+        };
+    // the handshake does not notice the close and returns raw as if it had succeeded
+    final EnclaveClient client =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> raw,
+            connection -> {
+              try {
+                assertThat(closed.await(5, TimeUnit.SECONDS)).isTrue();
+              } catch (final InterruptedException e) {
+                throw new AssertionError(e);
+              }
+              return connection;
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(30)));
+    resources.add(client);
+
+    assertThatThrownBy(
+            () ->
+                client.openProvisioningSession(
+                    Duration.ofMinutes(5),
+                    ProvisioningSession.REQUEST_TIMEOUT,
+                    Duration.ofMillis(300)))
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .hasMessage("Enclave signer did not complete the TLS handshake within 300 ms");
+  }
+
+  @Test
+  void closeEndsAHandshakeInProgress() throws Exception {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveClient client =
+        tlsClient(
+            silentBeforeTls(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(60)));
+    final ExecutorService executor = Executors.newSingleThreadExecutor();
+    resources.add(executor::shutdownNow);
+    final Future<?> status = executor.submit(client::status);
+    sleep(300); // the handshake is under way
+    client.close();
+    assertThatThrownBy(() -> status.get(5, TimeUnit.SECONDS))
+        .hasCauseInstanceOf(EnclaveUnavailableException.class)
+        .cause()
+        .hasMessage("Enclave client is closed");
+  }
+
+  @Test
+  void aSignerThatRefusesTheClientCertificateFailsPermanentlyWithoutARetry() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final X509Certificate accepted = TestChannelPki.create().client().certificate();
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              final SSLEngine engine =
+                  Tls.serverEngine(
+                      Tls.context(
+                          TestChannelPki.keyManagers(pki.enclave()),
+                          oneClientTrust(accepted),
+                          null));
+              engine.setNeedClientAuth(true);
+              try (TlsConnection tls = TlsConnection.handshake(connection, engine)) {
+                self.read(tls);
+              }
+            });
+    final EnclaveClient client =
+        tlsClient(
+            server.address(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    final String refused = "The enclave signer does not accept this client certificate";
+    assertThatThrownBy(client::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage(refused);
+              assertThat(e.isPermanent()).isTrue();
+            });
+    // not sent again on a new connection
+    assertThat(server.connectionCount()).isOne();
+    // a provisioning session sees the refusal with its first answer
+    assertThatThrownBy(() -> client.openProvisioningSession(PROVISIONING_TIMEOUT).status())
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage(refused);
+              assertThat(e.isPermanent()).isTrue();
+            });
+    assertThat(server.received).isEmpty();
+  }
+
+  @Test
+  void anEnclaveKeyTheClientDoesNotTrustFailsPermanently() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              try (TlsConnection tls =
+                  TlsConnection.handshake(connection, Tls.serverEngine(pki.enclaveContext()))) {
+                self.read(tls);
+              }
+            });
+    final PublicKey otherEnclaveKey =
+        TestChannelPki.create().enclave().certificate().getPublicKey();
+    final EnclaveClient client =
+        tlsClient(
+            server.address(),
+            pki.clientContext(pki.client(), otherEnclaveKey),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    assertThatThrownBy(client::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage("Enclave signer unavailable");
+              assertThat(e.isPermanent()).isTrue();
+            });
+    assertThat(server.received).isEmpty();
+  }
+
+  /** As the signer once a trust certificate is installed: accepts one client certificate only. */
+  private static X509ExtendedTrustManager oneClientTrust(final X509Certificate accepted) {
+    return Tls.clientTrust(
+        chain -> {
+          if (chain == null || chain.length == 0 || !chain[0].equals(accepted)) {
+            throw new CertificateException("not the accepted client certificate");
+          }
+        });
   }
 }

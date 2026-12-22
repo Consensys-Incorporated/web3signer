@@ -12,9 +12,11 @@
  */
 package tech.pegasys.web3signer.enclave.transport;
 
+import java.net.Socket;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Optional;
 import javax.net.ssl.KeyManager;
@@ -24,6 +26,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
  * TLS parameters of the link between Web3Signer and the enclave signer, the same on both ends: TLS
@@ -62,6 +65,29 @@ public final class Tls {
     }
   }
 
+  /** A check of a peer's certificate chain, the peer's own certificate first. */
+  @FunctionalInterface
+  public interface ChainCheck {
+    void check(X509Certificate[] chain) throws CertificateException;
+  }
+
+  /**
+   * A trust manager for a server: {@code clients} checks the client chains, and a server chain is
+   * refused. It names no accepted issuers, so that a client sends its certificate whoever issued
+   * it.
+   */
+  public static X509ExtendedTrustManager clientTrust(final ChainCheck clients) {
+    return new OneWayTrustManager(clients, null);
+  }
+
+  /**
+   * A trust manager for a client: {@code servers} checks the server chains, and a client chain is
+   * refused.
+   */
+  public static X509ExtendedTrustManager serverTrust(final ChainCheck servers) {
+    return new OneWayTrustManager(null, servers);
+  }
+
   /** A client engine of {@code context}. */
   public static SSLEngine clientEngine(final SSLContext context) {
     final SSLEngine engine = context.createSSLEngine();
@@ -70,7 +96,10 @@ public final class Tls {
     return engine;
   }
 
-  /** A server engine of {@code context}: it asks for a client certificate but needs none. */
+  /**
+   * A server engine of {@code context}: it asks for a client certificate but does not require one;
+   * a server that requires one sets {@link SSLEngine#setNeedClientAuth} itself.
+   */
   public static SSLEngine serverEngine(final SSLContext context) {
     final SSLEngine engine = context.createSSLEngine();
     engine.setUseClientMode(false);
@@ -78,17 +107,30 @@ public final class Tls {
     return engine;
   }
 
-  /** The certificate the peer of {@code session} presented, or empty when it presented none. */
-  public static Optional<X509Certificate> peerCertificate(final SSLSession session) {
+  /**
+   * The chain the peer of {@code session} presented, its own certificate first; empty when it
+   * presented none, or one that is not all X.509.
+   */
+  public static X509Certificate[] peerChain(final SSLSession session) {
     try {
       final Certificate[] chain = session.getPeerCertificates();
-      if (chain.length > 0 && chain[0] instanceof X509Certificate certificate) {
-        return Optional.of(certificate);
+      final X509Certificate[] x509 = new X509Certificate[chain.length];
+      for (int i = 0; i < chain.length; i++) {
+        if (!(chain[i] instanceof X509Certificate certificate)) {
+          return new X509Certificate[0];
+        }
+        x509[i] = certificate;
       }
-      return Optional.empty();
+      return x509;
     } catch (final SSLPeerUnverifiedException e) {
-      return Optional.empty();
+      return new X509Certificate[0];
     }
+  }
+
+  /** The certificate the peer of {@code session} presented, or empty when it presented none. */
+  public static Optional<X509Certificate> peerCertificate(final SSLSession session) {
+    final X509Certificate[] chain = peerChain(session);
+    return chain.length == 0 ? Optional.empty() : Optional.of(chain[0]);
   }
 
   private static SSLParameters parameters(final boolean server) {
@@ -100,5 +142,75 @@ public final class Tls {
       parameters.setWantClientAuth(true);
     }
     return parameters;
+  }
+
+  /** Checks one direction, whichever of the three ways JSSE asks, and refuses the other. */
+  private static final class OneWayTrustManager extends X509ExtendedTrustManager {
+    private final ChainCheck clients;
+    private final ChainCheck servers;
+
+    OneWayTrustManager(final ChainCheck clients, final ChainCheck servers) {
+      this.clients = clients;
+      this.servers = servers;
+    }
+
+    private void checkClient(final X509Certificate[] chain) throws CertificateException {
+      if (clients == null) {
+        throw new CertificateException("not a server");
+      }
+      clients.check(chain);
+    }
+
+    private void checkServer(final X509Certificate[] chain) throws CertificateException {
+      if (servers == null) {
+        throw new CertificateException("not a client");
+      }
+      servers.check(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkClientTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      checkClient(chain);
+    }
+
+    @Override
+    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
+        throws CertificateException {
+      checkServer(chain);
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final Socket socket)
+        throws CertificateException {
+      checkServer(chain);
+    }
+
+    @Override
+    public void checkServerTrusted(
+        final X509Certificate[] chain, final String authType, final SSLEngine engine)
+        throws CertificateException {
+      checkServer(chain);
+    }
+
+    @Override
+    public X509Certificate[] getAcceptedIssuers() {
+      return new X509Certificate[0];
+    }
   }
 }

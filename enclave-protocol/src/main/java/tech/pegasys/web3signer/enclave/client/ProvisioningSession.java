@@ -243,7 +243,10 @@ public final class ProvisioningSession implements Closeable {
       throw refused; // a refusal leaves the session usable
     } catch (final IOException e) {
       client.closeConnection(connection);
-      throw new EnclaveUnavailableException("Provisioning connection failed", e);
+      // in TLS 1.3 a refused client certificate shows with the first answer
+      throw EnclaveClient.refusesClientCertificate(e)
+          ? EnclaveClient.certificateRefused(e)
+          : new EnclaveUnavailableException("Provisioning connection failed", e);
     } catch (final Throwable e) {
       // anything else, a version mismatch or an Error included, leaves the session unusable
       client.closeConnection(connection);

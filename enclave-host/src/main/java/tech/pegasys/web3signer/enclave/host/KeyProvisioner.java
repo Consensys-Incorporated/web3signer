@@ -39,8 +39,10 @@ import java.util.concurrent.TimeUnit;
  */
 public final class KeyProvisioner {
   private static final long RETRY_MILLIS = 1000;
-  // the shortest wait for the first STATUS of a session, whatever is left of connectWait
+  // the shortest wait for the handshake and first STATUS of a session, whatever is left of the wait
   private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
+  // the longest handshake timeout the client takes
+  private static final Duration MAX_BOUND = Duration.ofMillis(Integer.MAX_VALUE);
 
   // A fresh nonce per provisioning, checked in the evidence before the broker asks for the data
   // key. Without it, whatever answers at the enclave's address, holding the release key of an
@@ -124,7 +126,8 @@ public final class KeyProvisioner {
     if (options.verifyKeyPolicy()) {
       broker.assertEvidenceRequired(bundle.dek());
     }
-    try (Connected connected = connect()) {
+    final long deadline = System.nanoTime() + options.connectWait().toNanos();
+    try (Connected connected = connect(deadline)) {
       final ProvisioningSession session = connected.session();
       broker.checkPlatform(connected.status().platform());
       final byte[] nonce = new byte[NONCE_SIZE];
@@ -195,11 +198,10 @@ public final class KeyProvisioner {
   }
 
   /**
-   * Opens a provisioning session, retrying until the enclave answers or the wait expires. There is
-   * always one attempt, and none starts once the wait is over.
+   * Opens a provisioning session, retrying until the enclave answers or {@code deadline} (a {@link
+   * System#nanoTime()}) passes. There is always one attempt, and none starts once the wait is over.
    */
-  private Connected connect() {
-    final long deadline = System.nanoTime() + options.connectWait().toNanos();
+  private Connected connect(final long deadline) {
     EnclaveUnavailableException failure;
     // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
     // as a missing vsock driver or a host name that does not resolve: that one is reported now.
@@ -235,17 +237,22 @@ public final class KeyProvisioner {
 
   /**
    * Opens a session and asks for its status, since a proxy in front may accept before the enclave
-   * is up. This status waits for what is left of the wait (or {@link #MIN_STATUS_WAIT}, so that a
-   * zero wait still gets a fair try) in place of the session's request timeout; the retry loop then
-   * gives up or tries again.
+   * is up. The handshake, where the client runs one, and this first status together get only what
+   * is left of the wait (or {@link #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try) in
+   * place of the session's longer limits: the client ends a handshake that takes longer, and the
+   * session a status that does; the retry loop then gives up or tries again.
    */
   private Connected open(final long deadline) {
+    final long start = System.nanoTime();
+    final long bound =
+        Math.min(Math.max(deadline - start, MIN_STATUS_WAIT.toNanos()), MAX_BOUND.toNanos());
     final ProvisioningSession session =
-        client.openProvisioningSession(options.responseTimeout(), requestTimeout);
-    final Duration bound =
-        Duration.ofNanos(Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos()));
+        client.openProvisioningSession(
+            options.responseTimeout(), requestTimeout, Duration.ofNanos(bound));
     try {
-      return new Connected(session, session.status(bound));
+      final Status status =
+          session.status(Duration.ofNanos(Math.max(0, bound - (System.nanoTime() - start))));
+      return new Connected(session, status);
     } catch (final RuntimeException e) {
       session.close();
       throw e;

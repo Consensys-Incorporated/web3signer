@@ -23,6 +23,8 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -34,9 +36,14 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
 
 /**
  * Client of an enclave signer.
@@ -112,13 +119,49 @@ public final class EnclaveClient implements Closeable {
     Connection connect(int connectTimeoutMillis, int ioTimeoutMillis) throws IOException;
   }
 
+  /**
+   * Runs the handshake of a new connection, such as TLS, over the connection the {@link Connector}
+   * opened. Closing that connection from another thread ends the handshake.
+   */
+  @FunctionalInterface
+  interface Handshake {
+    Connection run(Connection raw) throws IOException;
+  }
+
+  /**
+   * The enclave signer refused this end's client certificate: it sends one of these TLS alerts. In
+   * TLS 1.3 the client's handshake is over before the signer has checked its certificate, so the
+   * alert can also come with the first answer. The JDK reports a received alert only in the message
+   * of its {@link SSLException}.
+   */
+  private static final Set<String> CERTIFICATE_ALERTS =
+      Set.of(
+          "bad_certificate",
+          "unsupported_certificate",
+          "certificate_revoked",
+          "certificate_expired",
+          "certificate_unknown",
+          "certificate_required");
+
+  private static final String RECEIVED_ALERT = "Received fatal alert: ";
+  static final String CERTIFICATE_REFUSED =
+      "The enclave signer does not accept this client certificate";
+
   /** Decodes the body of an {@code OK} response. */
   @FunctionalInterface
   interface BodyDecoder<T> {
     T decode(byte[] body) throws IOException;
   }
 
+  /**
+   * Ends the handshakes that overrun their deadline: one daemon thread for every client, so that
+   * the deadline holds whatever else the common pool is busy with. Cancelled deadlines leave the
+   * queue at once.
+   */
+  private static final ScheduledThreadPoolExecutor HANDSHAKE_DEADLINES = handshakeDeadlines();
+
   private final Connector connector;
+  private final Handshake handshake;
   private final Options options;
   private final Semaphore permits;
   private final Deque<Connection> idle = new ConcurrentLinkedDeque<>();
@@ -126,14 +169,50 @@ public final class EnclaveClient implements Closeable {
   private final AtomicInteger requestIds = new AtomicInteger();
   private volatile boolean closed;
 
+  private static ScheduledThreadPoolExecutor handshakeDeadlines() {
+    final ScheduledThreadPoolExecutor executor =
+        new ScheduledThreadPoolExecutor(
+            1,
+            runnable -> {
+              final Thread thread = new Thread(runnable, "enclave-handshake-deadline");
+              thread.setDaemon(true);
+              return thread;
+            });
+    executor.setRemoveOnCancelPolicy(true);
+    executor.setKeepAliveTime(1, TimeUnit.MINUTES);
+    executor.allowCoreThreadTimeOut(true);
+    return executor;
+  }
+
+  /** A client whose connections are what {@code connector} opens, without a handshake. */
   public EnclaveClient(final Connector connector, final Options options) {
+    this(connector, raw -> raw, options);
+  }
+
+  EnclaveClient(final Connector connector, final Handshake handshake, final Options options) {
     this.connector = connector;
+    this.handshake = handshake;
     this.options = options;
     this.permits = new Semaphore(options.connections(), true);
   }
 
+  /** A client whose connections are plain TCP or vsock to {@code address}, without TLS. */
   public static EnclaveClient create(final EnclaveAddress address, final Options options) {
     return new EnclaveClient(address::connect, options);
+  }
+
+  /**
+   * A client whose connections are TLS over {@code address}, with the certificate and the trust
+   * that {@code tls} carries. A failed handshake fails the connect: transient when the signer
+   * closed the connection first or did not answer in time, permanent on a TLS alert or a key that
+   * {@code tls} does not trust. A signer that refuses the client certificate fails the connect or
+   * the first request permanently, with {@value #CERTIFICATE_REFUSED}. {@link #close()} also ends
+   * the handshakes in progress.
+   */
+  public static EnclaveClient create(
+      final EnclaveAddress address, final SSLContext tls, final Options options) {
+    return new EnclaveClient(
+        address::connect, raw -> TlsConnection.handshake(raw, Tls.clientEngine(tls)), options);
   }
 
   /**
@@ -217,7 +296,8 @@ public final class EnclaveClient implements Closeable {
   /**
    * Opens a provisioning session on a connection of its own, whose requests other than {@code
    * LOAD_KEYS} may take at most {@link ProvisioningSession#REQUEST_TIMEOUT}, or {@code
-   * responseTimeout} if that is shorter.
+   * responseTimeout} if that is shorter. The handshake must be over within the response timeout;
+   * {@link #close()} ends it sooner.
    *
    * @param responseTimeout how long each read of a response may take; sized for {@code LOAD_KEYS},
    *     which has no other limit
@@ -226,29 +306,43 @@ public final class EnclaveClient implements Closeable {
    * @throws EnclaveUnavailableException when the client is closed or the connect fails
    */
   public ProvisioningSession openProvisioningSession(final Duration responseTimeout) {
-    return openProvisioningSession(responseTimeout, ProvisioningSession.REQUEST_TIMEOUT);
+    final int millis = timeoutMillis(responseTimeout, "provisioning timeout");
+    requireOpen();
+    return new ProvisioningSession(
+        this,
+        connect(millis, responseTimeout),
+        shorter(ProvisioningSession.REQUEST_TIMEOUT, responseTimeout));
   }
 
   /**
-   * Opens a provisioning session on a connection of its own.
+   * Opens a provisioning session on a connection of its own, whose handshake must be over within
+   * {@code handshakeTimeout} of the connect, however long the response timeout: a caller's deadline
+   * then holds against a signer that accepts and goes silent.
    *
    * @param responseTimeout how long each read of a response may take; sized for {@code LOAD_KEYS},
    *     which has no other limit
    * @param requestTimeout how long any other request may take, or {@code responseTimeout} if that
    *     is shorter; a later answer closes the session
+   * @param handshakeTimeout how long the handshake may take in all
    * @throws IllegalArgumentException when a timeout is under 1 ms or over {@link Integer#MAX_VALUE}
    *     ms
-   * @throws EnclaveUnavailableException when the client is closed or the connect fails
+   * @throws EnclaveUnavailableException when the client is closed, the connect fails, or the
+   *     handshake is not over in time
    */
   public ProvisioningSession openProvisioningSession(
-      final Duration responseTimeout, final Duration requestTimeout) {
+      final Duration responseTimeout,
+      final Duration requestTimeout,
+      final Duration handshakeTimeout) {
     final int millis = timeoutMillis(responseTimeout, "provisioning timeout");
     timeoutMillis(requestTimeout, "provisioning request timeout");
+    timeoutMillis(handshakeTimeout, "handshake timeout");
     requireOpen();
     return new ProvisioningSession(
-        this,
-        connect(millis),
-        requestTimeout.compareTo(responseTimeout) < 0 ? requestTimeout : responseTimeout);
+        this, connect(millis, handshakeTimeout), shorter(requestTimeout, responseTimeout));
+  }
+
+  private static Duration shorter(final Duration a, final Duration b) {
+    return a.compareTo(b) < 0 ? a : b;
   }
 
   // ------------------------------------------------------------------ requests
@@ -288,14 +382,18 @@ public final class EnclaveClient implements Closeable {
         try {
           return sendAndDecode(pooled, opcode, body, decoder);
         } catch (final IOException e) {
-          if (closed || e instanceof SocketTimeoutException) {
+          if (closed || e instanceof SocketTimeoutException || refusesClientCertificate(e)) {
             throw unavailable(e);
           }
           // most likely stale: try a new connection
         }
       }
       // outside the try: a failed connect is reported by connect(), with whether it is permanent
-      final Connection fresh = connect(options.requestTimeoutMillis());
+      // the handshake gets the connect timeout too, since it does work of the connect's kind
+      final Connection fresh =
+          connect(
+              options.requestTimeoutMillis(),
+              options.requestTimeout().plus(options.connectTimeout()));
       try {
         return sendAndDecode(fresh, opcode, body, decoder);
       } catch (final IOException e) {
@@ -344,15 +442,18 @@ public final class EnclaveClient implements Closeable {
   }
 
   /**
-   * Opens a connection, pooled or provisioning, with the connect timeout for the connect.
+   * Opens a connection, pooled or provisioning, with the connect timeout for the connect, then runs
+   * its handshake. The new connection is registered before the handshake, so that {@link #close()}
+   * ends a handshake that hangs.
    *
-   * @throws EnclaveUnavailableException when the connect fails; {@link
+   * @param handshakeTimeout how long the handshake may take in all, however long each of its reads
+   * @throws EnclaveUnavailableException when the connect or the handshake fails; {@link
    *     EnclaveUnavailableException#isPermanent() permanent} unless trying again later can help
    */
-  private Connection connect(final int ioTimeoutMillis) {
-    final Connection connection;
+  private Connection connect(final int ioTimeoutMillis, final Duration handshakeTimeout) {
+    final Connection raw;
     try {
-      connection = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
+      raw = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
     } catch (final SocketTimeoutException e) {
       // named here: the request timeout that unavailable() reports can be another one
       throw closed
@@ -369,7 +470,75 @@ public final class EnclaveClient implements Closeable {
           : new EnclaveUnavailableException(
               "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
     }
+    registerConnection(raw);
+    // the end of the handshake and the deadline each try to settle it, and only one can: the
+    // deadline closes raw only if it settles first. cancel() is no witness, since it succeeds on a
+    // deadline that is running
+    final AtomicBoolean settled = new AtomicBoolean();
+    final ScheduledFuture<?> deadline =
+        HANDSHAKE_DEADLINES.schedule(
+            () -> {
+              if (settled.compareAndSet(false, true)) {
+                raw.close();
+              }
+            },
+            handshakeTimeout.toNanos(),
+            TimeUnit.NANOSECONDS);
+    Connection connection = null;
+    IOException failure = null;
+    try {
+      connection = handshake.run(raw);
+    } catch (final IOException e) {
+      failure = e;
+    }
+    final boolean expired = !settled.compareAndSet(false, true);
+    deadline.cancel(false);
+    if (failure != null || expired) {
+      closeConnection(raw);
+      throw handshakeFailure(failure, ioTimeoutMillis, expired, handshakeTimeout);
+    }
+    // the handshake's connection, which may be raw itself, takes the place of raw
+    open.remove(raw);
     return registerConnection(connection);
+  }
+
+  private EnclaveUnavailableException handshakeFailure(
+      final IOException cause,
+      final int ioTimeoutMillis,
+      final boolean expired,
+      final Duration handshakeTimeout) {
+    if (expired && !closed) {
+      return new EnclaveUnavailableException(
+          "Enclave signer did not complete the TLS handshake within "
+              + handshakeTimeout.toMillis()
+              + " ms",
+          cause);
+    }
+    // a closed connection may work later; a TLS alert or an untrusted enclave key will not
+    return unavailable(cause, ioTimeoutMillis, !EnclaveAddress.mayConnectLater(cause));
+  }
+
+  /**
+   * Whether {@code failure}, or one of its causes, is a TLS alert by which the signer refused this
+   * end's client certificate. The JDK words it {@code (certificate_unknown) Received fatal alert:
+   * certificate_unknown}.
+   */
+  static boolean refusesClientCertificate(final Throwable failure) {
+    for (Throwable e = failure; e != null; e = e.getCause()) {
+      final String message = e.getMessage();
+      final int received = message == null ? -1 : message.indexOf(RECEIVED_ALERT);
+      if (e instanceof SSLException
+          && received >= 0
+          && CERTIFICATE_ALERTS.contains(message.substring(received + RECEIVED_ALERT.length()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Waiting cannot help: the signer accepts this certificate only once its trust changes. */
+  static EnclaveUnavailableException certificateRefused(final IOException cause) {
+    return new EnclaveUnavailableException(CERTIFICATE_REFUSED, cause, true);
   }
 
   /** Registers a new connection, pooled or provisioning, so that {@link #close()} reaches it. */
@@ -394,14 +563,26 @@ public final class EnclaveClient implements Closeable {
   }
 
   private EnclaveUnavailableException unavailable(final IOException cause) {
+    return unavailable(cause, options.requestTimeoutMillis(), false);
+  }
+
+  /**
+   * The failure of a request or a handshake that read with {@code timeoutMillis}: {@code permanent}
+   * applies only when nothing more specific, such as a refused certificate, explains it.
+   */
+  private EnclaveUnavailableException unavailable(
+      final IOException cause, final int timeoutMillis, final boolean permanent) {
     if (closed) {
       return closedFailure();
     }
+    if (refusesClientCertificate(cause)) {
+      return certificateRefused(cause);
+    }
     if (cause instanceof SocketTimeoutException) {
       return new EnclaveUnavailableException(
-          "Enclave signer did not answer within " + options.requestTimeoutMillis() + " ms", cause);
+          "Enclave signer did not answer within " + timeoutMillis + " ms", cause);
     }
-    return new EnclaveUnavailableException("Enclave signer unavailable", cause);
+    return new EnclaveUnavailableException("Enclave signer unavailable", cause, permanent);
   }
 
   private static EnclaveUnavailableException closedFailure() {

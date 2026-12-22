@@ -24,6 +24,8 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -476,6 +478,30 @@ class KeyProvisionerTest {
   }
 
   @Test
+  void theTlsHandshakeCountsAgainstTheWait() throws IOException {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final TestChannelPki pki = TestChannelPki.shared();
+    // listens and never accepts: the connect succeeds, the TLS handshake never gets an answer
+    try (Listener silent = EnclaveAddress.tcp("127.0.0.1", 0).listen();
+        EnclaveClient silentClient =
+            EnclaveClient.create(
+                silent.address(), pki.clientContext(pki.client()), EnclaveClient.Options.DEFAULT)) {
+      final KeyProvisioner.Options longResponses =
+          new KeyProvisioner.Options(Duration.ofSeconds(1), Duration.ofMinutes(5), false, null);
+      // the session's 5 minute response timeout must not apply to the handshake
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(
+                      () -> new KeyProvisioner(dev, silentClient, longResponses).provision(bundle))
+                  .isInstanceOf(EnclaveHostException.class)
+                  .hasMessage(
+                      "Enclave connection failed: Enclave signer did not complete the TLS"
+                          + " handshake within 2000 ms"));
+    }
+  }
+
+  @Test
   void keepsToTheWaitWhenTheEnclaveAcceptsButNeverAnswers() {
     enclave.setSilent(true);
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
@@ -491,8 +517,8 @@ class KeyProvisionerTest {
               assertThatThrownBy(
                       () -> new KeyProvisioner(dev, shortRequests, longResponses).provision(bundle))
                   .isInstanceOf(EnclaveHostException.class)
-                  .hasMessage(
-                      "Enclave connection failed: The enclave did not answer STATUS within 2000"
+                  .hasMessageMatching(
+                      "Enclave connection failed: The enclave did not answer STATUS within \\d+"
                           + " ms"));
     }
     assertThat(enclave.keyCount()).isZero();
