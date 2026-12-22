@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param initialized false from the start until a LOAD_KEYS is answered OK, whatever its counts.
  *     Until then signing and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a
  *     restarted signer that has lost its keys from one that does not hold a key.
+ * @param evidenceRunning true while a GET_EVIDENCE runs on any connection: one runs at a time
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(
@@ -47,7 +48,8 @@ public record SignerContext(
     String version,
     byte[] bootId,
     SecureRandom random,
-    AtomicBoolean initialized) {
+    AtomicBoolean initialized,
+    AtomicBoolean evidenceRunning) {
 
   /** A context with no keys, a new boot id and a new source of randomness. */
   public static SignerContext create(
@@ -68,6 +70,7 @@ public record SignerContext(
         version,
         bootId,
         random,
+        new AtomicBoolean(),
         new AtomicBoolean());
   }
 }

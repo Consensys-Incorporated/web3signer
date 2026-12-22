@@ -282,6 +282,7 @@ class ProvisioningTest {
           // a new GET_EVIDENCE starts over: the data key from before is gone
           assertThat(result(() -> session.loadKeys(seal(dek, TestKeys.random(1)))))
               .isEqualTo(Protocol.INVALID_STATE);
+          releaseKey(session); // the failure let go of the one-at-a-time evidence slot
         });
   }
 
@@ -300,6 +301,7 @@ class ProvisioningTest {
               TestEnvelopes.envelope(TestEnvelopes.rsaPublicKey(spki), dek, true);
           assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, envelope)))
               .isEqualTo(Protocol.INVALID_STATE);
+          releaseKey(session); // the failure let go of the one-at-a-time evidence slot
         });
   }
 
@@ -314,6 +316,7 @@ class ProvisioningTest {
               .isEqualTo(Protocol.INTERNAL_ERROR);
           assertThat(result(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10])))
               .isEqualTo(Protocol.INVALID_STATE);
+          releaseKey(session); // the failure let go of the one-at-a-time evidence slot
         });
   }
 

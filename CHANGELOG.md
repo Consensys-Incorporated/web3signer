@@ -9,6 +9,7 @@
 - Enclave signer: the enclave opens every key entry it is given, also of keys it already holds, so `web3signer enclave provision` reports a damaged entry of a held key as rejected instead of as a duplicate, and blames the data key only when no entry opened. [#1372][PR_1372]
 - Enclave signer: a vsock connect that fails for lack of local resources (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `EAGAIN`) is treated as transient and retried, rather than as a permanent configuration error. [#1372][PR_1372]
 - Validators whose slashing protection registration failed during a key reload (for example while the database was briefly unavailable) are registered again at the next reload, instead of failing to sign with 'Unregistered validator'. [#1373][PR_1373]
+- Enclave signer: `web3signer enclave provision` no longer gives up on a slow key load after 30 s; `--response-timeout-seconds` now defaults to 310 s and applies to loading keys, and every other request to the enclave waits at most 40 s, except the first status, which waits as long as `--wait-seconds` allows. [#1374][PR_1374]
 
 ### Breaking Changes
 - Enclave signer: the enclave protocol moves to version 2, so upgrade the enclave image together with Web3Signer. Until both are upgraded, Web3Signer and `provision` refuse the enclave with `Signer speaks protocol version <n>, expected <m>`, and enclave keys do not sign. Key bundles don't change, so keys don't need sealing again. See `deployments/aws-nitro/README.md`. [#1327][issue_1327]
@@ -16,10 +17,12 @@
 
 ### Features Added
 - Enclave signer: the enclave signs only under eth2 domains and computes the signing root itself, refusing a request whose root differs. It hashes blocks and attestations itself, and for other message types computes the root from the object root and type it is sent. A process on the instance can no longer get a root signed under another domain. [#1327][issue_1327]
+- Enclave signer: a watchdog ends the signer, and so its enclave, when a request runs longer than 30 s (5 min for loading keys), so an enclave stuck on a request is restarted and provisioned again instead of hanging. The enclave gives evidence to one request at a time and refuses others meanwhile with `RESOURCE_UNAVAILABLE`, so that many at once cannot keep one past its limit. [#1374][PR_1374]
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
 [PR_1372]: https://github.com/Consensys-Incorporated/web3signer/pull/1372
 [PR_1373]: https://github.com/Consensys-Incorporated/web3signer/pull/1373
+[PR_1374]: https://github.com/Consensys-Incorporated/web3signer/pull/1374
 [issue_1327]: https://github.com/Consensys-Incorporated/web3signer/issues/1327
 
 ---

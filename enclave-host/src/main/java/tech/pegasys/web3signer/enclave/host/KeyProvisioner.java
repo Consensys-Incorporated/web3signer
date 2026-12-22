@@ -29,11 +29,7 @@ import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.OptionalLong;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
@@ -58,7 +54,8 @@ public final class KeyProvisioner {
    * Provisioning options.
    *
    * @param connectWait how long to retry while the enclave is not reachable
-   * @param responseTimeout how long each provisioning response may take
+   * @param responseTimeout how long each {@code LOAD_KEYS} response may take; every other response
+   *     gets at most {@link ProvisioningSession#REQUEST_TIMEOUT}
    * @param verifyKeyPolicy run the negative key policy check first
    * @param dumpReleaseBlob file for the release blob, for parser debugging; null for none
    */
@@ -87,12 +84,25 @@ public final class KeyProvisioner {
   private final KeyReleaseBroker broker;
   private final EnclaveClient client;
   private final Options options;
+  private final Duration requestTimeout;
 
   public KeyProvisioner(
       final KeyReleaseBroker broker, final EnclaveClient client, final Options options) {
+    this(broker, client, options, ProvisioningSession.REQUEST_TIMEOUT);
+  }
+
+  /**
+   * With {@code requestTimeout} in place of {@link ProvisioningSession#REQUEST_TIMEOUT}, for tests.
+   */
+  KeyProvisioner(
+      final KeyReleaseBroker broker,
+      final EnclaveClient client,
+      final Options options,
+      final Duration requestTimeout) {
     this.broker = broker;
     this.client = client;
     this.options = options;
+    this.requestTimeout = requestTimeout;
   }
 
   /**
@@ -137,7 +147,7 @@ public final class KeyProvisioner {
     }
   }
 
-  /** Every key is in by now, so a failure here only costs the count. */
+  /** Every key is in by now, so a failure here, or a late answer, only costs the count. */
   private OptionalLong keyCount(final ProvisioningSession session) {
     try {
       return OptionalLong.of(session.status().keyCount());
@@ -190,27 +200,17 @@ public final class KeyProvisioner {
    */
   private Connected connect() {
     final long deadline = System.nanoTime() + options.connectWait().toNanos();
-    // Removes a watchdog when it is cancelled: otherwise each failed attempt would keep its
-    // session and connection until the rest of the wait has passed.
-    final ScheduledThreadPoolExecutor watchdogs =
-        new ScheduledThreadPoolExecutor(
-            1, Thread.ofPlatform().daemon(true).name("enclave-provision-watchdog").factory());
-    watchdogs.setRemoveOnCancelPolicy(true);
-    try {
-      EnclaveUnavailableException failure;
-      // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
-      // as a missing vsock driver or a host name that does not resolve: that one is reported now.
-      do {
-        try {
-          return open(deadline, watchdogs);
-        } catch (final EnclaveUnavailableException e) {
-          failure = e;
-        }
-      } while (!failure.isPermanent() && pauseBeforeRetry(deadline));
-      throw failure;
-    } finally {
-      watchdogs.shutdownNow();
-    }
+    EnclaveUnavailableException failure;
+    // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
+    // as a missing vsock driver or a host name that does not resolve: that one is reported now.
+    do {
+      try {
+        return open(deadline);
+      } catch (final EnclaveUnavailableException e) {
+        failure = e;
+      }
+    } while (!failure.isPermanent() && pauseBeforeRetry(deadline));
+    throw failure;
   }
 
   /**
@@ -235,46 +235,20 @@ public final class KeyProvisioner {
 
   /**
    * Opens a session and asks for its status, since a proxy in front may accept before the enclave
-   * is up. The session reads with the response timeout, which can be far longer than the wait, so
-   * the session is closed from another thread if this first status outlasts the wait (or {@link
-   * #MIN_STATUS_WAIT}, so that a zero wait still gets a fair try); the retry loop then gives up or
-   * tries again.
+   * is up. This status waits for what is left of the wait (or {@link #MIN_STATUS_WAIT}, so that a
+   * zero wait still gets a fair try) in place of the session's request timeout; the retry loop then
+   * gives up or tries again.
    */
-  private Connected open(final long deadline, final ScheduledExecutorService watchdogs) {
-    final ProvisioningSession session = client.openProvisioningSession(options.responseTimeout());
-    final AtomicBoolean waiting = new AtomicBoolean(true);
-    final long bound = Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos());
-    final ScheduledFuture<?> watchdog =
-        watchdogs.schedule(
-            () -> {
-              if (waiting.compareAndSet(true, false)) {
-                session.close();
-              }
-            },
-            bound,
-            TimeUnit.NANOSECONDS);
+  private Connected open(final long deadline) {
+    final ProvisioningSession session =
+        client.openProvisioningSession(options.responseTimeout(), requestTimeout);
+    final Duration bound =
+        Duration.ofNanos(Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos()));
     try {
-      final Status status = session.status();
-      if (!waiting.compareAndSet(true, false)) {
-        // the watchdog won the race and closed the session after the answer came in
-        throw new EnclaveUnavailableException("late");
-      }
-      return new Connected(session, status);
-    } catch (final EnclaveUnavailableException e) {
-      session.close();
-      if (waiting.get()) {
-        throw e;
-      }
-      // the watchdog closed the session: the enclave was slow, the connection did not drop
-      throw new EnclaveUnavailableException(
-          "The enclave accepted the connection but did not answer STATUS within "
-              + TimeUnit.NANOSECONDS.toMillis(bound)
-              + " ms");
+      return new Connected(session, session.status(bound));
     } catch (final RuntimeException e) {
       session.close();
       throw e;
-    } finally {
-      watchdog.cancel(false);
     }
   }
 }

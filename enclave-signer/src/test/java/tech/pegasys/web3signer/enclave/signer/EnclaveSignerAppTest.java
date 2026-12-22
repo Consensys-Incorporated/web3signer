@@ -15,13 +15,22 @@ package tech.pegasys.web3signer.enclave.signer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import tech.pegasys.web3signer.enclave.protocol.Frames;
+import tech.pegasys.web3signer.enclave.protocol.Frames.Frame;
+import tech.pegasys.web3signer.enclave.protocol.Messages;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.EnclaveSignerApp.Arguments;
 import tech.pegasys.web3signer.enclave.signer.aws.NsmEvidenceProvider;
 import tech.pegasys.web3signer.enclave.signer.dev.DevEvidenceProvider;
+import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
@@ -94,5 +103,57 @@ class EnclaveSignerAppTest {
     assertThatThrownBy(() -> EnclaveSignerApp.evidenceProviderFor(7))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("Unsupported platform: platform-7");
+  }
+
+  @Test
+  void theStartedSignerHaltsWhenARequestIsStuck() throws IOException, InterruptedException {
+    final CountDownLatch evidenceRequested = new CountDownLatch(1);
+    final CountDownLatch releaseEvidence = new CountDownLatch(1);
+    final EvidenceProvider stuck =
+        new EvidenceProvider() {
+          @Override
+          public int type() {
+            return Protocol.EVIDENCE_DEV;
+          }
+
+          @Override
+          public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce) {
+            evidenceRequested.countDown();
+            try {
+              releaseEvidence.await(10, TimeUnit.SECONDS);
+            } catch (final InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+            return releaseKeySpki.clone();
+          }
+        };
+    final AtomicLong clock = new AtomicLong();
+    final CountDownLatch halted = new CountDownLatch(1);
+    // Runtime.halt would end the watchdog with the process; interrupting it ends its thread
+    final Watchdog watchdog =
+        new Watchdog(
+            clock::get,
+            status -> {
+              halted.countDown();
+              Thread.currentThread().interrupt();
+            });
+    try (SignerServer server =
+            EnclaveSignerApp.start(
+                EnclaveSignerApp.createContext(
+                    BlstTestLibrary.blst(), stuck, Protocol.PLATFORM_DEV),
+                EnclaveAddress.parseListen("tcp:127.0.0.1:0"),
+                watchdog);
+        Connection connection = server.address().connect(5000, 10_000)) {
+      try {
+        Frames.write(
+            connection, new Frame(1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0])));
+        assertThat(evidenceRequested.await(10, TimeUnit.SECONDS)).isTrue();
+        clock.addAndGet(Duration.ofSeconds(31).toNanos());
+        // the watchdog thread checks every second
+        assertThat(halted.await(10, TimeUnit.SECONDS)).isTrue();
+      } finally {
+        releaseEvidence.countDown();
+      }
+    }
   }
 }

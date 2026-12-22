@@ -1217,7 +1217,7 @@ class EnclaveClientTest {
   }
 
   @Test
-  void aProvisioningSessionGivesUpAfterItsTimeout() throws IOException {
+  void aLoadKeysGivesUpAfterTheSessionTimeout() throws IOException {
     final EnclaveClient client =
         client(silentServer(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
     try (ProvisioningSession session = client.openProvisioningSession(Duration.ofMillis(300))) {
@@ -1225,11 +1225,53 @@ class EnclaveClientTest {
       assertTimeoutPreemptively(
           Duration.ofSeconds(10),
           () ->
-              assertThatThrownBy(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10]))
+              assertThatThrownBy(() -> session.loadKeys(sealedKeys(1)))
                   .isInstanceOf(EnclaveUnavailableException.class)
                   .hasMessage("Provisioning connection failed")
                   .hasCauseInstanceOf(SocketTimeoutException.class));
       assertThat(millisSince(start)).isBetween(250L, 3000L);
+    }
+  }
+
+  @Test
+  void aRequestOtherThanLoadKeysGivesUpAtItsDeadlineAndClosesTheSession() throws IOException {
+    final EnclaveClient client =
+        client(silentServer(), new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    // each read may wait a minute, as for a LOAD_KEYS
+    try (ProvisioningSession session =
+        client.openProvisioningSession(Duration.ofMinutes(1), Duration.ofMillis(300))) {
+      final long start = System.nanoTime();
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(() -> session.unwrapDek(Protocol.BLOB_FORMAT_CMS, new byte[10]))
+                  .isInstanceOfSatisfying(
+                      EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse())
+                  .hasMessage("The enclave did not answer UNWRAP_DEK within 300 ms"));
+      assertThat(millisSince(start)).isBetween(250L, 3000L);
+      assertThatThrownBy(session::status)
+          .isInstanceOf(EnclaveUnavailableException.class)
+          .hasMessage("Provisioning connection failed");
+    }
+  }
+
+  @Test
+  void aLoadKeysIsNotHeldToTheRequestTimeout() throws IOException {
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              final Frame request = self.read(connection);
+              sleep(500); // longer than the request timeout
+              ScriptedTcpServer.respond(
+                  connection,
+                  request,
+                  Protocol.OK,
+                  Messages.encodeKeyLoadCounts(new KeyLoadCounts(1, 0, 0)));
+            });
+    final EnclaveClient client = client(server, EnclaveClient.Options.DEFAULT);
+    try (ProvisioningSession session =
+        client.openProvisioningSession(PROVISIONING_TIMEOUT, Duration.ofMillis(200))) {
+      assertThat(session.loadKeys(sealedKeys(1))).isEqualTo(new KeyLoadCounts(1, 0, 0));
     }
   }
 

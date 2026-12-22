@@ -62,6 +62,11 @@ final class ConnectionHandler {
       Reply.refused(Protocol.UNWRAP_FAILED, "the release blob did not open");
   private static final Reply NOT_INITIALIZED =
       Reply.refused(Protocol.NOT_INITIALIZED, "no LOAD_KEYS answered OK since the start");
+  private static final Reply EVIDENCE_RUNNING =
+      Reply.refused(
+          RESOURCE_UNAVAILABLE,
+          "another GET_EVIDENCE is running: another process is provisioning or talking to this"
+              + " enclave");
   private static final String ROOT_MISMATCH_MESSAGE =
       "the signing root differs from the one the enclave computed";
   private static final Reply ROOT_MISMATCH =
@@ -80,6 +85,7 @@ final class ConnectionHandler {
 
   private final Connection connection;
   private final SignerContext context;
+  private final Watchdog watchdog;
 
   /** Release key of the last GET_EVIDENCE, used for at most one UNWRAP_DEK. Set in KeyPending. */
   private PrivateKey pendingKey;
@@ -87,9 +93,14 @@ final class ConnectionHandler {
   /** The data key. Non-null in DekHeld. */
   private byte[] dek;
 
-  ConnectionHandler(final Connection connection, final SignerContext context) {
+  /**
+   * @param watchdog records when each request starts and ends
+   */
+  ConnectionHandler(
+      final Connection connection, final SignerContext context, final Watchdog watchdog) {
     this.connection = connection;
     this.context = context;
+    this.watchdog = watchdog;
   }
 
   /** A new RSA-2048 release key; only provisioning connections need one. */
@@ -110,7 +121,7 @@ final class ConnectionHandler {
    * exception.
    */
   void run() throws IOException {
-    try {
+    try (Watchdog.Slot slot = watchdog.register()) {
       while (true) {
         final Frame request;
         try {
@@ -118,7 +129,11 @@ final class ConnectionHandler {
         } catch (final EOFException peerClosed) {
           return;
         }
+        // the request runs until its answer is ready; writing it is not timed. handle answers
+        // every exception, and an Error ends the connection, whose slot then leaves the watchdog
+        slot.begin(request.kind());
         final Reply reply = handle(request.kind(), request.body());
+        slot.end();
         Frames.write(connection, new Frame(request.requestId(), reply.result(), reply.body()));
       }
     } finally {
@@ -205,24 +220,36 @@ final class ConnectionHandler {
     }
   }
 
+  /**
+   * One runs at a time across every connection, and one that arrives meanwhile is refused without
+   * changing anything: a provisioning needs only one, and many at once could keep one of them
+   * running past the watchdog's limit.
+   */
   private Reply evidence(final byte[] body) throws IOException {
     final byte[] nonce = Messages.decodeNonce(body);
-    discardProvisioningState();
-    final KeyPair keyPair = newReleaseKey();
-    final EvidenceProvider provider = context.evidenceProvider();
-    final byte[] releaseKey = keyPair.getPublic().getEncoded();
-    final byte[] evidence;
-    try {
-      evidence = provider.evidence(releaseKey, nonce);
-    } catch (final EvidenceProvider.EvidenceException e) {
-      Log.warn("evidence failed: " + e.getMessage());
-      return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
+    if (!context.evidenceRunning().compareAndSet(false, true)) {
+      return EVIDENCE_RUNNING;
     }
-    final byte[] reply =
-        Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence));
-    pendingKey = keyPair.getPrivate();
-    Log.info("evidence issued (" + evidence.length + " bytes)");
-    return Reply.ok(reply);
+    try {
+      discardProvisioningState();
+      final KeyPair keyPair = newReleaseKey();
+      final EvidenceProvider provider = context.evidenceProvider();
+      final byte[] releaseKey = keyPair.getPublic().getEncoded();
+      final byte[] evidence;
+      try {
+        evidence = provider.evidence(releaseKey, nonce);
+      } catch (final EvidenceProvider.EvidenceException e) {
+        Log.warn("evidence failed: " + e.getMessage());
+        return Reply.refused(Protocol.EVIDENCE_FAILED, e.getMessage());
+      }
+      final byte[] reply =
+          Messages.encodeEvidence(new Evidence(provider.type(), releaseKey, evidence));
+      pendingKey = keyPair.getPrivate();
+      Log.info("evidence issued (" + evidence.length + " bytes)");
+      return Reply.ok(reply);
+    } finally {
+      context.evidenceRunning().set(false);
+    }
   }
 
   private Reply unwrapDek(final byte[] body) throws IOException {
