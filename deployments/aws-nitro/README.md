@@ -15,10 +15,11 @@ Web3Signer. It is written for someone who already runs Web3Signer.
   bundle that AWS KMS opens only for the enclave image you approved, on the instance you named.
 - Web3Signer runs as before, with your slashing protection database, and asks the enclave for each
   signature.
-- Any process on the instance can ask the enclave for signatures under eth2 domains, and nothing
-  else. The enclave reads blocks and attestations itself, but for the other message types it signs
-  the object root it is sent. Slashing protection still rests on Web3Signer, so protect the instance
-  as you do today.
+- Web3Signer talks to the enclave over TLS and only to an enclave that proved its image. Any
+  process on the instance with a client certificate can still ask the enclave for signatures under
+  eth2 domains, and nothing else. The enclave reads blocks and attestations itself, but for the
+  other message types it signs the object root it is sent. Slashing protection still rests on
+  Web3Signer, so protect the instance as you do today.
 - Every rebuild of the enclave image changes its measurement (PCR0), and the KMS key policy must be
   updated before the new image can load keys.
 - `/api/v1/eth2/ext/sign` does not work with enclave keys: it answers 400. Commit-boost does not
@@ -71,6 +72,11 @@ ENCLAVE=vsock:16:5000                            # enclave CID 16, signer port 5
 EIF=/opt/web3signer-enclave/web3signer-enclave.eif
 BUNDLE=/etc/web3signer-enclave/keys.bundle.json
 W3S=/opt/web3signer/bin/web3signer               # on the instance; on your machine run web3signer
+# Web3Signer's client certificate, for enclave status and provision on the instance
+ENCLAVE_TLS=(--tls-keystore-file=/etc/web3signer/enclave-client.p12
+  --tls-keystore-password-file=/etc/web3signer/enclave-client.p12.password)
+# provision's options: the client certificate, and where it writes the enclave's TLS key
+PROVISION_TLS=("${ENCLAVE_TLS[@]}" --enclave-public-key-file=/var/lib/web3signer/enclave-public-key.pem)
 INSTANCE_ID=<instance id>
 ACCOUNT=<account id>
 export ADMIN_ARN=<ARN of the IAM role you use on your machine>   # manages the KMS key
@@ -148,6 +154,25 @@ a time.
      /var/lib/web3signer/keys
    sudo chown -R web3signer: /var/lib/web3signer
    ```
+
+5. Create Web3Signer's client certificate, which it presents to the enclave on every connection.
+   Its key never leaves the instance:
+
+   ```bash
+   openssl rand -hex 32 |
+     sudo install -m 0640 -o root -g web3signer /dev/stdin /etc/web3signer/enclave-client.p12.password
+   sudo keytool -genkeypair -alias client -keyalg EC -groupname secp256r1 -sigalg SHA256withECDSA \
+     -dname "CN=web3signer enclave client" -ext EKU=clientAuth -ext KU=digitalSignature \
+     -validity 3650 -storetype PKCS12 -keystore /etc/web3signer/enclave-client.p12 \
+     -storepass:file /etc/web3signer/enclave-client.p12.password
+   sudo chgrp web3signer /etc/web3signer/enclave-client.p12
+   sudo chmod 0640 /etc/web3signer/enclave-client.p12
+   ```
+
+   The certificate is valid for 10 years, and Web3Signer refuses to start with an expired one:
+   [replace it](#replace-the-client-certificate) before. With OpenSSL instead, make a self-signed
+   certificate with `openssl req -x509` and put it with its key into a keystore of its own with
+   `openssl pkcs12 -export`. The keystore must hold this one key only.
 
 Run Web3Signer directly on the host, not in a container: Docker's default seccomp profile does not
 allow vsock sockets.
@@ -303,20 +328,24 @@ KMS endpoint of `$AWS_REGION`, and your role's credentials from the AWS SDK defa
 
 ## 5. Start the enclave and check the key policy
 
-On the instance.
+On the instance. `provision` runs as `web3signer`, with Web3Signer's client certificate, and writes
+the enclave's TLS key to `/var/lib/web3signer/enclave-public-key.pem` for Web3Signer.
 
 1. Start the enclave and load the throwaway keys:
 
    ```bash
+   sudo install -m 0644 ~/check.bundle.json /etc/web3signer-enclave/
    nitro-cli run-enclave --enclave-name "$ENCLAVE_NAME" --eif-path "$EIF" \
      --cpu-count 2 --memory 1024 --enclave-cid 16
-   $W3S enclave provision --address=$ENCLAVE --bundle="$HOME/check.bundle.json"
-   $W3S enclave status    --address=$ENCLAVE --min-keys=100
+   sudo -u web3signer $W3S enclave provision --address=$ENCLAVE \
+     --bundle=/etc/web3signer-enclave/check.bundle.json "${PROVISION_TLS[@]}"
+   sudo -u web3signer $W3S enclave status --address=$ENCLAVE "${ENCLAVE_TLS[@]}" --min-keys=100
    ```
 
    `provision` takes the KMS key and its region from the bundle. Before it asks KMS for the data
    key, it checks that the instance role cannot open the data key without an enclave, and stops if
-   it can. It is additive: running it again reports the keys as duplicates.
+   it can. It also checks that the enclave's attestation document carries the TLS key of its
+   connection. It is additive: running it again reports the keys as duplicates.
 
 2. Check that an enclave in debug mode gets nothing. A debug enclave has a console, so it must
    never receive keys:
@@ -325,7 +354,8 @@ On the instance.
    nitro-cli terminate-enclave --enclave-name "$ENCLAVE_NAME"
    nitro-cli run-enclave --enclave-name "$ENCLAVE_NAME" --eif-path "$EIF" \
      --cpu-count 2 --memory 1024 --enclave-cid 16 --debug-mode
-   $W3S enclave provision --address=$ENCLAVE --bundle="$HOME/check.bundle.json"
+   sudo -u web3signer $W3S enclave provision --address=$ENCLAVE \
+     --bundle=/etc/web3signer-enclave/check.bundle.json "${PROVISION_TLS[@]}"
    nitro-cli terminate-enclave --enclave-name "$ENCLAVE_NAME"
    ```
 
@@ -338,7 +368,8 @@ On the instance.
 **Before you go on:**
 
 - [ ] The debug enclave was refused.
-- [ ] `$W3S enclave status --address=$ENCLAVE --min-keys=100` passes.
+- [ ] `sudo -u web3signer $W3S enclave status --address=$ENCLAVE "${ENCLAVE_TLS[@]}" --min-keys=100`
+  passes.
 
 ## 6. Configure and start Web3Signer
 
@@ -365,7 +396,8 @@ On the instance.
        sudo install -m 0644 /dev/stdin /etc/web3signer/rds-global-bundle.pem
      ```
 
-   - `eth2.Xenclave-signer-enabled` and `eth2.Xenclave-signer-address` are the enclave options.
+   - The `eth2.Xenclave-signer-*` lines are the enclave options: its address, Web3Signer's client
+     certificate from step 1, and the file with the enclave's TLS key, which `provision` writes.
      Everything else is ordinary Web3Signer configuration: set `eth2.network`, and for a validator
      client on another host, `http-listen-host`, `http-host-allowlist` and TLS.
    - `key-config-path` points at an empty directory. Remove each key's local copy once it is
@@ -405,9 +437,10 @@ On the instance.
 
 ## 7. Run as services
 
-On the instance. `run-enclave.sh` starts the enclave, provisions it from `$BUNDLE` and stays in the
-foreground while the enclave runs. `web3signer-enclave.service` runs it, and restarts the whole
-sequence when the enclave stops. `web3signer.service` starts Web3Signer once the enclave holds keys.
+On the instance. `run-enclave.sh` starts the enclave, provisions it from `$BUNDLE` with Web3Signer's
+client certificate and stays in the foreground while the enclave runs. `web3signer-enclave.service`
+runs it, and restarts the whole sequence when the enclave stops. `web3signer.service` starts
+Web3Signer once the enclave holds keys.
 
 1. Stop the enclave you started by hand. The units run as `web3signer`, which cannot stop another
    user's enclave:
@@ -439,7 +472,9 @@ What happens next:
 
 - **On a reboot**, the enclave is started and provisioned before Web3Signer starts.
 - **When the enclave stops**, a new one is started and provisioned about 15 to 20 s later.
-  Web3Signer keeps running; signing answers 503 `Signer unavailable` until the keys are back.
+  Web3Signer keeps running; signing answers 503 `Signer unavailable` until the keys are back. The
+  new enclave has a new TLS key: `provision` writes it, and Web3Signer reads it at its next
+  connection.
 - **An enclave stuck on a request is replaced**: the signer stops itself when a request runs longer
   than 30 s (5 min for `LOAD_KEYS`). It says why only on the enclave's console, which only a debug
   enclave has. The host logs no more than `enclave <name> is no longer running`, as when the signer
@@ -456,7 +491,8 @@ What happens next:
 - [ ] `curl -s http://127.0.0.1:9000/api/v1/eth2/publicKeys | jq length` prints the number of your
   keys, not 100.
 - [ ] `curl -s http://127.0.0.1:9000/healthcheck | jq .status` prints `"UP"`.
-- [ ] You can delete `check.bundle.json` from the instance.
+- [ ] You can delete `check.bundle.json` from your home directory and from
+  `/etc/web3signer-enclave`.
 
 ## Operate
 
@@ -468,7 +504,8 @@ What happens next:
 
    ```bash
    sudo install -m 0644 ~/keys.bundle.json "$BUNDLE"
-   $W3S enclave provision --address=$ENCLAVE --bundle="$BUNDLE"    # to add keys
+   sudo -u web3signer $W3S enclave provision --address=$ENCLAVE --bundle="$BUNDLE" \
+     "${PROVISION_TLS[@]}"                                       # to add keys
    sudo systemctl restart web3signer-enclave                       # to remove keys
    ```
 
@@ -501,6 +538,23 @@ zero genesis validators root, whatever the request carries. The enclave signs wi
 version it is sent, and does not check the fee recipients in validator registrations and proposer
 preferences yet.
 
+### Replace the client certificate
+
+Do it before the certificate expires: Web3Signer refuses to start with an expired certificate.
+
+1. On the instance, move the old keystore aside and create a new one as in step 1, item 5:
+
+   ```bash
+   sudo mv /etc/web3signer/enclave-client.p12 /etc/web3signer/enclave-client.p12.old
+   ```
+
+2. Restart Web3Signer, which reads its keystore only when it starts, then delete the old keystore:
+
+   ```bash
+   sudo systemctl restart web3signer
+   sudo rm /etc/web3signer/enclave-client.p12.old
+   ```
+
 ### Switch to a new enclave image
 
 Allow the old and the new PCR0 while you switch, so that an enclave restart never leaves you without
@@ -532,7 +586,8 @@ keys. The bundle stays valid.
    ```bash
    sudo install -m 0644 ~/web3signer-enclave-new.eif "$EIF"
    sudo systemctl restart web3signer-enclave
-   $W3S enclave status --address=$ENCLAVE --wait-seconds=60 --min-keys=<number of your keys>
+   sudo -u web3signer $W3S enclave status --address=$ENCLAVE "${ENCLAVE_TLS[@]}" \
+     --wait-seconds=60 --min-keys=<number of your keys>
    ```
 
    To go back before step 4, `sudo cp "$EIF.old" "$EIF"` and restart again.
@@ -609,8 +664,9 @@ enclave: switch to the same release's enclave image, as above.
 
 ### Monitor
 
-- `$W3S enclave status --address=$ENCLAVE --min-keys=<number of your keys>` exits
-  non-zero when the enclave is unreachable or holds fewer keys.
+- `sudo -u web3signer $W3S enclave status --address=$ENCLAVE "${ENCLAVE_TLS[@]}" --min-keys=<number of your keys>`
+  exits non-zero when the enclave is unreachable or holds fewer keys. It accepts any enclave key, so it can succeed while Web3Signer's health check is DOWN, for
+  example before `provision` has written the new enclave's TLS key.
 - `/healthcheck` has an `enclave-signer` check with the enclave's `keys`, `boot-id` and
   `loaded-signers`. It is UP when the enclave answers, holds keys, and `loaded-signers` is `CURRENT`
   or `KEYS_ADDED`. It is DOWN otherwise, and `/healthcheck` then answers 503. That includes about
@@ -626,6 +682,7 @@ enclave: switch to the same release's enclave image, as above.
 |---|---|---|
 | `run-enclave` fails with a memory error (E26, E27) | Not enough memory reserved, or memory fragmented | Raise `memory_mib` in `allocator.yaml`, `sudo systemctl restart nitro-enclaves-allocator`. It works best soon after boot |
 | The enclave vanishes from `describe-enclaves` seconds after start | The signer exited | Read its console in a [debug enclave](DESIGN.md#debugging-with-a-debug-enclave) and report the output |
+| The enclave restarts by itself while Web3Signer runs | A request ran longer than 30 s (5 min for loading keys), the signer ran out of memory or its accept loop failed: the signer halts, and the unit starts and provisions a new enclave | Nothing, if the keys come back. If it repeats, read the console of a [debug enclave](DESIGN.md#debugging-with-a-debug-enclave) and report the output |
 | `run-enclave` fails with E29, "no CPUs are available in the pool" | Another enclave holds the vCPUs, for example one started by hand | `nitro-cli describe-enclaves`, then terminate it as the user that started it |
 | `terminate-enclave` fails with E39 | The enclave was started by another user | `sudo -u <user> nitro-cli terminate-enclave --enclave-name <name>` |
 | `nitro-cli` fails with a permission error under systemd | The service user is not in group `ne`, or cannot write `/var/log/nitro_enclaves` | Check `id web3signer`. As a fallback run `web3signer-enclave.service` as root |
@@ -633,6 +690,7 @@ enclave: switch to the same release's enclave image, as above.
 | `provision` stops with `EVIDENCE_FAILED` | The enclave could not obtain an attestation document; the text after the result says why | Run `provision` against a [debug enclave](DESIGN.md#debugging-with-a-debug-enclave) and report its console output |
 | `provision` fails with `RESOURCE_UNAVAILABLE (another GET_EVIDENCE is running ...)` | Something else asked the enclave for evidence at the same moment: another `provision` of the same enclave, or a process on the instance that is not yours. The enclave answers one evidence request at a time | Run `provision` again. If nothing else of yours provisions this enclave, find out what else on the instance connects to it |
 | `provision` fails with `The enclave's attestation document does not carry this provisioning's nonce` | What answers at `--address` is not the enclave answering this request: a wrong CID or port, or a `tcp:` address that reaches somewhere else, handed back evidence made for an earlier request. The enclave answers each connection with its own release key and that request's nonce | Nothing was asked of KMS. Check what `--address` reaches: `nitro-cli describe-enclaves` shows the enclave's CID |
+| `provision` fails with `The enclave's TLS key is not the key in its attestation document` | What answers at `--address` is not the attested enclave: something between the instance and the enclave answered the connection | KMS released no data key. Check what `--address` reaches |
 | `provision` fails with `Cannot read the attestation document` | The evidence is not an attestation document as AWS specifies it; the message names the byte and, where there is one, the field | Report the message and the enclave's version (`enclave status`) |
 | `provision` fails with `KMS refused to release the data key to the enclave` | The policy's PCR0 differs from the enclave's (debug mode, or a rebuilt image), its PCR4 names another instance, or a role ARN is wrong | Compare the policy with `nitro-cli describe-enclaves`; `Flags` `DEBUG_MODE` means KMS saw zeros, whatever PCR0 it shows. CloudTrail's `Decrypt` event records what KMS saw in `attestationDocumentEnclaveImageDigest` (base64, not hex) ([reference](https://docs.aws.amazon.com/kms/latest/developerguide/ct-nitro-enclave.html)) |
 | `provision` aborts on the policy check | The instance role can decrypt or re-encrypt the data key without an enclave, or create a grant on the key, or the key is multi-Region | Remove every other statement that allows the instance role `kms:Decrypt`, `kms:ReEncrypt*` or `kms:CreateGrant`. Seal under a single-Region key |
@@ -640,6 +698,9 @@ enclave: switch to the same release's enclave image, as above.
 | `provision` fails with `The enclave loaded no key and rejected <n>` | The entries do not match the bundle's data key, for example entries copied in from another bundle. The enclave opens every entry, also those of keys it already holds, so this shows when the keys are provisioned again too | Seal the keys again into one bundle |
 | `provision` fails with `Provisioning incomplete: <l> loaded, <d> duplicates, <r> rejected of <n>` | Some entries did not open or do not match their public key: a damaged bundle. A key the enclave already holds counts as a duplicate only if its entry opens | Seal the keys again and run `provision` with the new bundle |
 | Signing answers 500 and Web3Signer logs `SIGNING_ROOT_MISMATCH` | Web3Signer and the enclave computed different signing roots | Check the request. If it is correct, report it |
+| `provision`, `enclave status` or Web3Signer fails with `TLS keystore <file> holds <n> private keys with an X.509 certificate chain (<aliases>)` | The keystore holds more keys than the client's. The enclave does not say which certificate it wants, so the client could present any of them | Keep only the client key: `keytool -delete -alias <alias> -keystore <file>` for each other one |
+| `provision`, `enclave status` or Web3Signer fails with `TLS keystore <file>: the client certificate is not valid now (valid … to …)` | The client certificate has expired, or is not valid yet | [Replace the client certificate](#replace-the-client-certificate) |
+| Web3Signer logs `provision the enclave first` or `TLS key differs from` | The enclave has not been provisioned since it started | Wait for `web3signer-enclave.service`, or run `provision` as in [Add or remove keys](#add-or-remove-keys) |
 | `seal` fails with `The security token included in the request is expired` | The IAM Identity Center session expired | `aws sso login --profile <profile>` |
 | Blocks and attestations answer 412, and Web3Signer logs `Signing attempted for disabled validator` | The key left the enclave while Web3Signer ran | Enable it again ([how](#add-or-remove-keys)) |
 | Signing answers 503 `Signer unavailable` | The enclave is down or restarting. Web3Signer logs `Failed request: <url> (503): Signer unavailable: <cause>` | Wait for `web3signer-enclave.service`. Web3Signer needs no restart |
@@ -657,6 +718,9 @@ Hidden; `web3signer eth2 Xhelp` lists them. In the configuration file they take 
 | `--Xenclave-signer-address=<ADDRESS>` | | `vsock:<cid>:<port>` or `tcp:<host>:<port>` |
 | `--Xenclave-signer-max-connections=<INTEGER>` | `32` | Largest number of connections to the enclave signer, opened on demand. One is kept for the health check, so 2 to 63 |
 | `--Xenclave-signer-request-timeout-ms=<MILLISECONDS>` | `2000` | How long a request waits for a free connection, and the timeout of each connect, write and read. One request can take several times this |
+| `--Xenclave-signer-tls-keystore-file=<FILE>` | | PKCS#12 or JKS keystore with Web3Signer's client certificate. Required with the enclave signer |
+| `--Xenclave-signer-tls-keystore-password-file=<FILE>` | | File whose first line is the keystore's password. Required with the enclave signer |
+| `--Xenclave-signer-public-key-file=<FILE>` | | File with the enclave's TLS public key, written by `enclave provision`; read again for every new connection. Required with the enclave signer |
 
 The `web3signer enclave` subcommands `seal`, `provision` and `status` describe their options with
 `web3signer enclave <subcommand> --help`.

@@ -26,11 +26,16 @@ import tech.pegasys.web3signer.enclave.protocol.UnsupportedSignTypeException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki.Identity;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.security.SecureRandom;
+import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -45,6 +50,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -54,7 +61,10 @@ import org.apache.tuweni.bytes.Bytes32;
  * GET_PUBLIC_KEYS} and the typed signing requests with Teku BLS. It checks the signing root like
  * the real signer. Keys are added with {@link #load}, without provisioning. Not initialized until
  * the first load, like a signer that has just started. Like the real signer, it closes any
- * connection past {@link Protocol#MAX_CONNECTIONS}.
+ * connection past {@link Protocol#MAX_CONNECTIONS}, and speaks TLS with {@link
+ * TestChannelPki#enclave()}'s key, which {@link TestChannelPki#clientContext()} pins, unless {@link
+ * #presentEnclaveIdentity} gives it another. Like the real signer, it requires a client
+ * certificate, and admits any.
  */
 public final class FakeEnclaveSigner implements AutoCloseable {
   private static final Bytes4 RANDAO_DOMAIN = Bytes4.fromHexString("0x02000000");
@@ -77,6 +87,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
   private final Semaphore heldSigns = new Semaphore(0);
   private final AtomicReference<Runnable> beforeStatusAnswer = new AtomicReference<>();
   private final AtomicReference<Runnable> afterStatusAnswer = new AtomicReference<>();
+  private volatile SSLContext tls = tls(TestChannelPki.shared().enclave());
 
   public FakeEnclaveSigner() {
     try {
@@ -85,6 +96,23 @@ public final class FakeEnclaveSigner implements AutoCloseable {
       throw new UncheckedIOException(e);
     }
     acceptThread = Thread.ofPlatform().daemon(true).start(this::acceptLoop);
+  }
+
+  private static SSLContext tls(final Identity enclave) {
+    return Tls.context(
+        TestChannelPki.keyManagers(enclave),
+        Tls.clientTrust(
+            chain -> {
+              if (chain == null || chain.length == 0) {
+                throw new CertificateException("no client certificate");
+              }
+            }),
+        null);
+  }
+
+  /** Presents {@code enclave}'s key from the next connection on, as an enclave that restarted. */
+  public void presentEnclaveIdentity(final Identity enclave) {
+    tls = tls(enclave);
   }
 
   private static byte[] newBootId() {
@@ -246,8 +274,14 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     }
   }
 
-  private void serve(final Connection connection) {
-    try (connection) {
+  /**
+   * Like the real signer, every connection is TLS with a client certificate, and {@link
+   * #connections} holds the raw connections.
+   */
+  private void serve(final Connection raw) {
+    try (raw) {
+      final SSLEngine engine = Tls.serverEngine(tls);
+      final Connection connection = TlsConnection.handshake(raw, engine);
       while (true) {
         final Frame request = Frames.readRequest(connection);
         final Frame answer = answer(request);
@@ -263,7 +297,7 @@ public final class FakeEnclaveSigner implements AutoCloseable {
     } catch (final IOException e) {
       // peer gone, or closed by close()
     } finally {
-      connections.remove(connection);
+      connections.remove(raw);
     }
   }
 

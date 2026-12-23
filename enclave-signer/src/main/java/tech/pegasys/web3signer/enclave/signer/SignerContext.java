@@ -13,6 +13,7 @@
 package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
+import tech.pegasys.web3signer.enclave.signer.channel.EnclaveChannel;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 
@@ -37,6 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *     Until then signing and GET_PUBLIC_KEYS answer NOT_INITIALIZED, so that a host can tell a
  *     restarted signer that has lost its keys from one that does not hold a key.
  * @param evidenceRunning true while a GET_EVIDENCE runs on any connection: one runs at a time
+ * @param channel the TLS key of this signer instance, which every connection's handshake presents
+ *     and GET_EVIDENCE binds into the evidence
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(
@@ -49,9 +52,10 @@ public record SignerContext(
     byte[] bootId,
     SecureRandom random,
     AtomicBoolean initialized,
-    AtomicBoolean evidenceRunning) {
+    AtomicBoolean evidenceRunning,
+    EnclaveChannel channel) {
 
-  /** A context with no keys, a new boot id and a new source of randomness. */
+  /** A context with no keys, a new boot id, a new TLS key and a new source of randomness. */
   public static SignerContext create(
       final Blst blst,
       final EvidenceProvider evidenceProvider,
@@ -71,6 +75,7 @@ public record SignerContext(
         bootId,
         random,
         new AtomicBoolean(),
-        new AtomicBoolean());
+        new AtomicBoolean(),
+        new EnclaveChannel(random));
   }
 }

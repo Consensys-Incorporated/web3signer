@@ -7,7 +7,7 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 | Package | Contents |
 |---|---|
 | `enclave.protocol` | The codec: `Frames`, `Messages` (SSZ bodies and their records), `Ssz`, `Protocol` constants, `UnsupportedProtocolVersionException`. The signing requests: `SignRequests`, `SignType`, `Containers` |
-| `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them |
+| `enclave.transport` | `EnclaveAddress`, `Connection`, `Listener`; TCP and vsock behind them; `Tls` and `TlsConnection`, TLS over any `Connection` |
 | `enclave.client` | `EnclaveClient`, `ProvisioningSession`, `EnclaveException`, `EnclaveUnavailableException`, `PartialLoadException` |
 
 ## Design
@@ -26,12 +26,11 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   signer signs the requests of one connection one after another. The client therefore sends one
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
-- **No secret travels in plaintext.** Requests carry public keys, the message or its object root,
-  and a signing root. Provisioning carries public evidence, a blob that KMS encrypted to a key
-  generated inside the enclave, and BLS keys sealed with AES-GCM. vsock does not leave the host, so
-  the link has no TLS. A process on the parent that can reach the socket can ask for signatures, but
-  only under eth2 domains. The enclave does not support Web3Signer's signing extension endpoint or
-  commit-boost. Slashing protection stays in Web3Signer.
+- **Every connection is TLS 1.3 with a client certificate**, from its first byte ([TLS](#tls)).
+  The host checks the enclave's TLS key against its attestation evidence, and Web3Signer accepts no
+  other key. The enclave admits any client certificate for now: a process on the parent that can
+  reach the socket can ask for signatures, but only under eth2 domains. The enclave does not support
+  Web3Signer's signing extension endpoint or commit-boost. Slashing protection stays in Web3Signer.
 - **The enclave computes the signing root.** A signing request carries the block header or
   attestation data, or for other message types its object root and type, not a root to sign
   blindly. The enclave builds the domain itself, computes the signing root, and signs only when it
@@ -48,9 +47,32 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
 vsock is used through the FFM API (`AF_VSOCK` on Linux), without native code of our own. `ECONNRESET`,
 `ENOTCONN` and a read of 0 bytes all mean that the peer is gone.
 
-TCP has no channel security. Platforms whose enclave is reached over a network (for example
-confidential VMs) need an authenticated channel, such as attested TLS, before TCP can carry
-production traffic.
+Both run TLS on top (see below); there is no plaintext mode.
+
+## TLS
+
+- **Parameters, both ends:** `TLSv1.3` only, `TLS_AES_256_GCM_SHA384`, named group `x25519`.
+  Session caches hold one session. No session is resumed: the hosts create their engines without
+  host and port, so they never offer a session again, and the enclave sends no session tickets, so
+  no client has one to offer. The enclave sets `jdk.tls.server.newSessionTicketCount=0` before its
+  first TLS use (the JDK reads it only then) and refuses to start if a client could still resume a
+  session. `TlsConnection` runs an `SSLEngine` over any `Connection`, since vsock is not a
+  `java.net.Socket`; a frame goes out as one TLS record where it fits.
+- **The enclave's key:** EC P-256, generated at every start, in a self-signed X.509 v3 certificate
+  `CN=web3signer enclave signer`. `GET_EVIDENCE` binds its DER SubjectPublicKeyInfo into the
+  evidence (on AWS Nitro, the attestation document's `user_data`). `web3signer enclave provision`
+  checks it against the attestation document before it asks KMS for the data key, KMS then
+  validates the document, and provision writes the key to a file that Web3Signer pins and reads
+  again at every handshake. Web3Signer's connections, including the health check's `STATUS`, accept
+  no other key. `web3signer enclave status` accepts any enclave key, so it can succeed while
+  Web3Signer's health check is DOWN. The dev platform has no attestation.
+- **Client certificates:** the enclave requires a client certificate on every connection, and JSSE
+  checks that the peer holds its key. It accepts any certificate.
+- **Handshake failures:** a peer that closes or resets the connection during the handshake gives a
+  `ConnectException`, which is worth trying again later (the signer drops connections past its
+  limit and while it restarts); a TLS alert or an untrusted key is permanent. A refused client
+  certificate shows as `The enclave signer does not accept this client certificate`; in TLS 1.3 it
+  can arrive with the first answer rather than in the handshake.
 
 ## Constants
 
@@ -419,10 +441,11 @@ DER SubjectPublicKeyInfo as `release_key`, with the platform's evidence that bin
 which is the whole request. Evidence is the platform's proof of what runs in the enclave (the IETF
 RATS term). Evidence types: `0` dev, `1` an AWS Nitro attestation document whose public key is the
 release key. A platform that produces no evidence answers `EVIDENCE_FAILED`. The host asks for a
-release only for evidence that carries the nonce it sent: it does not ask for the data key with
-evidence from an earlier request. The key release service never sees the nonce, so this binds the
-host, not someone who can call that service directly. Dev evidence proves nothing and is not
-checked.
+release only for evidence that carries the nonce it sent and binds the TLS key of this connection:
+it does not ask for the data key with evidence from an earlier request, or from an enclave other
+than the one at the end of the connection. The key release service never sees the nonce or the
+connection, so this binds the host, not someone who can call that service directly. Dev evidence
+proves nothing and is not checked.
 
 One `GET_EVIDENCE` runs at a time across all connections: one that arrives while another runs
 answers `RESOURCE_UNAVAILABLE` and changes nothing. A provisioning needs only one, and many at once
@@ -535,8 +558,8 @@ sequenceDiagram
   participant K as AWS KMS
   H->>E: GET_EVIDENCE(nonce)
   Note over E: new RSA-2048 release key
-  E-->>H: evidence type, release key, evidence (PCRs, release key, nonce)
-  Note over H: the evidence carries this nonce, or stop
+  E-->>H: evidence type, release key, evidence (PCRs, release key, nonce, TLS key)
+  Note over H: the evidence carries this nonce and this connection's TLS key, or stop
   H->>K: Decrypt(wrapped data key, Recipient = evidence)
   K-->>H: CiphertextForRecipient (CMS, encrypted to the release key)
   H->>E: UNWRAP_DEK(format 1, blob)

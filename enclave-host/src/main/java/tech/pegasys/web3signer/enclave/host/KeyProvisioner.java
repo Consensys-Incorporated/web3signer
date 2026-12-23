@@ -33,9 +33,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
- * the broker check that the evidence carries the nonce (where the provider's evidence can carry
- * one) and release the data key to the release key the evidence binds, unwrap the data key there,
- * load the sealed keys. Additive; never retried once the enclave answers.
+ * the broker check that the evidence carries the nonce and binds the TLS key of this connection
+ * (where the provider's evidence can carry them) and release the data key to the release key the
+ * evidence binds, unwrap the data key there, load the sealed keys, all on one connection. One
+ * release per provisioning; additive; never retried once the enclave answers.
  */
 public final class KeyProvisioner {
   private static final Duration RETRY_PAUSE = Duration.ofSeconds(1);
@@ -75,8 +76,13 @@ public final class KeyProvisioner {
    *
    * @param counts the counts added up over all {@code LOAD_KEYS} requests
    * @param enclaveKeyCount keys held by the enclave afterwards; empty when it did not say
+   * @param enclavePublicKey DER SubjectPublicKeyInfo of the enclave's TLS key, checked against its
+   *     evidence, for Web3Signer to pin
+   * @param bootId the boot id of the enclave signer that was provisioned, as STATUS reports it
    */
-  public record Result(KeyLoadCounts counts, OptionalLong enclaveKeyCount) {}
+  @SuppressWarnings("ArrayRecordComponent")
+  public record Result(
+      KeyLoadCounts counts, OptionalLong enclaveKeyCount, byte[] enclavePublicKey, String bootId) {}
 
   /** A provisioning session and the status the enclave answered when it was opened. */
   private record Connected(ProvisioningSession session, Status status) implements AutoCloseable {
@@ -116,9 +122,11 @@ public final class KeyProvisioner {
    * @throws IllegalArgumentException when the bundle, the enclave's platform or its evidence is not
    *     for this broker, or the evidence cannot be read
    * @throws IllegalStateException when the broker fails the key policy check or refuses the release
-   * @throws EnclaveHostException when the enclave cannot be reached, its evidence does not carry
-   *     this provisioning's nonce (where the provider's evidence can carry one), it refuses a step,
-   *     speaks another protocol version, or does not load every key
+   * @throws EnclaveHostException when the enclave cannot be reached (caused by an {@link
+   *     EnclaveUnavailableException}, permanent when the enclave refuses the client certificate),
+   *     its evidence does not carry this provisioning's nonce or bind this connection's TLS key
+   *     (where the provider's evidence can carry them), it refuses a step, speaks another protocol
+   *     version, or does not load every key
    */
   public Result provision(final KeyBundle bundle) {
     if (bundle.keys().isEmpty()) {
@@ -133,16 +141,24 @@ public final class KeyProvisioner {
         System.nanoTime() + Math.max(options.connectWait().toNanos(), MIN_WAIT.toNanos());
     try (Connected connected = connect(deadline)) {
       final ProvisioningSession session = connected.session();
-      broker.checkPlatform(connected.status().platform());
+      final Status status = connected.status();
+      broker.checkPlatform(status.platform());
+      final byte[] enclavePublicKey =
+          session
+              .enclavePublicKey()
+              .orElseThrow(
+                  () ->
+                      new EnclaveHostException(
+                          "Provisioning needs a TLS connection to the enclave"));
       final byte[] nonce = new byte[NONCE_SIZE];
       RANDOM.nextBytes(nonce);
       final Evidence evidence = session.evidence(nonce);
-      final byte[] blob = broker.release(bundle.dek(), evidence, nonce);
+      final byte[] blob = broker.release(bundle.dek(), evidence, nonce, enclavePublicKey);
       dumpReleaseBlob(blob);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
       checkCounts(counts, bundle.keys().size());
-      return new Result(counts, keyCount(session));
+      return new Result(counts, keyCount(session), enclavePublicKey, status.bootId());
     } catch (final PartialLoadException e) {
       throw new EnclaveHostException("Provisioning incomplete: " + e.getMessage(), e);
     } catch (final EnclaveException e) {
@@ -249,10 +265,10 @@ public final class KeyProvisioner {
 
   /**
    * Opens a session and asks for its status, since a proxy in front may accept before the enclave
-   * is up. The connect and the handshake, where the client runs one, together get only what is left
-   * of the wait in place of the client's longer limits, and so does this first status: the client
-   * ends a connect or handshake that takes longer, and the session a status that does; the retry
-   * loop then gives up or tries again.
+   * is up. The connect and the TLS handshake together get only what is left of the wait in place of
+   * the client's longer limits, and so does this first status: the client ends a connect or
+   * handshake that takes longer, and the session a status that does; the retry loop then gives up
+   * or tries again.
    */
   private Connected open(final long deadline) {
     final ProvisioningSession session =

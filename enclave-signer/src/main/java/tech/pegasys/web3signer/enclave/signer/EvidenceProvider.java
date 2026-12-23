@@ -19,13 +19,16 @@ public interface EvidenceProvider {
   int type();
 
   /**
-   * Returns evidence that binds {@code releaseKeySpki} and {@code nonce}.
+   * Returns evidence that binds {@code releaseKeySpki}, {@code channelKeySpki} and {@code nonce}.
    *
    * @param releaseKeySpki X.509 SubjectPublicKeyInfo of an RSA key the enclave just generated
+   * @param channelKeySpki X.509 SubjectPublicKeyInfo of the enclave's TLS key, which the host
+   *     compares with the key of its TLS connection
    * @param nonce caller nonce, at most 64 bytes, possibly empty
    * @throws EvidenceException when the platform cannot produce evidence
    */
-  byte[] evidence(byte[] releaseKeySpki, byte[] nonce) throws EvidenceException;
+  byte[] evidence(byte[] releaseKeySpki, byte[] channelKeySpki, byte[] nonce)
+      throws EvidenceException;
 
   /** The platform could not produce evidence. The message reaches the host: no secrets in it. */
   final class EvidenceException extends Exception {

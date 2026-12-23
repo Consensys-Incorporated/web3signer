@@ -27,18 +27,18 @@ import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import com.fasterxml.jackson.dataformat.cbor.CBORParser;
 
 /**
- * The {@code nonce} of an AWS Nitro attestation document, as AWS specifies it in
- * attestation_process.md of aws-nitro-enclaves-nsm-api: a COSE_Sign1 structure, tagged with 18 or
- * not, that is an array of the protected header ({@code bstr}), the unprotected header (a map), the
- * payload ({@code bstr}) and the signature ({@code bstr}). The payload is a map.
+ * The {@code nonce} and {@code user_data} of an AWS Nitro attestation document, as AWS specifies it
+ * in attestation_process.md of aws-nitro-enclaves-nsm-api: a COSE_Sign1 structure, tagged with 18
+ * or not, that is an array of the protected header ({@code bstr}), the unprotected header (a map),
+ * the payload ({@code bstr}) and the signature ({@code bstr}). The payload is a map.
  *
  * <p>Jackson's CBOR parser reads the structure in any encoding the specification allows: the Nitro
  * hypervisor, for one, writes the payload map with an indefinite length. Other fields, including
  * any that AWS adds, are skipped unread, tags in them included; on everything read, only the
- * COSE_Sign1 array may carry a tag, 18. The nonce must be a byte string; null, which the hypervisor
- * writes for an empty field although the specification forbids it, counts as absent, like a missing
- * field. A map with a duplicate key is refused, and items may nest at most {@value #MAX_DEPTH}
- * levels deep.
+ * COSE_Sign1 array may carry a tag, 18. The nonce and the user data must be byte strings; null,
+ * which the hypervisor writes for an empty field although the specification forbids it, counts as
+ * absent, like a missing field. A map with a duplicate key is refused, and items may nest at most
+ * {@value #MAX_DEPTH} levels deep.
  *
  * <p>The tag rule follows the specification's CDDL, in which a tagged byte string is not a {@code
  * bstr}. It is conformance, not a defence: inside the signed payload only AWS writes tags, and a
@@ -72,25 +72,32 @@ final class AttestationDocument {
           .build();
 
   private final byte[] nonce;
+  private final byte[] userData;
 
-  private AttestationDocument(final byte[] nonce) {
+  private AttestationDocument(final byte[] nonce, final byte[] userData) {
     this.nonce = nonce;
+    this.userData = userData;
   }
 
   /**
-   * Reads {@code nonce} from a COSE_Sign1 attestation document.
+   * Reads {@code nonce} and {@code user_data} from a COSE_Sign1 attestation document.
    *
    * @throws IllegalArgumentException when it is not such a document in CBOR; the message names the
    *     part, the byte offset and the field at fault
    */
   static AttestationDocument parse(final byte[] coseSign1) {
     final byte[] payload = read(coseSign1, DOCUMENT, AttestationDocument::payloadOf);
-    return new AttestationDocument(read(payload, PAYLOAD, AttestationDocument::nonceOf));
+    return read(payload, PAYLOAD, AttestationDocument::fieldsOf);
   }
 
   /** The nonce the document carries; empty when it carries none or null. */
   Optional<byte[]> nonce() {
     return Optional.ofNullable(nonce).map(byte[]::clone);
+  }
+
+  /** The user data the document carries; empty when it carries none or null. */
+  Optional<byte[]> userData() {
+    return Optional.ofNullable(userData).map(byte[]::clone);
   }
 
   private static byte[] payloadOf(final CBORParser document) throws IOException {
@@ -121,32 +128,34 @@ final class AttestationDocument {
     return payload;
   }
 
-  /** The nonce, or null when the payload carries none. */
-  private static byte[] nonceOf(final CBORParser payload) throws IOException {
+  private static AttestationDocument fieldsOf(final CBORParser payload) throws IOException {
     if (payload.nextToken() != JsonToken.START_OBJECT) {
       throw invalid(payload, PAYLOAD, "it is not a map");
     }
     requireUntagged(payload, PAYLOAD, "it");
     byte[] nonce = null;
+    byte[] userData = null;
     // a key that cannot be read belongs to no field yet: only an error in a value names its field
     while (payload.nextToken() == JsonToken.FIELD_NAME) {
       final String field = payload.currentName();
       requireUntagged(payload, PAYLOAD, "the key " + field);
       try {
-        if (field.equals("nonce")) {
-          nonce = byteString(payload, PAYLOAD, "nonce", true);
-        } else {
-          payload.nextToken();
-          payload.skipChildren();
-          // the parser reads a string lazily: read it now, while its field is known
-          payload.finishToken();
+        switch (field) {
+          case "nonce" -> nonce = byteString(payload, PAYLOAD, "nonce", true);
+          case "user_data" -> userData = byteString(payload, PAYLOAD, "user_data", true);
+          default -> {
+            payload.nextToken();
+            payload.skipChildren();
+            // the parser reads a string lazily: read it now, while its field is known
+            payload.finishToken();
+          }
         }
       } catch (final JsonProcessingException e) {
         throw invalid(PAYLOAD, e, payload, field);
       }
     }
     requireNoTagBeforeEnd(payload, PAYLOAD, "the map");
-    return nonce;
+    return new AttestationDocument(nonce, userData);
   }
 
   /**

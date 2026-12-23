@@ -31,6 +31,9 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.TestSignRequests;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
+import tech.pegasys.web3signer.enclave.transport.Tls;
+import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -49,6 +52,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import javax.net.ssl.SSLContext;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.AfterEach;
@@ -57,6 +61,7 @@ import org.junit.jupiter.api.Test;
 
 class ProvisioningTest {
   private static final Duration TIMEOUT = Duration.ofSeconds(30);
+  private static final TestChannelPki PKI = TestChannelPki.shared();
 
   private final ByteArrayOutputStream responses = new ByteArrayOutputStream();
   private InProcessEnclaveSigner signer;
@@ -65,10 +70,14 @@ class ProvisioningTest {
   @BeforeEach
   void start() {
     signer = new InProcessEnclaveSigner();
+    final SSLContext tls = PKI.clientContext(PKI.client());
     client =
         new EnclaveClient(
             (connectTimeout, ioTimeout) ->
-                new RecordingConnection(signer.address().connect(connectTimeout, ioTimeout)),
+                new RecordingConnection(
+                    TlsConnection.handshake(
+                        signer.address().connect(connectTimeout, ioTimeout),
+                        Tls.clientEngine(tls))),
             new EnclaveClient.Options(1, Duration.ofSeconds(30)));
   }
 
@@ -76,6 +85,13 @@ class ProvisioningTest {
   void stop() {
     client.close();
     signer.close();
+  }
+
+  /** A TLS connection to the signer that presents {@link TestChannelPki#client()}. */
+  private Connection connect() throws IOException {
+    return TlsConnection.handshake(
+        signer.address().connect(30_000, 30_000),
+        Tls.clientEngine(PKI.clientContext(PKI.client())));
   }
 
   private static byte[] secret(final BLSKeyPair key) {
@@ -192,7 +208,7 @@ class ProvisioningTest {
   @Test
   void aMalformedUnwrapUsesTheKey() throws IOException {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    try (Connection connection = signer.address().connect(30_000, 30_000)) {
+    try (Connection connection = connect()) {
       final Frame evidence =
           exchange(connection, 1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
       final byte[] spki = Messages.decodeEvidence(evidence.body()).releaseKey();
@@ -245,7 +261,8 @@ class ProvisioningTest {
     }
 
     @Override
-    public byte[] evidence(final byte[] releaseKeySpki, final byte[] nonce)
+    public byte[] evidence(
+        final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce)
         throws EvidenceException {
       final Failure failure = next.getAndSet(null);
       if (failure == Failure.PLATFORM_DOWN) {
@@ -262,7 +279,10 @@ class ProvisioningTest {
       final EvidenceProvider evidence, final Consumer<ProvisioningSession> test) {
     try (InProcessEnclaveSigner evidenceSigner = new InProcessEnclaveSigner(evidence);
         EnclaveClient evidenceClient =
-            EnclaveClient.create(evidenceSigner.address(), new EnclaveClient.Options(1, TIMEOUT));
+            EnclaveClient.create(
+                evidenceSigner.address(),
+                PKI.clientContext(PKI.client()),
+                new EnclaveClient.Options(1, TIMEOUT));
         ProvisioningSession session = evidenceClient.openProvisioningSession(TIMEOUT)) {
       test.accept(session);
     }
@@ -539,7 +559,7 @@ class ProvisioningTest {
   @Test
   void loadKeysValidatesItsBody() throws IOException {
     final byte[] dek = TestEnvelopes.randomBytes(32);
-    try (Connection connection = signer.address().connect(30_000, 30_000)) {
+    try (Connection connection = connect()) {
       final Frame evidence =
           exchange(connection, 1, Protocol.GET_EVIDENCE, Messages.encodeNonce(new byte[0]));
       final byte[] spki = Messages.decodeEvidence(evidence.body()).releaseKey();
@@ -684,5 +704,30 @@ class ProvisioningTest {
     public void close() {
       delegate.close();
     }
+  }
+
+  @Test
+  void theEvidenceBindsTheTlsKeyOfTheConnection() {
+    final AtomicReference<byte[]> channelKey = new AtomicReference<>();
+    final EvidenceProvider recording =
+        new EvidenceProvider() {
+          @Override
+          public int type() {
+            return Protocol.EVIDENCE_DEV;
+          }
+
+          @Override
+          public byte[] evidence(
+              final byte[] releaseKeySpki, final byte[] channelKeySpki, final byte[] nonce) {
+            channelKey.set(channelKeySpki.clone());
+            return releaseKeySpki.clone();
+          }
+        };
+    provisionWith(
+        recording,
+        session -> {
+          session.evidence(new byte[0]);
+          assertThat(channelKey.get()).isEqualTo(session.enclavePublicKey().orElseThrow());
+        });
   }
 }

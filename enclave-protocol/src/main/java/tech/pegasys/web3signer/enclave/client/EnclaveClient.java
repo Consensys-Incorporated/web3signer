@@ -156,11 +156,6 @@ public final class EnclaveClient implements Closeable {
     this.permits = new Semaphore(options.connections(), true);
   }
 
-  /** A client whose connections are plain TCP or vsock to {@code address}, without TLS. */
-  public static EnclaveClient create(final EnclaveAddress address, final Options options) {
-    return new EnclaveClient(address::connect, options);
-  }
-
   /**
    * A client whose connections are TLS over {@code address}, with the certificate and the trust
    * that {@code tls} carries. A failed handshake fails the connect: transient when the signer
