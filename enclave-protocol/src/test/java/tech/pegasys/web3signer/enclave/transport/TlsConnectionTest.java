@@ -26,6 +26,7 @@ import java.net.SocketTimeoutException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
@@ -380,7 +381,7 @@ class TlsConnectionTest {
       assertThatThrownBy(() -> client.write(new byte[1], 0, 1))
           .isInstanceOf(CertificateRefusedException.class)
           .hasMessageContaining("certificate_unknown")
-          .satisfies(e -> assertThat(e.getCause().getSuppressed()).contains(brokenPipe));
+          .satisfies(e -> assertThat(e.getSuppressed()).contains(brokenPipe));
       assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
           .isInstanceOf(CertificateRefusedException.class);
     }
@@ -398,14 +399,32 @@ class TlsConnectionTest {
   }
 
   @Test
-  void aWriteTimeoutDoesNotWaitForWhatThePeerSent() throws Exception {
+  void aWriteThatThePeerCutShortIgnoresTheDataItSentBeforeClosing() throws Exception {
     final ObservedConnection raw = new ObservedConnection(connectRaw());
     try (Pair pair = connect(PKI.clientContext(), raw)) {
-      final SocketTimeoutException timeout = new SocketTimeoutException("Write timed out");
-      raw.writeFailure = timeout;
-      final CountDownLatch reading = raw.signalNextRead();
-      assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(timeout);
-      assertThat(reading.getCount()).isOne();
+      // more than the application buffer holds: three full records
+      pair.server().write(new byte[3 * 16_384], 0, 3 * 16_384);
+      pair.server().close();
+      final SocketException brokenPipe = new SocketException("Broken pipe");
+      raw.writeFailure = brokenPipe;
+      assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(brokenPipe);
+    }
+  }
+
+  @Test
+  void aWriteFailureThatDoesNotSayThePeerClosedReadsNothing() throws Exception {
+    for (final IOException failure :
+        List.of(
+            new SocketTimeoutException("Write timed out"),
+            new IOException("write failed: ENOBUFS (no buffer space available), errno 105"))) {
+      final ObservedConnection raw = new ObservedConnection(connectRaw());
+      try (Pair pair = connect(PKI.clientContext(), raw)) {
+        raw.writeFailure = failure;
+        final CountDownLatch reading = raw.signalNextRead();
+        // the peer is still there and sends nothing: a read would wait for the read timeout
+        assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(failure);
+        assertThat(reading.getCount()).isOne();
+      }
     }
   }
 

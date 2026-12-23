@@ -184,21 +184,25 @@ public final class ProvisioningSession implements Closeable {
   private <T> T send(
       final int opcode, final byte[] body, final Duration timeout, final BodyDecoder<T> decoder) {
     final Deadline deadline = Deadline.start(timeout, () -> client.closeConnection(connection));
+    T answer = null;
+    EnclaveUnavailableException failure = null;
+    final boolean inTime;
     try {
-      final T answer = exchange(opcode, body, decoder);
-      if (deadline.finish()) {
-        return answer;
-      }
-      // the deadline closed the connection just after the answer came in
+      answer = exchange(opcode, body, decoder);
     } catch (final EnclaveUnavailableException e) {
-      if (deadline.finish()) {
-        throw e;
-      }
-      // the deadline closed the connection: the signer was slow, the connection did not drop
+      failure = e;
     } finally {
-      // a refusal is an answer too: the deadline must not close the session now
-      deadline.finish();
+      // also on a refusal, which is an answer: the deadline must not close the session now
+      inTime = deadline.finish();
     }
+    if (inTime) {
+      if (failure != null) {
+        throw failure;
+      }
+      return answer;
+    }
+    // the deadline closed the connection: the signer was slow, the connection did not drop, or the
+    // answer came in just as the deadline ran
     throw new EnclaveUnavailableException(
         "The enclave did not answer "
             + Protocol.opcodeName(opcode)

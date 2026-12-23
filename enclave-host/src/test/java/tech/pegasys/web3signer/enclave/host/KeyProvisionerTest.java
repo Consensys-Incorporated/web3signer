@@ -383,10 +383,11 @@ class KeyProvisionerTest {
               throw new ConnectException("Connection refused");
             },
             EnclaveClient.Options.DEFAULT)) {
-      // ends 300 ms into the third pause between attempts, so there is no fourth attempt
+      // after the third attempt less of the wait is left than an attempt needs, so there is no
+      // fourth
       final KeyProvisioner.Options shortWait =
           new KeyProvisioner.Options(
-              Duration.ofMillis(2300), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+              Duration.ofMillis(2200), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
       assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, shortWait).provision(bundle))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessageStartingWith("Enclave connection failed: ");
@@ -408,11 +409,12 @@ class KeyProvisionerTest {
       final long start = System.nanoTime();
       assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, OPTIONS).provision(bundle))
           .isInstanceOf(EnclaveHostException.class);
+      // the last attempt starts early enough to get its share of the wait
       assertThat(Duration.ofNanos(System.nanoTime() - start))
-          .isBetween(Duration.ofMillis(1900), Duration.ofMillis(2900));
+          .isBetween(Duration.ofMillis(1600), Duration.ofMillis(2100));
     }
-    // one attempt per second of the 2 s minimum wait
-    assertThat(connects.get()).isBetween(2, 3);
+    // at 0 s, 1 s and 1.75 s of the 2 s minimum wait
+    assertThat(connects).hasValue(3);
   }
 
   @Test

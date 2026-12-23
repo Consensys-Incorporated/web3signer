@@ -275,30 +275,37 @@ public final class EnclaveClient implements Closeable {
   }
 
   /**
-   * Opens a provisioning session on a connection of its own, whose handshake must be over within
-   * {@code handshakeTimeout} of the connect, however long the response timeout: a caller's deadline
-   * then holds against a signer that accepts and goes silent.
+   * Opens a provisioning session on a connection of its own, whose connect and handshake must be
+   * over within {@code openTimeout}, however long the connect and the response timeouts: a caller's
+   * deadline then holds against an address that drops packets and a signer that accepts and goes
+   * silent.
    *
    * @param responseTimeout how long each read of a response may take; sized for {@code LOAD_KEYS},
    *     which has no other limit
    * @param requestTimeout how long any other request may take, or {@code responseTimeout} if that
    *     is shorter; a later answer closes the session
-   * @param handshakeTimeout how long the handshake may take in all
+   * @param openTimeout how long the connect and the handshake may take in all
    * @throws IllegalArgumentException when a timeout is under 1 ms or over {@link Integer#MAX_VALUE}
    *     ms
    * @throws EnclaveUnavailableException when the client is closed, the connect fails, or the
    *     handshake is not over in time
    */
   public ProvisioningSession openProvisioningSession(
-      final Duration responseTimeout,
-      final Duration requestTimeout,
-      final Duration handshakeTimeout) {
+      final Duration responseTimeout, final Duration requestTimeout, final Duration openTimeout) {
     final int millis = timeoutMillis(responseTimeout, "provisioning timeout");
     timeoutMillis(requestTimeout, "provisioning request timeout");
-    timeoutMillis(handshakeTimeout, "handshake timeout");
+    final int openMillis = timeoutMillis(openTimeout, "open timeout");
     requireOpen();
+    final long start = System.nanoTime();
+    final Connection raw = rawConnect(Math.min(options.connectTimeoutMillis(), openMillis), millis);
+    // the handshake gets what the connect left, at least the 1 ms a handshake timeout takes
+    final Duration left =
+        Duration.ofNanos(
+            Math.max(
+                openTimeout.toNanos() - (System.nanoTime() - start),
+                TimeUnit.MILLISECONDS.toNanos(1)));
     return new ProvisioningSession(
-        this, connect(millis, handshakeTimeout), shorter(requestTimeout, responseTimeout));
+        this, handshake(raw, millis, left, openTimeout), shorter(requestTimeout, responseTimeout));
   }
 
   private static Duration shorter(final Duration a, final Duration b) {
@@ -413,18 +420,23 @@ public final class EnclaveClient implements Closeable {
    *     EnclaveUnavailableException#isPermanent() permanent} unless trying again later can help
    */
   private Connection connect(final int ioTimeoutMillis, final Duration handshakeTimeout) {
+    final Connection raw = rawConnect(options.connectTimeoutMillis(), ioTimeoutMillis);
+    return handshake(raw, ioTimeoutMillis, handshakeTimeout, handshakeTimeout);
+  }
+
+  /**
+   * Connects, and registers the connection, so that {@link #close()} ends a handshake that hangs.
+   */
+  private Connection rawConnect(final int connectTimeoutMillis, final int ioTimeoutMillis) {
     final Connection raw;
     try {
-      raw = connector.connect(options.connectTimeoutMillis(), ioTimeoutMillis);
+      raw = connector.connect(connectTimeoutMillis, ioTimeoutMillis);
     } catch (final SocketTimeoutException e) {
       // named here: the request timeout that unavailable() reports can be another one
       throw closed
           ? closedFailure()
           : new EnclaveUnavailableException(
-              "Could not connect to the enclave signer within "
-                  + options.connectTimeoutMillis()
-                  + " ms",
-              e);
+              "Could not connect to the enclave signer within " + connectTimeoutMillis + " ms", e);
     } catch (final IOException e) {
       // the failure of a connect says whether trying again can help
       throw closed
@@ -432,19 +444,21 @@ public final class EnclaveClient implements Closeable {
           : new EnclaveUnavailableException(
               "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
     }
-    registerConnection(raw);
-    final Connection connection = handshake(raw, ioTimeoutMillis, handshakeTimeout);
-    // the handshake's connection, which may be raw itself, takes the place of raw
-    open.remove(raw);
-    return registerConnection(connection);
+    return registerConnection(raw);
   }
 
   /**
    * Runs the handshake on {@code raw}, which is closed when the handshake fails or is not over
-   * within {@code handshakeTimeout}.
+   * within {@code handshakeTimeout}. The handshake's connection, which may be raw itself, takes the
+   * place of raw among the open connections.
+   *
+   * @param limit the caller's limit that a late handshake failed, for the message
    */
   private Connection handshake(
-      final Connection raw, final int ioTimeoutMillis, final Duration handshakeTimeout) {
+      final Connection raw,
+      final int ioTimeoutMillis,
+      final Duration handshakeTimeout,
+      final Duration limit) {
     final Deadline deadline = Deadline.start(handshakeTimeout, raw::close);
     Connection connection = null;
     IOException failure = null;
@@ -455,7 +469,8 @@ public final class EnclaveClient implements Closeable {
     }
     final boolean inTime = deadline.finish();
     if (inTime && failure == null) {
-      return connection;
+      open.remove(raw);
+      return registerConnection(connection);
     }
     closeConnection(raw);
     if (closed) {
@@ -463,9 +478,7 @@ public final class EnclaveClient implements Closeable {
     }
     if (!inTime) {
       throw new EnclaveUnavailableException(
-          "Enclave signer did not complete the TLS handshake within "
-              + handshakeTimeout.toMillis()
-              + " ms",
+          "Enclave signer did not complete the TLS handshake within " + limit.toMillis() + " ms",
           failure);
     }
     // a closed connection may work later; a TLS alert or an untrusted enclave key will not

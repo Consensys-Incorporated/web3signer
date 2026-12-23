@@ -15,7 +15,6 @@ package tech.pegasys.web3signer.enclave.transport;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketException;
-import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.Set;
@@ -132,8 +131,9 @@ public final class TlsConnection implements Connection {
         status = result.getHandshakeStatus();
       }
     } catch (final SSLException e) {
-      sendPendingAlert(e);
-      throw classified(e);
+      final SSLException reported = classified(e);
+      sendPendingAlert(reported);
+      throw reported;
     }
   }
 
@@ -175,17 +175,17 @@ public final class TlsConnection implements Connection {
   /** Remembers a TLS failure for later reads and writes, and sends the engine's alert. */
   private SSLException failed(final SSLException e) {
     failure = classified(e);
-    sendPendingAlert(e);
+    sendPendingAlert(failure);
     return failure;
   }
 
   /** After a TLS failure the engine is closed for good: a read would see a clean end of stream. */
   private void checkNotFailed() throws SSLException {
-    if (failure instanceof CertificateRefusedException) {
-      throw new CertificateRefusedException("The TLS connection failed earlier", failure);
-    }
     if (failure != null) {
-      throw new SSLException("The TLS connection failed earlier", failure);
+      final String message = "The TLS connection failed earlier";
+      throw failure instanceof CertificateRefusedException
+          ? new CertificateRefusedException(message, failure)
+          : new SSLException(message, failure);
     }
   }
 
@@ -257,12 +257,17 @@ public final class TlsConnection implements Connection {
       }
     } catch (final SSLException e) {
       throw failed(e);
-    } catch (final SocketTimeoutException e) {
-      // the peer is there but does not read: reading what it sent could take another timeout
-      throw e;
     } catch (final IOException e) {
-      throw alertOr(e);
+      // only a peer that has closed has sent all it will: reading that cannot block
+      throw saysPeerClosed(e) ? alertOr(e) : e;
     }
+  }
+
+  /** Whether a failed write says that the peer has closed the connection. */
+  private static boolean saysPeerClosed(final IOException writeFailure) {
+    return writeFailure instanceof Vsock.ErrnoException vsock
+        ? Vsock.peerClosed(vsock.errno())
+        : writeFailure instanceof SocketException;
   }
 
   /**
@@ -274,6 +279,8 @@ public final class TlsConnection implements Connection {
     try {
       SSLEngineResult result;
       do {
+        // the connection is over: what the peer sent before its alert is of no use
+        appIn.position(appIn.limit());
         result = unwrap();
         if (result != null && result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
           runDelegatedTasks();
@@ -282,8 +289,9 @@ public final class TlsConnection implements Connection {
           && result.getStatus() != SSLEngineResult.Status.CLOSED
           && result.bytesConsumed() > 0);
     } catch (final SSLException alert) {
-      alert.addSuppressed(writeFailure);
-      return failed(alert);
+      final SSLException reported = failed(alert);
+      reported.addSuppressed(writeFailure);
+      return reported;
     } catch (final IOException e) {
       writeFailure.addSuppressed(e);
     }

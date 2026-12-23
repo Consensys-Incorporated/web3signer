@@ -1729,6 +1729,38 @@ class EnclaveClientTest {
     assertThat(server.received).isEmpty();
   }
 
+  @Test
+  void theConnectAndTheHandshakeOfAProvisioningSessionShareItsOpenTimeout() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final EnclaveAddress silent = silentBeforeTls();
+    final AtomicInteger connectTimeout = new AtomicInteger();
+    // a slow connect, then a signer that never answers the handshake
+    final EnclaveClient client =
+        new EnclaveClient(
+            (connectMillis, ioMillis) -> {
+              connectTimeout.set(connectMillis);
+              try {
+                Thread.sleep(300);
+              } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              return silent.connect(connectMillis, ioMillis);
+            },
+            raw -> TlsConnection.handshake(raw, Tls.clientEngine(pki.clientContext(pki.client()))),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5), Duration.ofSeconds(5)));
+    resources.add(client);
+    final long start = System.nanoTime();
+    assertThatThrownBy(
+            () ->
+                client.openProvisioningSession(
+                    PROVISIONING_TIMEOUT, Duration.ofSeconds(5), Duration.ofMillis(500)))
+        .isInstanceOf(EnclaveUnavailableException.class)
+        .hasMessageStartingWith("Enclave signer did not complete the TLS handshake within");
+    // not the 300 ms connect plus a 500 ms handshake
+    assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(750));
+    assertThat(connectTimeout).hasValue(500);
+  }
+
   /** Fails every write after the handshake with a broken pipe, once the signer has closed. */
   private static final class BrokenPipeAfterHandshake implements Connection {
     private final Connection delegate;
