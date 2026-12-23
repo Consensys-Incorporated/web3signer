@@ -1678,6 +1678,64 @@ class EnclaveClientTest {
   }
 
   @Test
+  void aRequestSucceedsOverTls() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final byte[] bootId = new byte[16];
+    bootId[0] = 7;
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              try (TlsConnection tls =
+                  TlsConnection.handshake(connection, Tls.serverEngine(pki.enclaveContext()))) {
+                final Frame request = self.read(tls);
+                ScriptedTcpServer.respond(
+                    tls,
+                    request,
+                    Protocol.OK,
+                    Messages.encodeStatus(Protocol.PLATFORM_DEV, 2, 3, bootId, "tls"));
+              }
+            });
+    final EnclaveClient client =
+        tlsClient(
+            server.address(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+
+    final Messages.Status status = client.status();
+
+    assertThat(status.platformName()).isEqualTo("dev");
+    assertThat(status.cpus()).isEqualTo(2);
+    assertThat(status.keyCount()).isEqualTo(3);
+    assertThat(status.version()).isEqualTo("tls");
+    assertThat(server.received).extracting(Frame::kind).containsExactly(Protocol.STATUS);
+  }
+
+  /**
+   * A signer that hangs up during the handshake, as one that restarts or is at its connection limit
+   * does, is worth trying again: the failure is not permanent.
+   */
+  @Test
+  void aSignerThatHangsUpDuringTheHandshakeIsWorthTryingAgain() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              // the ClientHello, then the connection ends unanswered
+              connection.read(new byte[16_384], 0, 16_384);
+            });
+    final EnclaveClient client =
+        tlsClient(
+            server.address(),
+            pki.clientContext(pki.client()),
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+
+    assertThatThrownBy(client::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class, e -> assertThat(e.isPermanent()).isFalse());
+    assertThat(server.received).isEmpty();
+  }
+
+  @Test
   void anEnclaveKeyTheClientDoesNotTrustFailsPermanently() throws IOException {
     final TestChannelPki pki = TestChannelPki.shared();
     final ScriptedTcpServer server =
