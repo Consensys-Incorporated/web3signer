@@ -23,6 +23,7 @@ import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
 import tech.pegasys.web3signer.enclave.transport.CertificateRefusedException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.Deadline;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 import tech.pegasys.web3signer.enclave.transport.TlsConnection;
@@ -37,11 +38,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
 
@@ -137,13 +135,6 @@ public final class EnclaveClient implements Closeable {
     T decode(byte[] body) throws IOException;
   }
 
-  /**
-   * Ends the handshakes that overrun their deadline: one daemon thread for every client, so that
-   * the deadline holds whatever else the common pool is busy with. Cancelled deadlines leave the
-   * queue at once.
-   */
-  private static final ScheduledThreadPoolExecutor HANDSHAKE_DEADLINES = handshakeDeadlines();
-
   private final Connector connector;
   private final Handshake handshake;
   private final Options options;
@@ -152,21 +143,6 @@ public final class EnclaveClient implements Closeable {
   private final Set<Connection> open = ConcurrentHashMap.newKeySet();
   private final AtomicInteger requestIds = new AtomicInteger();
   private volatile boolean closed;
-
-  private static ScheduledThreadPoolExecutor handshakeDeadlines() {
-    final ScheduledThreadPoolExecutor executor =
-        new ScheduledThreadPoolExecutor(
-            1,
-            runnable -> {
-              final Thread thread = new Thread(runnable, "enclave-handshake-deadline");
-              thread.setDaemon(true);
-              return thread;
-            });
-    executor.setRemoveOnCancelPolicy(true);
-    executor.setKeepAliveTime(1, TimeUnit.MINUTES);
-    executor.allowCoreThreadTimeOut(true);
-    return executor;
-  }
 
   /** A client whose connections are what {@code connector} opens, without a handshake. */
   public EnclaveClient(final Connector connector, final Options options) {
@@ -457,19 +433,19 @@ public final class EnclaveClient implements Closeable {
               "Enclave signer unavailable", e, !EnclaveAddress.mayConnectLater(e));
     }
     registerConnection(raw);
-    // the end of the handshake and the deadline each try to settle it, and only one can: the
-    // deadline closes raw only if it settles first. cancel() is no witness, since it succeeds on a
-    // deadline that is running
-    final AtomicBoolean settled = new AtomicBoolean();
-    final ScheduledFuture<?> deadline =
-        HANDSHAKE_DEADLINES.schedule(
-            () -> {
-              if (settled.compareAndSet(false, true)) {
-                raw.close();
-              }
-            },
-            handshakeTimeout.toNanos(),
-            TimeUnit.NANOSECONDS);
+    final Connection connection = handshake(raw, ioTimeoutMillis, handshakeTimeout);
+    // the handshake's connection, which may be raw itself, takes the place of raw
+    open.remove(raw);
+    return registerConnection(connection);
+  }
+
+  /**
+   * Runs the handshake on {@code raw}, which is closed when the handshake fails or is not over
+   * within {@code handshakeTimeout}.
+   */
+  private Connection handshake(
+      final Connection raw, final int ioTimeoutMillis, final Duration handshakeTimeout) {
+    final Deadline deadline = Deadline.start(handshakeTimeout, raw::close);
     Connection connection = null;
     IOException failure = null;
     try {
@@ -477,31 +453,23 @@ public final class EnclaveClient implements Closeable {
     } catch (final IOException e) {
       failure = e;
     }
-    final boolean expired = !settled.compareAndSet(false, true);
-    deadline.cancel(false);
-    if (failure != null || expired) {
-      closeConnection(raw);
-      throw handshakeFailure(failure, ioTimeoutMillis, expired, handshakeTimeout);
+    final boolean inTime = deadline.finish();
+    if (inTime && failure == null) {
+      return connection;
     }
-    // the handshake's connection, which may be raw itself, takes the place of raw
-    open.remove(raw);
-    return registerConnection(connection);
-  }
-
-  private EnclaveUnavailableException handshakeFailure(
-      final IOException cause,
-      final int ioTimeoutMillis,
-      final boolean expired,
-      final Duration handshakeTimeout) {
-    if (expired && !closed) {
-      return new EnclaveUnavailableException(
+    closeConnection(raw);
+    if (closed) {
+      throw closedFailure();
+    }
+    if (!inTime) {
+      throw new EnclaveUnavailableException(
           "Enclave signer did not complete the TLS handshake within "
               + handshakeTimeout.toMillis()
               + " ms",
-          cause);
+          failure);
     }
     // a closed connection may work later; a TLS alert or an untrusted enclave key will not
-    return unavailable(cause, ioTimeoutMillis, !EnclaveAddress.mayConnectLater(cause));
+    throw unavailable(failure, ioTimeoutMillis, !EnclaveAddress.mayConnectLater(failure));
   }
 
   /** Waiting cannot help: the signer accepts this certificate only once its trust changes. */

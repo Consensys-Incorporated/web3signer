@@ -20,26 +20,12 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.time.Duration;
 
 /** TCP connections and listeners on plain {@link Socket} and {@link ServerSocket}. */
 final class Tcp {
   private static final int BUFFER_SIZE = 64 * 1024;
   private static final int BACKLOG = 128;
-
-  /** Ends timed-out writes; its one daemon thread starts with the first timed write. */
-  private static final ScheduledThreadPoolExecutor WRITE_WATCHDOG =
-      new ScheduledThreadPoolExecutor(
-          1,
-          runnable ->
-              Thread.ofPlatform().name("tcp-write-watchdog").daemon(true).unstarted(runnable));
-
-  static {
-    WRITE_WATCHDOG.setRemoveOnCancelPolicy(true);
-  }
 
   private Tcp() {}
 
@@ -107,25 +93,14 @@ final class Tcp {
         out.write(buffer, offset, length);
         return;
       }
-      final AtomicBoolean claimed = new AtomicBoolean();
-      final ScheduledFuture<?> watchdog =
-          WRITE_WATCHDOG.schedule(
-              () -> {
-                if (claimed.compareAndSet(false, true)) {
-                  close();
-                }
-              },
-              writeTimeoutMillis,
-              TimeUnit.MILLISECONDS);
+      final Deadline deadline = Deadline.start(Duration.ofMillis(writeTimeoutMillis), this::close);
       IOException failure = null;
       try {
         out.write(buffer, offset, length);
       } catch (final IOException e) {
         failure = e;
       }
-      watchdog.cancel(false);
-      // whoever claims first decides: the watchdog closes the socket, or the write keeps it
-      if (!claimed.compareAndSet(false, true)) {
+      if (!deadline.finish()) {
         throw new SocketTimeoutException("Write timed out after " + writeTimeoutMillis + " ms");
       }
       if (failure != null) {
