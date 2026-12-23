@@ -19,13 +19,18 @@ import tech.pegasys.web3signer.enclave.host.KeyProvisioner;
 import tech.pegasys.web3signer.enclave.host.KeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.host.aws.AwsKmsKeyReleaseBroker;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.TrustRules;
 import tech.pegasys.web3signer.signing.config.EnclavePublicKeyFile;
 import tech.pegasys.web3signer.signing.config.EnclaveTlsContexts;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.time.Duration;
-import javax.net.ssl.SSLContext;
+import java.time.Instant;
 
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
@@ -52,7 +57,8 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--tls-keystore-file",
       description =
-          "PKCS#12 or JKS keystore with the client certificate to present to the enclave signer.",
+          "PKCS#12 or JKS keystore with the client certificate that the bundle's trust certificate"
+              + " accepts.",
       paramLabel = "<FILE>")
   private Path tlsKeyStoreFile;
 
@@ -128,7 +134,10 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
     EnclavePublicKeyFile.checkWritable(enclavePublicKeyFile);
     final KeyBundle keyBundle = KeyBundleFile.read(bundle);
     // any enclave key: the provisioner checks it against the attestation document
-    final SSLContext tls = EnclaveTlsContexts.provisioner(tlsKeyStoreFile, tlsKeyStorePasswordFile);
+    final EnclaveTlsContexts.Provisioner tls =
+        EnclaveTlsContexts.provisionerWithChain(tlsKeyStoreFile, tlsKeyStorePasswordFile);
+    // the enclave checks this at LOAD_TRUST, after the key release
+    checkTrustAcceptsClient(keyBundle, tls.clientChain());
     final boolean awsKms = keyBundle.dek().provider() == KeyBundle.Provider.AWS_KMS;
     final KeyProvisioner.Options options =
         new KeyProvisioner.Options(
@@ -139,7 +148,7 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
     try (KeyReleaseBroker broker = broker(keyBundle, awsKms);
         EnclaveClient client =
             EnclaveClient.create(
-                enclaveAddress, tls, new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
+                enclaveAddress, tls.context(), new EnclaveClient.Options(1, CONNECT_TIMEOUT))) {
       final KeyProvisioner.Result result =
           new KeyProvisioner(broker, client, options).provision(keyBundle);
       // only once every key is in: a failed provisioning leaves the file as it was
@@ -160,6 +169,34 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
               held,
               enclavePublicKeyFile);
       return 0;
+    }
+  }
+
+  /**
+   * Fails unless the enclave would install the bundle's trust certificate for {@code clientChain},
+   * by the rules it applies at {@code LOAD_TRUST}.
+   */
+  private void checkTrustAcceptsClient(
+      final KeyBundle keyBundle, final X509Certificate[] clientChain) {
+    final X509Certificate trust;
+    try {
+      trust =
+          (X509Certificate)
+              CertificateFactory.getInstance("X.509")
+                  .generateCertificate(new ByteArrayInputStream(keyBundle.trust().certificate()));
+    } catch (final CertificateException e) {
+      throw new IllegalArgumentException(
+          "The trust certificate in " + bundle + " does not parse", e);
+    }
+    final String rejection = new TrustRules(trust).clientRejection(clientChain, Instant.now());
+    if (rejection != null) {
+      throw new IllegalArgumentException(
+          "The enclave would refuse the trust certificate in "
+              + bundle
+              + " for the client certificate in "
+              + tlsKeyStoreFile
+              + ": "
+              + rejection);
     }
   }
 

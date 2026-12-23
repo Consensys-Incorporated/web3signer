@@ -42,7 +42,7 @@ class SessionTicketsTest {
       }
       EnclaveChannel.turnOffSessionTickets();
       try {
-        new EnclaveChannel(new SecureRandom()).requireNoResumedSessions();
+        new EnclaveChannel(new SecureRandom(), new TrustCertificate()).requireNoResumedSessions();
       } catch (final IllegalStateException e) {
         System.out.println(e.getMessage());
         System.exit(REFUSED);

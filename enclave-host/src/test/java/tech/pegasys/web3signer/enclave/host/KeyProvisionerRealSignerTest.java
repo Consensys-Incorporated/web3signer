@@ -64,7 +64,8 @@ class KeyProvisionerRealSignerTest {
   }
 
   private KeyProvisioner.Result provision(final List<BLSKeyPair> keys) {
-    return new KeyProvisioner(dev, client, OPTIONS).provision(new KeySealer(dev).seal(keys));
+    return new KeyProvisioner(dev, client, OPTIONS)
+        .provision(new KeySealer(dev).seal(keys, PKI.ca()));
   }
 
   /** The signer signs with {@code key}: a valid BLS signature over the request's signing root. */

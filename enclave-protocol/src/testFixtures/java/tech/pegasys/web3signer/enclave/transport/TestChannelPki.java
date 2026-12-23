@@ -139,6 +139,11 @@ public final class TestChannelPki {
     return ca.certificate();
   }
 
+  /** The CA with its private key, for a test that presents a CA certificate. */
+  public Identity caIdentity() {
+    return ca;
+  }
+
   /** The client certificate, issued by {@link #ca()} with extended key usage clientAuth. */
   public Identity client() {
     return client;

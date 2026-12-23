@@ -25,8 +25,8 @@ import javax.net.ssl.SSLParameters;
 
 /**
  * Keeps TLS session resumption off in the enclave signer. A resumed TLS 1.3 session skips the
- * client certificate check, so any check of the client certificate would not hold for it. Without
- * session tickets there is nothing to resume.
+ * client certificate check, so a client admitted while no trust certificate was installed could
+ * come back after the install as a trusted one. Without session tickets there is nothing to resume.
  *
  * <p>The JDK reads {@value #PROPERTY} once, at the first TLS use of the JVM, and ignores it
  * afterwards. So the signer sets it before its own first TLS use, and then checks that a client

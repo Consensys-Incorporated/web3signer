@@ -12,7 +12,7 @@ set -euo pipefail
 : "${EIF:=/opt/web3signer-enclave/web3signer-enclave.eif}"
 : "${BUNDLE:=/etc/web3signer-enclave/keys.bundle.json}"
 : "${WEB3SIGNER:=/opt/web3signer/bin/web3signer}"
-# Web3Signer's client certificate, and where provisioning
+# The client certificate that the bundle's trust certificate accepts, and where provisioning
 # writes the enclave's TLS public key for Web3Signer (eth2.Xenclave-signer-public-key-file)
 : "${ENCLAVE_TLS_KEYSTORE:=/etc/web3signer/enclave-client.p12}"
 : "${ENCLAVE_TLS_KEYSTORE_PASSWORD_FILE:=/etc/web3signer/enclave-client.p12.password}"

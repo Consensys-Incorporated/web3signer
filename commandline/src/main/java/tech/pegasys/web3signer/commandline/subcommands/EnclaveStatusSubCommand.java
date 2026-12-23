@@ -45,7 +45,8 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
       names = "--tls-keystore-file",
       description =
           "PKCS#12 or JKS keystore with a client certificate: the enclave signer admits only"
-              + " connections with one.",
+              + " connections with one, and once provisioned only one its trust certificate"
+              + " accepts.",
       paramLabel = "<FILE>")
   private Path tlsKeyStoreFile;
 
@@ -170,12 +171,14 @@ public class EnclaveStatusSubCommand extends EnclaveSubCommand.Tool {
   private void print(final Status status) {
     out()
         .printf(
-            "address %s%nprotocol version %d%nplatform %s%ncpus %d%nkeys %d%nboot id %s%nversion %s%n",
+            "address %s%nprotocol version %d%nplatform %s%ncpus %d%nkeys %d%ntrust certificate %s%n"
+                + "boot id %s%nversion %s%n",
             address,
             status.protocolVersion(),
             status.platformName(),
             status.cpus(),
             status.keyCount(),
+            status.trustInstalled() ? "installed" : "not installed",
             status.bootId(),
             status.version());
   }

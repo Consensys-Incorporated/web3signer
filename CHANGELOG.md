@@ -12,20 +12,20 @@
 - Enclave signer: `web3signer enclave provision` no longer gives up on a slow key load after 30 s; `--response-timeout-seconds` now defaults to 310 s and applies to loading keys, and every other request to the enclave waits at most 40 s, except the first status, which waits as long as `--wait-seconds` allows. [#1374][PR_1374]
 
 ### Breaking Changes
-- Enclave signer: the enclave protocol moves to version 2, so upgrade the enclave image together with Web3Signer. Until both are upgraded, Web3Signer and `provision` refuse the enclave with `Signer speaks protocol version <n>, expected <m>`, and enclave keys do not sign. Key bundles don't change, so keys don't need sealing again. See `deployments/aws-nitro/README.md`. [#1327][issue_1327]
+- Enclave signer: the enclave protocol moves to version 2, so upgrade the enclave image together with Web3Signer. Until both are upgraded, Web3Signer and `provision` refuse the enclave with `Signer speaks protocol version <n>, expected <m>`, and enclave keys do not sign. See `deployments/aws-nitro/README.md`. [#1327][issue_1327]
 - Enclave signer: commit-boost no longer offers enclave keys. They are left out of its key listing, and a signature or proxy key request for one answers 404. Proxy keys already generated for an enclave key are no longer loaded, so they neither list nor sign. [#1327][issue_1327]
-- Enclave signer: Web3Signer needs `--Xenclave-signer-tls-keystore-file`, `--Xenclave-signer-tls-keystore-password-file` and `--Xenclave-signer-public-key-file`, and `web3signer enclave provision` and `status` need `--tls-keystore-file` and `--tls-keystore-password-file` (`provision` also `--enclave-public-key-file`). With an enclave image from an earlier release, or an older Web3Signer against a new image, the connection fails in the TLS handshake, as a timeout or `Connection closed by peer`, not with the protocol version message. See `deployments/aws-nitro/README.md`. [#1388][PR_1388]
+- Enclave signer: Web3Signer needs `--Xenclave-signer-tls-keystore-file`, `--Xenclave-signer-tls-keystore-password-file` and `--Xenclave-signer-public-key-file`, and `web3signer enclave provision` and `status` need `--tls-keystore-file` and `--tls-keystore-password-file` (`provision` also `--enclave-public-key-file`). Key bundles from an earlier release are refused: seal the keys again with `--trust-certificate-file`. With an enclave image from an earlier release, or an older Web3Signer against a new image, the connection fails in the TLS handshake, as a timeout or `Connection closed by peer`, not with the protocol version message. See `deployments/aws-nitro/README.md`. [#1360][PR_1360]
 
 ### Features Added
 - Enclave signer: the enclave signs only under eth2 domains and computes the signing root itself, refusing a request whose root differs. It hashes blocks and attestations itself, and for other message types computes the root from the object root and type it is sent. A process on the instance can no longer get a root signed under another domain. [#1327][issue_1327]
 - Enclave signer: a watchdog ends the signer, and so its enclave, when a request runs longer than 30 s (5 min for loading keys), so an enclave stuck on a request is restarted and provisioned again instead of hanging. The enclave gives evidence to one request at a time and refuses others meanwhile with `RESOURCE_UNAVAILABLE`, so that many at once cannot keep one past its limit. [#1374][PR_1374]
-- Enclave signer: connections to the enclave use TLS 1.3 with a client certificate, and Web3Signer pins the enclave's TLS key, which `provision` checks against the attestation document. [#1388][PR_1388]
+- Enclave signer: connections to the enclave use TLS 1.3 with a client certificate. Web3Signer pins the enclave's TLS key, which `provision` checks against the attestation document, and once provisioned the enclave serves only clients that the key bundle's trust certificate accepts. [#1360][PR_1360]
 
 [PR_1359]: https://github.com/Consensys-Incorporated/web3signer/pull/1359
+[PR_1360]: https://github.com/Consensys-Incorporated/web3signer/pull/1360
 [PR_1372]: https://github.com/Consensys-Incorporated/web3signer/pull/1372
 [PR_1373]: https://github.com/Consensys-Incorporated/web3signer/pull/1373
 [PR_1374]: https://github.com/Consensys-Incorporated/web3signer/pull/1374
-[PR_1388]: https://github.com/Consensys-Incorporated/web3signer/pull/1388
 [issue_1327]: https://github.com/Consensys-Incorporated/web3signer/issues/1327
 
 ---

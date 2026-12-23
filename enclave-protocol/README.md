@@ -16,8 +16,8 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   The protocol needs a byte stream and nothing else.
 - **SSZ bodies.** Every message body is [SSZ](https://github.com/ethereum/ssz-specs), as in the
   consensus layer. The module carries its own codec for the small part of SSZ it needs (containers
-  of `Uint8`, `Uint16`, `Uint32`, `Uint64`, byte vectors and byte lists, with the byte lists last,
-  and lists of fixed-size containers as a whole body). An encoder and its decoder list the fields in
+  of `Boolean`, `Uint8`, `Uint16`, `Uint32`, `Uint64`, byte vectors and byte lists, with the byte
+  lists last, and lists of fixed-size containers). An encoder and its decoder list the fields in
   the same order as the SSZ type, and tests check every message against Teku's SSZ implementation.
 - **The enclave image stays minimal.** The signer runs on a jlink `java.base` runtime. This module
   depends on the JDK only, and `enclave-signer` fails its build if anything else reaches its runtime
@@ -27,10 +27,11 @@ enclave signer (`enclave-signer`) and the host side (`enclave-host`, `signing`).
   request at a time on each of a pool of connections, and the enclave's CPUs work through them in
   parallel ([Client behaviour](#client-behaviour)).
 - **Every connection is TLS 1.3 with a client certificate**, from its first byte ([TLS](#tls)).
-  The host checks the enclave's TLS key against its attestation evidence, and Web3Signer accepts no
-  other key. The enclave admits any client certificate for now: a process on the parent that can
-  reach the socket can ask for signatures, but only under eth2 domains. The enclave does not support
-  Web3Signer's signing extension endpoint or commit-boost. Slashing protection stays in Web3Signer.
+  Access to the keys is granted by whoever sealed them: the key bundle carries a trust certificate,
+  sealed under its data key, and once the enclave has installed it, the handshake admits only
+  clients whose certificate it accepts. Those get signatures only under eth2 domains. The enclave
+  does not support Web3Signer's signing extension endpoint or commit-boost. Slashing protection
+  stays in Web3Signer.
 - **The enclave computes the signing root.** A signing request carries the block header or
   attestation data, or for other message types its object root and type, not a root to sign
   blindly. The enclave builds the domain itself, computes the signing root, and signs only when it
@@ -52,11 +53,14 @@ Both run TLS on top (see below); there is no plaintext mode.
 ## TLS
 
 - **Parameters, both ends:** `TLSv1.3` only, `TLS_AES_256_GCM_SHA384`, named group `x25519`.
-  Session caches hold one session. No session is resumed: the hosts create their engines without
-  host and port, so they never offer a session again, and the enclave sends no session tickets, so
-  no client has one to offer. The enclave sets `jdk.tls.server.newSessionTicketCount=0` before its
-  first TLS use (the JDK reads it only then) and refuses to start if a client could still resume a
-  session. `TlsConnection` runs an `SSLEngine` over any `Connection`, since vsock is not a
+  Session caches hold one session. No session is resumed, since a resumed session skips the
+  certificate checks: the hosts create their engines without host and port, so they never offer a
+  session again, and the enclave sends no session tickets, so no client has one to offer. The
+  enclave sets `jdk.tls.server.newSessionTicketCount=0` before its first TLS use (the JDK reads it
+  only then) and refuses to start if a client could still resume a session. Independently of JSSE,
+  the enclave checks the peer certificate against the installed trust certificate again when it
+  starts serving a trusted connection, so a resumed session cannot skip that check either.
+  `TlsConnection` runs an `SSLEngine` over any `Connection`, since vsock is not a
   `java.net.Socket`; a frame goes out as one TLS record where it fits.
 - **The enclave's key:** EC P-256, generated at every start, in a self-signed X.509 v3 certificate
   `CN=web3signer enclave signer`. `GET_EVIDENCE` binds its DER SubjectPublicKeyInfo into the
@@ -67,7 +71,18 @@ Both run TLS on top (see below); there is no plaintext mode.
   no other key. `web3signer enclave status` accepts any enclave key, so it can succeed while
   Web3Signer's health check is DOWN. The dev platform has no attestation.
 - **Client certificates:** the enclave requires a client certificate on every connection, and JSSE
-  checks that the peer holds its key. It accepts any certificate.
+  checks that the peer holds its key. Until a trust certificate is installed (`LOAD_TRUST`), any
+  certificate passes the handshake, and the connection is untrusted
+  ([Connections and trust](#connections-and-trust)). Afterwards the handshake admits only a
+  chain that the installed trust certificate accepts, by the JDK's PKIX trust manager with the
+  trust certificate as its only trust anchor (`TrustRules`), as a TLS server with that certificate
+  in its trust store decides. So the trust certificate itself is accepted whatever its extensions,
+  `CA:TRUE` included; otherwise the chain must lead to the trust certificate through valid CA
+  certificates, intermediates included, and the client certificate must be valid and, if it has a
+  key usage or an extended key usage, allow TLS client authentication (`digitalSignature`,
+  `clientAuth`). One rule is added to the JDK's: the trust certificate must be valid too. Validity
+  is checked when the connection opens; an open connection is not checked again. One trust
+  certificate is installed per enclave start.
 - **Handshake failures:** a peer that closes or resets the connection during the handshake gives a
   `ConnectException`, which is worth trying again later (the signer drops connections past its
   limit and while it restarts); a TLS alert or an untrusted key is permanent. A refused client
@@ -88,6 +103,7 @@ Both run TLS on top (see below); there is no plaintext mode.
 | `MAX_RELEASE_KEY_SIZE` | `2**11` (= 2,048) | Bytes in a `ReleaseKey` |
 | `MAX_EVIDENCE_SIZE` | `2**16` (= 65,536) | Bytes in a `PlatformEvidence` |
 | `MAX_BLOB_SIZE` | `2**16` (= 65,536) | Bytes in a `ReleaseBlob` |
+| `MAX_CERTIFICATE_SIZE` | `2**12` (= 4,096) | Bytes in a `TrustCertificate` |
 
 ## Frames
 
@@ -132,7 +148,8 @@ class FrameHeader(Container):
   | `SIGN_OBJECT_ROOT` | 149 |
   | `GET_EVIDENCE` | 64 |
   | `UNWRAP_DEK` | 65,541 |
-  | `LOAD_KEYS` | 442,368 |
+  | `LOAD_KEYS` | 442,373 |
+  | `LOAD_TRUST` | 4,128 |
 
 For example, a `STATUS` request with request id 7 has an empty body, and a `RESOURCE_UNAVAILABLE`
 answer to request 7 carries the error message `no key`:
@@ -232,6 +249,17 @@ class SealedKeys(List[SealedKey]):
     LIMIT = MAX_LOAD_KEYS
 ```
 
+#### `TrustCertificate`
+
+```python
+class TrustCertificate(List[Byte]):
+    """
+    The DER X.509 trust certificate of a key bundle, in a ``LOAD_TRUST`` request.
+    """
+
+    LIMIT = MAX_CERTIFICATE_SIZE
+```
+
 #### `SignerVersion`
 
 ```python
@@ -298,6 +326,7 @@ Response Content:
   platform: Uint8
   cpus: Uint16
   key_count: Uint32
+  trust_installed: Boolean
   boot_id: Bytes16
   version: SignerVersion
 )
@@ -306,10 +335,11 @@ Response Content:
 Reports what the signer is and what it holds. `protocol_version` comes first, so that a client can
 refuse a signer of another version even when the rest of its answer has another layout (see
 [Versioning](#versioning)). `platform` is `0` dev or `1` AWS Nitro. `cpus` is the processors
-available to the signer, capped at 65,535. `key_count` is the number of loaded keys. `boot_id` is 16
-random bytes chosen when the signer starts: a new boot id means that the enclave restarted and lost
-its keys. `version` is the signer's implementation version, printable ASCII because it ends up in
-logs.
+available to the signer, capped at 65,535. `key_count` is the number of loaded keys.
+`trust_installed` says whether a trust certificate is installed, so that a provisioning host knows
+whether its `LOAD_TRUST` will be the first install. `boot_id` is 16 random bytes chosen when the
+signer starts: a new boot id means that the enclave restarted and lost its keys. `version` is the
+signer's implementation version, printable ASCII because it ends up in logs.
 
 ### GET_PUBLIC_KEYS
 
@@ -407,10 +437,11 @@ must pass the fork version the spec's domain uses for the message.
 
 The signer answers a signing request in this order, and stops at the first check that fails:
 
-1. The signer is initialized, or `NOT_INITIALIZED`.
-2. The body decodes, or `BAD_REQUEST`, or `UNSUPPORTED` for a `type` that is not in the table.
-3. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
-4. The signing root the enclave computed equals `signing_root`, or `SIGNING_ROOT_MISMATCH`.
+1. The connection is trusted, or `NOT_INITIALIZED` (`provision the enclave first`).
+2. The signer is initialized, or `NOT_INITIALIZED`.
+3. The body decodes, or `BAD_REQUEST`, or `UNSUPPORTED` for a `type` that is not in the table.
+4. The signer holds `pubkey`, or `RESOURCE_UNAVAILABLE`.
+5. The signing root the enclave computed equals `signing_root`, or `SIGNING_ROOT_MISMATCH`.
 
 The enclave logs a `SIGNING_ROOT_MISMATCH` at warn.
 
@@ -473,10 +504,11 @@ Request Content:
 No Response Content.
 
 Hands the signer the release blob that a key release service encrypted to the release key of the
-last `GET_EVIDENCE`. The signer opens it and keeps the data key inside for `LOAD_KEYS`. Format `1`
-is the CMS EnvelopedData that AWS KMS returns for a recipient; another format is `UNSUPPORTED`. The
-release key serves this one attempt whatever its outcome, and every blob that does not open is
-answered with the same `UNWRAP_FAILED`. Without a release key the answer is `INVALID_STATE`.
+last `GET_EVIDENCE` on this connection. The signer opens it and keeps the data key pending on the
+connection for `LOAD_TRUST`. Format `1` is the CMS EnvelopedData that AWS KMS returns for a
+recipient; another format is `UNSUPPORTED`. The release key serves this one attempt whatever its
+outcome, and every blob that does not open is answered with the same `UNWRAP_FAILED`. Without a
+release key the answer is `INVALID_STATE`.
 
 ### LOAD_KEYS
 
@@ -500,16 +532,50 @@ Response Content:
 )
 ```
 
-Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. The data key from `UNWRAP_DEK`
-encrypts each 32-byte secret with AES-256-GCM, with the public key as additional data; `ciphertext`
-is the encrypted secret followed by the tag. The signer opens every entry, also those of keys it
-already holds. `loaded` counts the keys added, `duplicates` the entries that open and match a public
-key already loaded, by an earlier request or an earlier entry of this one, and `rejected` the
-entries that did not open or whose secret does not match its public key, held keys included.
-Without a data key the answer is `INVALID_STATE`. A request whose new keys would take the signer
-past `MAX_KEYS` adds nothing and is answered with `KEY_LIMIT_REACHED`; duplicates do not count.
-`loaded + duplicates + rejected` always equals the number of entries, and the client treats any
-other answer as malformed.
+Adds sealed BLS keys to the signer, 1 to `MAX_LOAD_KEYS` per request. It needs a trusted connection
+(else `INVALID_STATE`) that holds a data key from its own `LOAD_TRUST` (else `INVALID_STATE`). The
+data key encrypts each 32-byte secret with AES-256-GCM, with the public key as additional data;
+`ciphertext` is the encrypted secret followed by the tag. The signer opens every entry, also those
+of keys it already holds. `loaded` counts the keys added, `duplicates` the entries that open and
+match a public key already loaded, by an earlier request or an earlier entry of this one, and
+`rejected` the entries that did not open or whose secret does not match its public key, held keys
+included. A request whose new keys would take the signer past `MAX_KEYS` adds nothing and is
+answered with `KEY_LIMIT_REACHED`; duplicates do not count. `loaded + duplicates + rejected` always
+equals the number of entries, and the client treats any other answer as malformed. The data key
+stays with the connection for further requests.
+
+### LOAD_TRUST
+
+**Opcode:** `0x13`
+
+Request Content:
+
+```
+(
+  nonce: Bytes12
+  tag: Bytes16
+  certificate: TrustCertificate
+)
+```
+
+No Response Content.
+
+Hands the signer the bundle's trust certificate, which says who may use the keys sealed under the
+same data key. `tag` is the AES-256-GCM tag, under the connection's pending data key from
+`UNWRAP_DEK` and with `nonce`, of an empty plaintext with the ASCII label
+`web3signer-enclave-trust-certificate-v1` followed by the certificate as additional data
+(`SealedTrust.additionalData`). An empty certificate or a body that does not decode is a
+`BAD_REQUEST`; without a pending data key the answer is `INVALID_STATE`. The signer answers
+`TRUST_REJECTED`, with the reason, when the tag does not verify, the certificate is not exactly one
+DER certificate or is not valid now, another trust certificate is installed, or it does not accept
+this connection's own client chain; the JDK words that last reason. Either
+way the pending data key leaves the pending state: refused, including a malformed request
+(`BAD_REQUEST`), it is zeroed; accepted, it is the connection's data key for `LOAD_KEYS`, replacing
+and zeroing the one before.
+The first certificate that passes is installed until the signer restarts, and the same certificate
+again is answered `OK`. The first install has just checked this connection's client certificate
+against the trust certificate, with the rules of the handshake, so it makes this connection
+trusted. Before it answers, the signer closes every other connection accepted before the install.
 
 ### Result codes
 
@@ -523,11 +589,13 @@ start at 128.
 | 2 | `INTERNAL_ERROR` | The signer failed (req/resp `ServerError`) |
 | 3 | `RESOURCE_UNAVAILABLE` | The signer is initialized but does not hold the key a signing request asks for (req/resp `ResourceUnavailable`); see below. To `GET_EVIDENCE`: another `GET_EVIDENCE` is running |
 | 128 | `UNSUPPORTED` | Unknown opcode, blob format or sign type |
-| 129 | `INVALID_STATE` | Provisioning step out of order |
+| 129 | `INVALID_STATE` | Provisioning step out of order, or `LOAD_KEYS` on an untrusted connection |
 | 130 | `UNWRAP_FAILED` | The release blob did not open |
 | 131 | `EVIDENCE_FAILED` | The platform produced no evidence |
 | 132 | `KEY_LIMIT_REACHED` | A `LOAD_KEYS` would take the signer past `MAX_KEYS` |
-| 133 | `NOT_INITIALIZED` | A signing request or `GET_PUBLIC_KEYS` reached a signer that is not initialized; see below |
+| 133 | `NOT_INITIALIZED` | A signing request or `GET_PUBLIC_KEYS` on an untrusted connection, or reached a signer that is not initialized; see below |
+| 134 | `TRUST_REJECTED` | The trust certificate of a `LOAD_TRUST` was not installed |
+| 135 | | Reserved |
 | 136 | | Reserved |
 | 137 | `SIGNING_ROOT_MISMATCH` | The signing root in the request differs from the one the enclave computed |
 
@@ -540,22 +608,48 @@ restart must not take the empty set as the signer's keys. Initialization depends
 of the same run has yet to load. A refused `LOAD_KEYS` (`BAD_REQUEST`, `KEY_LIMIT_REACHED`,
 `INVALID_STATE`) does not initialize the signer.
 
+## Connections and trust
+
+| Connection state | Set by | Cleared by |
+|---|---|---|
+| Pending release key | `GET_EVIDENCE` | The next `UNWRAP_DEK`, whatever its outcome; a new `GET_EVIDENCE`; the end of the connection |
+| Pending data key | `UNWRAP_DEK` answered `OK` | The next `LOAD_TRUST`, malformed or not (kept or zeroed); a new `GET_EVIDENCE`; the end of the connection |
+| Data key | A `LOAD_TRUST` that passes, replacing the one before | A new `GET_EVIDENCE`; the end of the connection |
+| Trusted | Accepting the connection after a trust certificate was installed, so before its handshake began, which therefore checked the client against it; the signer checks it again when it starts serving the connection. Or the `LOAD_TRUST` that installs the trust certificate | Never: the connection keeps it until it ends |
+
+| Enclave state | Set by | Cleared by |
+|---|---|---|
+| Trust certificate installed | The first `LOAD_TRUST` that passes | Only a restart |
+
+An untrusted connection, accepted before the install, may call `STATUS`, `GET_EVIDENCE`,
+`UNWRAP_DEK` and `LOAD_TRUST`. Key calls answer `NOT_INITIALIZED` (`provision the enclave first`)
+and `LOAD_KEYS` answers `INVALID_STATE`. The `LOAD_TRUST` that installs the trust certificate makes
+its connection trusted and closes every other untrusted one before it answers, so that an idle one
+keeps none of the 64 connections; a request that still arrives on one is closed unanswered. From
+then on only trusted connections are open, and a trusted connection may call everything. The signer
+decides when it accepts a connection: one accepted just before the install stays untrusted, even if
+its handshake ends after the install and so checked the client against the trust certificate, and
+the install closes it with the other untrusted connections.
+
 **Watchdog.** A request that runs longer than 30 s, or 5 min for `LOAD_KEYS`, halts the signer, and
-so ends the enclave. A request runs from the moment its frame is read until its answer is ready, so
-a peer that does not read cannot end the signer.
+so ends the enclave; running out of memory or a failed accept loop end it too. A request runs from
+the moment its frame is read until its answer is ready, so a peer that does not read cannot end the
+signer.
 
 ## Provisioning
 
-Provisioning moves the data key into the enclave and loads the sealed keys with it. Its state
-belongs to one connection, and closing the connection discards it. `ProvisioningSession` pins that
-connection, never retries, and waits for each response as long as its caller allows (a key release
-may wait for a person to approve it).
+Provisioning moves the data key into the enclave and loads the sealed keys with it.
+`web3signer enclave provision` runs it once per call: the enclave unit after every enclave start,
+and the operator to add keys. `ProvisioningSession` pins one connection, never retries, and waits
+for each response as long as its caller allows. One provisioning asks KMS for one release.
 
 ```mermaid
 sequenceDiagram
   participant H as Host (web3signer enclave provision)
   participant E as Enclave signer
   participant K as AWS KMS
+  H->>E: STATUS
+  E-->>H: trust_installed, boot_id, …
   H->>E: GET_EVIDENCE(nonce)
   Note over E: new RSA-2048 release key
   E-->>H: evidence type, release key, evidence (PCRs, release key, nonce, TLS key)
@@ -563,27 +657,31 @@ sequenceDiagram
   H->>K: Decrypt(wrapped data key, Recipient = evidence)
   K-->>H: CiphertextForRecipient (CMS, encrypted to the release key)
   H->>E: UNWRAP_DEK(format 1, blob)
-  Note over E: release key used once, then discarded
+  Note over E: release key used once; data key pending
+  E-->>H: OK
+  H->>E: LOAD_TRUST(nonce, tag, trust certificate)
+  Note over E: the data key stays with this connection
+  opt first install (STATUS showed no trust certificate)
+    Note over E: this connection is trusted; every other one accepted before the install is closed
+  end
   E-->>H: OK
   H->>E: LOAD_KEYS(sealed keys), repeated
   E-->>H: loaded, duplicates, rejected
 ```
 
-| State | `GET_EVIDENCE` | `UNWRAP_DEK` | `LOAD_KEYS` |
-|---|---|---|---|
-| Idle | → KeyPending | `INVALID_STATE` | `INVALID_STATE` |
-| KeyPending: a release key waits for its unwrap | → KeyPending, with a new key | → DekHeld | `INVALID_STATE` |
-| DekHeld: the data key opens sealed keys | → KeyPending; the data key is zeroed | `INVALID_STATE` | → DekHeld |
+The whole provisioning runs on one connection: the one whose evidence the key release checked.
 
 Failures:
 
-- **`GET_EVIDENCE` refused** (`EVIDENCE_FAILED`, `INTERNAL_ERROR`): → Idle from any state. The old
-  release key and data key are discarded before the new key is made, so nothing is left behind. A
-  malformed request (`BAD_REQUEST`), or one refused because another `GET_EVIDENCE` is running
+- **`GET_EVIDENCE` refused** (`EVIDENCE_FAILED`, `INTERNAL_ERROR`): the connection's keys are
+  discarded before the new release key is made, so nothing is left behind. A malformed request
+  (`BAD_REQUEST`), or one refused because another `GET_EVIDENCE` is running
   (`RESOURCE_UNAVAILABLE`), changes nothing.
-- **`UNWRAP_DEK` refused** (`UNWRAP_FAILED`, `UNSUPPORTED`, `BAD_REQUEST`) in KeyPending: → Idle. The
-  release key is used up whatever the outcome.
-- **`LOAD_KEYS` refused** (`BAD_REQUEST`, `KEY_LIMIT_REACHED`) in DekHeld: stays DekHeld.
+- **`UNWRAP_DEK` refused** (`UNWRAP_FAILED`, `UNSUPPORTED`, `BAD_REQUEST`): the release key is used up
+  whatever the outcome.
+- **`LOAD_TRUST` refused** (`TRUST_REJECTED`, `BAD_REQUEST`): the pending data key is zeroed.
+- **`LOAD_KEYS` refused** (`KEY_LIMIT_REACHED`): nothing is added, and the data key stays. A
+  malformed `LOAD_KEYS` (`BAD_REQUEST`) changes nothing.
 
 Invariants:
 
@@ -593,16 +691,23 @@ Invariants:
   `GET_EVIDENCE`.
 - **Every unwrap failure looks the same** (`UNWRAP_FAILED`, the same error message, no padding
   check), so the parent cannot use the enclave as a decryption oracle.
+- **A data key lives on one connection**, the one whose `LOAD_TRUST` checked it, until that
+  connection sends a new `GET_EVIDENCE` or ends; only a trusted connection can use it.
 - **`LOAD_KEYS` only adds keys.** An entry is accepted only if GCM authenticates it, the secret is a
-  valid BLS scalar, and its public key equals the entry's. Already loaded keys count as duplicates.
-  Removing keys means restarting the enclave.
+  valid BLS scalar, and its public key equals the entry's. Already loaded keys count as duplicates
+  only if their entry passes the same checks; otherwise they are rejected. Removing keys means
+  restarting the enclave.
 - **The first `LOAD_KEYS` answered `OK` initializes the signer** until it restarts, whatever its
   counts (see [Result codes](#result-codes)).
-- **Loading is not limited to the operator's keys.** GCM proves only that an entry was sealed under
-  the unwrapped data key, not where that data key came from. The release key is public in the
-  `GET_EVIDENCE` answer, so any process that can reach the signer can wrap a data key of its own and
-  load keys it sealed itself. It cannot read, replace or remove keys already loaded, and `MAX_KEYS`
-  stops it from running the enclave out of memory.
+- **Only a trusted connection loads or uses keys.** The release key is public in the
+  `GET_EVIDENCE` answer, so any process that can reach the signer before a trust certificate is
+  installed can wrap a data key of its own and install a trust certificate sealed under it. It then
+  holds the enclave's one trust certificate until the enclave restarts: only bundles sealed with
+  that trust certificate can be loaded, under any data key, by any client the certificate accepts.
+  The operator's bundle, sealed for another trust certificate, cannot be loaded. It can never read
+  or use keys sealed under a data key it does not have. That is an outage, not a leak.
+- **A data key is not a signing-access boundary.** Every client that the installed trust
+  certificate accepts can sign with every loaded key, whichever bundle and data key it came from.
 
 ## Client behaviour
 
@@ -653,7 +758,7 @@ Invariants:
   throws `PartialLoadException`, with the counts of the requests that succeeded, when a later
   request fails: those keys stay loaded. A request that failed other than by a refusal (a timeout,
   a lost connection) may have loaded its keys as well, since the signer loads before it answers.
-  Loading again is safe: keys already held count as duplicates.
+  Loading again is safe: keys already held count as duplicates when their entries open.
 
 ## Versioning
 

@@ -953,7 +953,7 @@ class EnclaveClientTest {
                       connection,
                       request,
                       Protocol.OK,
-                      Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, 0, bootId, "test"));
+                      Messages.encodeStatus(Protocol.PLATFORM_DEV, 1, 0, false, bootId, "test"));
                 } else {
                   ScriptedTcpServer.respond(
                       connection, request, Protocol.OK, Messages.encodePublicKeys(List.of()));
@@ -1811,7 +1811,7 @@ class EnclaveClientTest {
                     tls,
                     request,
                     Protocol.OK,
-                    Messages.encodeStatus(Protocol.PLATFORM_DEV, 2, 3, bootId, "tls"));
+                    Messages.encodeStatus(Protocol.PLATFORM_DEV, 2, 3, false, bootId, "tls"));
               }
             });
     final EnclaveClient client =

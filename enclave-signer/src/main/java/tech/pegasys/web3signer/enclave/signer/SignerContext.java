@@ -14,6 +14,7 @@ package tech.pegasys.web3signer.enclave.signer;
 
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.signer.channel.EnclaveChannel;
+import tech.pegasys.web3signer.enclave.signer.channel.TrustCertificate;
 import tech.pegasys.web3signer.enclave.signer.keys.Blst;
 import tech.pegasys.web3signer.enclave.signer.keys.KeyTable;
 
@@ -40,6 +41,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * @param evidenceRunning true while a GET_EVIDENCE runs on any connection: one runs at a time
  * @param channel the TLS key of this signer instance, which every connection's handshake presents
  *     and GET_EVIDENCE binds into the evidence
+ * @param trust the trust certificate, installed by the first LOAD_TRUST that verifies and kept
+ *     until the signer restarts; once installed, the handshake admits only client certificates that
+ *     it accepts
  */
 @SuppressWarnings("ArrayRecordComponent")
 public record SignerContext(
@@ -53,9 +57,13 @@ public record SignerContext(
     SecureRandom random,
     AtomicBoolean initialized,
     AtomicBoolean evidenceRunning,
-    EnclaveChannel channel) {
+    EnclaveChannel channel,
+    TrustCertificate trust) {
 
-  /** A context with no keys, a new boot id, a new TLS key and a new source of randomness. */
+  /**
+   * A context with no keys and no trust certificate, a new boot id, a new TLS key and a new source
+   * of randomness.
+   */
   public static SignerContext create(
       final Blst blst,
       final EvidenceProvider evidenceProvider,
@@ -65,6 +73,7 @@ public record SignerContext(
     final SecureRandom random = new SecureRandom();
     final byte[] bootId = new byte[Protocol.BOOT_ID_SIZE];
     random.nextBytes(bootId);
+    final TrustCertificate trust = new TrustCertificate();
     return new SignerContext(
         new KeyTable(),
         blst,
@@ -76,6 +85,7 @@ public record SignerContext(
         random,
         new AtomicBoolean(),
         new AtomicBoolean(),
-        new EnclaveChannel(random));
+        new EnclaveChannel(random, trust),
+        trust);
   }
 }

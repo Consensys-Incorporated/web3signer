@@ -35,8 +35,10 @@ import java.util.concurrent.TimeUnit;
  * Loads a bundle into a running enclave signer: get the enclave's evidence for a fresh nonce, have
  * the broker check that the evidence carries the nonce and binds the TLS key of this connection
  * (where the provider's evidence can carry them) and release the data key to the release key the
- * evidence binds, unwrap the data key there, load the sealed keys, all on one connection. One
- * release per provisioning; additive; never retried once the enclave answers.
+ * evidence binds, unwrap the data key there, hand over the trust certificate, load the sealed keys,
+ * all on one connection. The first trust certificate an enclave installs makes that connection
+ * trusted and closes every other one opened before it. One release per provisioning; additive;
+ * never retried once the enclave answers.
  */
 public final class KeyProvisioner {
   private static final Duration RETRY_PAUSE = Duration.ofSeconds(1);
@@ -125,8 +127,8 @@ public final class KeyProvisioner {
    * @throws EnclaveHostException when the enclave cannot be reached (caused by an {@link
    *     EnclaveUnavailableException}, permanent when the enclave refuses the client certificate),
    *     its evidence does not carry this provisioning's nonce or bind this connection's TLS key
-   *     (where the provider's evidence can carry them), it refuses a step, speaks another protocol
-   *     version, or does not load every key
+   *     (where the provider's evidence can carry them), it refuses a step (such as {@code
+   *     TRUST_REJECTED}), speaks another protocol version, or does not load every key
    */
   public Result provision(final KeyBundle bundle) {
     if (bundle.keys().isEmpty()) {
@@ -156,6 +158,7 @@ public final class KeyProvisioner {
       final byte[] blob = broker.release(bundle.dek(), evidence, nonce, enclavePublicKey);
       dumpReleaseBlob(blob);
       session.unwrapDek(Protocol.BLOB_FORMAT_CMS, blob);
+      session.loadTrust(bundle.trust());
       final KeyLoadCounts counts = session.loadKeys(bundle.keys());
       checkCounts(counts, bundle.keys().size());
       return new Result(counts, keyCount(session), enclavePublicKey, status.bootId());

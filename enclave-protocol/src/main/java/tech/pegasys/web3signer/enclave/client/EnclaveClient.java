@@ -186,7 +186,8 @@ public final class EnclaveClient implements Closeable {
   }
 
   /**
-   * The signer's status: platform, key count, boot id and version.
+   * The signer's status: platform, key count, whether a trust certificate is installed, boot id and
+   * version.
    *
    * @throws UnsupportedProtocolVersionException when the signer speaks another protocol version;
    *     retrying cannot help

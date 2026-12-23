@@ -56,11 +56,19 @@ public final class Messages {
    * @param platform {@link Protocol#PLATFORM_DEV} or {@link Protocol#PLATFORM_AWS_NITRO}
    * @param cpus processors available to the signer
    * @param keyCount number of loaded keys
+   * @param trustInstalled whether a trust certificate is installed: from then on the signer admits
+   *     only connections with a client certificate that it accepts
    * @param bootId 16 random bytes chosen at signer start, as hex
    * @param version implementation version of the signer, printable ASCII
    */
   public record Status(
-      int protocolVersion, int platform, int cpus, long keyCount, String bootId, String version) {
+      int protocolVersion,
+      int platform,
+      int cpus,
+      long keyCount,
+      boolean trustInstalled,
+      String bootId,
+      String version) {
 
     public String platformName() {
       return Protocol.platformName(platform);
@@ -252,6 +260,7 @@ public final class Messages {
       final int platform,
       final long cpus,
       final long keyCount,
+      final boolean trustInstalled,
       final byte[] bootId,
       final String version) {
     return Ssz.writeContainer()
@@ -259,6 +268,7 @@ public final class Messages {
         .uint8(platform)
         .uint16(Math.clamp(cpus, 0, 0xffff))
         .uint32(keyCount)
+        .bool(trustInstalled)
         .vector(bootId, BOOT_ID_SIZE)
         .byteList(printableAscii(version, MAX_VERSION_SIZE), MAX_VERSION_SIZE)
         .toBytes();
@@ -284,6 +294,7 @@ public final class Messages {
               in.uint8(),
               in.uint16(),
               in.uint32(),
+              in.bool(),
               HexFormat.of().formatHex(in.vector(BOOT_ID_SIZE)),
               printableAscii(in.byteList(MAX_VERSION_SIZE)));
         });
