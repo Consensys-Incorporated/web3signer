@@ -73,13 +73,14 @@ RUN apt-get update && \
         curl && \
     rm -rf /var/lib/apt/lists/* && \
     rm -rf /usr/bin/pebble /var/lib/pebble && \
-    useradd --system --no-create-home --shell /bin/false web3signer
+    groupadd --gid 65532 web3signer && \
+    useradd --uid 65532 --gid web3signer --no-create-home --shell /bin/false web3signer
 
 # Copy full JRE from Eclipse Temurin (no module complexity, all features available)
 COPY --from=eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa /opt/java/openjdk /opt/java/openjdk
 COPY --from=app-extract --chown=web3signer:web3signer /opt/web3signer /opt/web3signer
 
-USER web3signer
+USER 65532:65532
 WORKDIR /opt/web3signer
 
 EXPOSE 9000 9001

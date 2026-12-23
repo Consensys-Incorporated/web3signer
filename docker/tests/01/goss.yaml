@@ -1,3 +1,8 @@
+user:
+  web3signer:
+    exists: true
+    uid: 65532
+    gid: 65532
 file:
   /opt/web3signer/bin/web3signer:
     exists: true
