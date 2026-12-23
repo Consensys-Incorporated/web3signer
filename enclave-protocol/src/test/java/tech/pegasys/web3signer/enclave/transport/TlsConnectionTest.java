@@ -222,7 +222,7 @@ class TlsConnectionTest {
     final AtomicInteger serverChecks = new AtomicInteger();
     final SSLContext context =
         Tls.context(
-            null,
+            TestChannelPki.keyManagers(PKI.client()),
             Tls.serverTrust(
                 chain -> {
                   serverChecks.incrementAndGet();
@@ -279,9 +279,36 @@ class TlsConnectionTest {
   }
 
   @Test
-  void anAnonymousClientGivesNoPeerCertificate() throws Exception {
-    try (Pair pair = connect(PKI.anonymousContext(), connectRaw())) {
-      assertThat(Tls.peerCertificate(pair.server().tlsSession().orElseThrow())).isEmpty();
+  void aServerRefusesAClientWithoutACertificate() throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls();
+    // in TLS 1.3 the client learns of the refusal with its first read
+    try (TlsConnection client =
+        TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.anonymousContext()))) {
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessageContaining("certificate_required");
+    }
+    assertThatThrownBy(server::join).cause().isInstanceOf(SSLHandshakeException.class);
+  }
+
+  @Test
+  void anAnonymousClientGivesNoPeerCertificateToAServerThatOnlyWantsOne() throws Exception {
+    final CompletableFuture<TlsConnection> accepted =
+        CompletableFuture.supplyAsync(
+            () -> {
+              try {
+                final SSLEngine engine = Tls.serverEngine(PKI.enclaveContext());
+                engine.setWantClientAuth(true);
+                return TlsConnection.handshake(listener.accept(), engine);
+              } catch (final IOException e) {
+                throw new CompletionException(e);
+              }
+            });
+    try (TlsConnection client =
+            TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.anonymousContext()));
+        TlsConnection server = accepted.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+      assertThat(Tls.peerCertificate(server.tlsSession().orElseThrow())).isEmpty();
+      assertThat(client.tlsSession()).isPresent();
     }
   }
 

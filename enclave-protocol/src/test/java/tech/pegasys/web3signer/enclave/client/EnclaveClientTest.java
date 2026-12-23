@@ -1647,7 +1647,6 @@ class EnclaveClientTest {
                           TestChannelPki.keyManagers(pki.enclave()),
                           oneClientTrust(accepted),
                           null));
-              engine.setNeedClientAuth(true);
               try (TlsConnection tls = TlsConnection.handshake(connection, engine)) {
                 self.read(tls);
               }
@@ -1692,7 +1691,6 @@ class EnclaveClientTest {
                           TestChannelPki.keyManagers(pki.enclave()),
                           oneClientTrust(accepted),
                           null));
-              engine.setNeedClientAuth(true);
               try {
                 TlsConnection.handshake(connection, engine).close();
               } finally {

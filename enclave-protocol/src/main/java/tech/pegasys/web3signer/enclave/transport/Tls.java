@@ -97,8 +97,9 @@ public final class Tls {
   }
 
   /**
-   * A server engine of {@code context}: it asks for a client certificate but does not require one;
-   * a server that requires one sets {@link SSLEngine#setNeedClientAuth} itself.
+   * A server engine of {@code context}: it requires a client certificate, so that a client without
+   * one never gets past the handshake unchecked. A server that also admits anonymous clients calls
+   * {@link SSLEngine#setWantClientAuth} on it, which replaces the requirement.
    */
   public static SSLEngine serverEngine(final SSLContext context) {
     final SSLEngine engine = context.createSSLEngine();
@@ -139,7 +140,7 @@ public final class Tls {
     parameters.setCipherSuites(new String[] {CIPHER_SUITE});
     parameters.setNamedGroups(new String[] {NAMED_GROUP});
     if (server) {
-      parameters.setWantClientAuth(true);
+      parameters.setNeedClientAuth(true);
     }
     return parameters;
   }
