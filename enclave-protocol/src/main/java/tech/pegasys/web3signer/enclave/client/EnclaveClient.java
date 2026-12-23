@@ -21,6 +21,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests;
 import tech.pegasys.web3signer.enclave.protocol.SignRequests.SignRequest;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
+import tech.pegasys.web3signer.enclave.transport.CertificateRefusedException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 import tech.pegasys.web3signer.enclave.transport.Tls;
@@ -43,7 +44,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLException;
 
 /**
  * Client of an enclave signer.
@@ -128,22 +128,6 @@ public final class EnclaveClient implements Closeable {
     Connection run(Connection raw) throws IOException;
   }
 
-  /**
-   * The enclave signer refused this end's client certificate: it sends one of these TLS alerts. In
-   * TLS 1.3 the client's handshake is over before the signer has checked its certificate, so the
-   * alert can also come with the first answer. The JDK reports a received alert only in the message
-   * of its {@link SSLException}.
-   */
-  private static final Set<String> CERTIFICATE_ALERTS =
-      Set.of(
-          "bad_certificate",
-          "unsupported_certificate",
-          "certificate_revoked",
-          "certificate_expired",
-          "certificate_unknown",
-          "certificate_required");
-
-  private static final String RECEIVED_ALERT = "Received fatal alert: ";
   static final String CERTIFICATE_REFUSED =
       "The enclave signer does not accept this client certificate";
 
@@ -382,7 +366,9 @@ public final class EnclaveClient implements Closeable {
         try {
           return sendAndDecode(pooled, opcode, body, decoder);
         } catch (final IOException e) {
-          if (closed || e instanceof SocketTimeoutException || refusesClientCertificate(e)) {
+          if (closed
+              || e instanceof SocketTimeoutException
+              || e instanceof CertificateRefusedException) {
             throw unavailable(e);
           }
           // most likely stale: try a new connection
@@ -518,24 +504,6 @@ public final class EnclaveClient implements Closeable {
     return unavailable(cause, ioTimeoutMillis, !EnclaveAddress.mayConnectLater(cause));
   }
 
-  /**
-   * Whether {@code failure}, or one of its causes, is a TLS alert by which the signer refused this
-   * end's client certificate. The JDK words it {@code (certificate_unknown) Received fatal alert:
-   * certificate_unknown}.
-   */
-  static boolean refusesClientCertificate(final Throwable failure) {
-    for (Throwable e = failure; e != null; e = e.getCause()) {
-      final String message = e.getMessage();
-      final int received = message == null ? -1 : message.indexOf(RECEIVED_ALERT);
-      if (e instanceof SSLException
-          && received >= 0
-          && CERTIFICATE_ALERTS.contains(message.substring(received + RECEIVED_ALERT.length()))) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   /** Waiting cannot help: the signer accepts this certificate only once its trust changes. */
   static EnclaveUnavailableException certificateRefused(final IOException cause) {
     return new EnclaveUnavailableException(CERTIFICATE_REFUSED, cause, true);
@@ -575,7 +543,7 @@ public final class EnclaveClient implements Closeable {
     if (closed) {
       return closedFailure();
     }
-    if (refusesClientCertificate(cause)) {
+    if (cause instanceof CertificateRefusedException) {
       return certificateRefused(cause);
     }
     if (cause instanceof SocketTimeoutException) {

@@ -289,10 +289,43 @@ class TlsConnectionTest {
     final CompletableFuture<TlsConnection> server = acceptTls();
     final ObservedConnection raw = new ObservedConnection(connectRaw());
     final SSLContext pinnedElsewhere = TestChannelPki.create().clientContext();
+    // this end refused the peer's certificate, not the other way round
     assertThatThrownBy(() -> TlsConnection.handshake(raw, Tls.clientEngine(pinnedElsewhere)))
-        .isInstanceOf(SSLHandshakeException.class);
-    assertThat(server).failsWithin(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        .isInstanceOf(SSLHandshakeException.class)
+        .isNotInstanceOf(CertificateRefusedException.class);
+    // the server's certificate is the one refused
+    assertThatThrownBy(server::join).cause().isInstanceOf(CertificateRefusedException.class);
     assertThat(raw.closed).isTrue();
+  }
+
+  @Test
+  void aServerThatRefusesTheClientCertificateFailsTheClientsFirstRead() throws Exception {
+    final SSLContext refusing =
+        Tls.context(
+            TestChannelPki.keyManagers(PKI.enclave()),
+            Tls.clientTrust(
+                chain -> {
+                  throw new CertificateException("not this client");
+                }),
+            null);
+    final CompletableFuture<TlsConnection> server = acceptTls(refusing);
+    // in TLS 1.3 the client's handshake is over before the server checks the client's certificate
+    try (TlsConnection client =
+        TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.clientContext()))) {
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessageContaining("certificate_unknown");
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessage("The TLS connection failed earlier");
+      assertThatThrownBy(() -> client.write(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class);
+    }
+    // the server refused the certificate itself
+    assertThatThrownBy(server::join)
+        .cause()
+        .isInstanceOf(SSLHandshakeException.class)
+        .isNotInstanceOf(CertificateRefusedException.class);
   }
 
   @Test

@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
+import tech.pegasys.web3signer.enclave.transport.CertificateRefusedException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 
@@ -244,7 +245,7 @@ public final class ProvisioningSession implements Closeable {
     } catch (final IOException e) {
       client.closeConnection(connection);
       // in TLS 1.3 a refused client certificate shows with the first answer
-      throw EnclaveClient.refusesClientCertificate(e)
+      throw e instanceof CertificateRefusedException
           ? EnclaveClient.certificateRefused(e)
           : new EnclaveUnavailableException("Provisioning connection failed", e);
     } catch (final Throwable e) {
