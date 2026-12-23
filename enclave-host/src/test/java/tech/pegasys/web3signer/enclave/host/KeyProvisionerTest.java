@@ -467,8 +467,9 @@ class KeyProvisionerTest {
   void waitsForAnEnclaveThatStartsLate() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(1);
     enclave.setAnswering(false);
+    // later than the 2 s minimum wait, so that only the 10 s wait given here can reach it
     CompletableFuture.runAsync(
-        () -> enclave.setAnswering(true), CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
+        () -> enclave.setAnswering(true), CompletableFuture.delayedExecutor(3, TimeUnit.SECONDS));
     final KeyProvisioner.Result result =
         new KeyProvisioner(
                 dev,
