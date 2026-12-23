@@ -602,21 +602,21 @@ Invariants:
 - **Timeouts:** `requestTimeout` (default 2 s) bounds the wait for a free connection and each read
   and write call; the TLS handshake of a new pooled connection may take it plus the connect timeout
   in all. Provisioning responses take the session's timeout (default `DEFAULT_PROVISIONING_TIMEOUT`,
-  310 s: the 5 min a `LOAD_KEYS` may run, plus a margin), which is the only limit of a `LOAD_KEYS`
-  and of a provisioning connection's handshake. Every other provisioning request also has a deadline
-  of its own, `ProvisioningSession.REQUEST_TIMEOUT` (40 s: the 30 s the signer allows it, plus a
-  margin) or the session's timeout if shorter, after which the session closes its connection.
-  `KeyProvisioner` gives the handshake and its first `STATUS` what is left of its wait instead (a
-  wait of at least 2 s); its final key-count `STATUS` is best effort. `connectTimeout` bounds each
-  connect, pooled or provisioning; it equals `requestTimeout` unless given, so that a client with a
-  long request timeout can still give up quickly on an address that drops packets. A frame takes at
-  least two reads, the header and the body, so a signer that answers slowly but steadily can take
-  longer than one timeout. A request to a signer that stops answering fails after about one request
-  timeout (the read on its pooled connection). The worst case is a full wait for a free connection,
-  then a stale pooled connection, then a new one whose connect runs up to the connect timeout, whose
-  handshake runs up to the request timeout plus the connect timeout in all, and whose write and read
-  each run up to the request timeout: 5 request timeouts and 2 connect timeouts, 14 s with the
-  defaults.
+  310 s: the 5 min a `LOAD_KEYS` may run, plus a margin), which is the only limit of a `LOAD_KEYS`.
+  A provisioning connection's handshake takes it too, unless the caller gives a shorter handshake
+  timeout. Every other provisioning request also has a deadline of its own,
+  `ProvisioningSession.REQUEST_TIMEOUT` (40 s: the 30 s the signer allows it, plus a margin) or the
+  session's timeout if shorter, after which the session closes its connection. `KeyProvisioner`
+  limits both the handshake and its first `STATUS` by what is left of its wait (a wait of at least 2
+  s); its final key-count `STATUS` is best effort. `connectTimeout` bounds each connect, pooled or
+  provisioning; it equals `requestTimeout` unless given, so that a client with a long request
+  timeout can still give up quickly on an address that drops packets. A frame takes at least two
+  reads, the header and the body, so a signer that answers slowly but steadily can take longer than
+  one timeout. A request to a signer that stops answering fails after about one request timeout (the
+  read on its pooled connection). The worst case is a full wait for a free connection, then a stale
+  pooled connection, then a new one whose connect runs up to the connect timeout, whose handshake
+  runs up to the request timeout plus the connect timeout in all, and whose write and read each run
+  up to the request timeout: 5 request timeouts and 2 connect timeouts, 14 s with the defaults.
 - **Closing:** `close` closes every connection, provisioning sessions included, which fails the
   requests in flight, and fails the callers that wait for a connection. A connection can be closed
   while another thread is inside a call on it: the socket is shut down at once, which wakes that
