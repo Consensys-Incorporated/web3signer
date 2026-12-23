@@ -17,6 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import tech.pegasys.web3signer.TrackingLogAppender;
 import tech.pegasys.web3signer.core.service.http.handlers.ErrorResponseException;
 import tech.pegasys.web3signer.core.service.http.handlers.JsonErrorHandler;
+import tech.pegasys.web3signer.enclave.client.EnclaveException;
+import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 
 import java.util.concurrent.TimeUnit;
@@ -69,6 +71,16 @@ class RunnerJsonErrorHandlersTest {
               throw new SignerUnavailableException(
                   new IllegalStateException("Enclave signer did not answer within 2000 ms"));
             });
+    // as EnclaveBlsArtifactSigner lets an enclave refusal other than an unavailable signer through
+    router
+        .get("/enclave-refused")
+        .blockingHandler(
+            ctx -> {
+              throw new EnclaveException(
+                  Protocol.SIGNING_ROOT_MISMATCH,
+                  "SIGN_BLOCK",
+                  "the signing root differs from the one the enclave computed");
+            });
     router.post("/consumes").consumes("application/json").handler(ctx -> ctx.response().end());
     server =
         vertx
@@ -115,6 +127,18 @@ class RunnerJsonErrorHandlersTest {
 
     assertThat(reply.status()).isEqualTo(503);
     assertThat(reply.body()).isEqualTo("{\"code\":503,\"message\":\"Signer unavailable\"}");
+  }
+
+  /**
+   * An enclave that refuses to sign because the signing root it computed differs from the one
+   * Web3Signer sent answers 500, without the enclave's detail.
+   */
+  @Test
+  void aSigningRootTheEnclaveRefusesIsAnInternalServerError() throws Exception {
+    final Reply reply = send(HttpMethod.GET, "/enclave-refused", null, null);
+
+    assertThat(reply.status()).isEqualTo(500);
+    assertThat(reply.body()).isEqualTo("{\"code\":500,\"message\":\"Internal Server Error\"}");
   }
 
   @Test

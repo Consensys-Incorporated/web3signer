@@ -12,6 +12,8 @@
  */
 package tech.pegasys.web3signer.core;
 
+import tech.pegasys.web3signer.core.EnclaveSignerSupervisor.Provisioning;
+import tech.pegasys.web3signer.core.EnclaveSignerSupervisor.ProvisioningState;
 import tech.pegasys.web3signer.signing.SignerUnavailableException;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader;
 import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.EnclaveSignerStatus;
@@ -19,6 +21,7 @@ import tech.pegasys.web3signer.signing.bulkloading.BlsEnclaveBulkLoader.LoadedSi
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import io.vertx.core.Context;
 import io.vertx.core.Future;
@@ -32,8 +35,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * Asks the enclave signer for its status on every check: UP when it answers, holds keys and still
- * holds the key of every loaded signer. Checks that arrive while one is running share its result,
+ * Asks the enclave signer for its status on every check, on a signing connection: UP when
+ * Web3Signer provisioned it, it answers, holds keys and still holds the key of every loaded signer.
+ * The data carries the outcome of provisioning: {@code provisioning}, with {@code last-error} and
+ * {@code next-attempt} after a failure. Checks that arrive while one is running share its result,
  * so a hung enclave occupies one thread.
  */
 public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
@@ -43,14 +48,18 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
   public static final long TIMEOUT_MILLIS = 5_000;
 
   private final BlsEnclaveBulkLoader enclave;
+  private final Supplier<Provisioning> provisioning;
   private final WorkerExecutor executor;
   private final AtomicReference<Future<Status>> running = new AtomicReference<>();
   // only touched by the one probe that runs at a time
   private String lastFailure;
 
   public EnclaveSignerHealthCheck(
-      final BlsEnclaveBulkLoader enclave, final WorkerExecutor executor) {
+      final BlsEnclaveBulkLoader enclave,
+      final Supplier<Provisioning> provisioning,
+      final WorkerExecutor executor) {
     this.enclave = enclave;
+    this.provisioning = provisioning;
     this.executor = executor;
   }
 
@@ -76,11 +85,11 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
               .otherwise(
                   failure -> {
                     LOG.error("Enclave signer health check failed", failure);
-                    return down();
+                    return Status.KO(unavailable());
                   });
     } catch (final RuntimeException e) {
       // the executor is closed, at shutdown
-      probing = Future.succeededFuture(down());
+      probing = Future.succeededFuture(Status.KO(unavailable()));
     }
     probing.onComplete(
         result -> {
@@ -91,6 +100,8 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
   }
 
   private Status probe() {
+    // taken first: a provisioning that ends during the probe then cannot make it UP early
+    final Provisioning provisioned = provisioning.get();
     final EnclaveSignerStatus status;
     try {
       status = enclave.status();
@@ -100,7 +111,7 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
         LOG.warn("Enclave signer health check is down: {}", e.getMessage());
       }
       lastFailure = e.getMessage();
-      return down();
+      return Status.KO(withProvisioning(unavailable(), provisioned));
     }
     lastFailure = null;
     final JsonObject data =
@@ -108,9 +119,22 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
             .put("keys", status.keyCount())
             .put("boot-id", status.bootId())
             .put("loaded-signers", status.loadedSigners().name());
-    return status.keyCount() > 0 && signs(status.loadedSigners())
+    withProvisioning(data, provisioned);
+    return provisioned.state() == ProvisioningState.PROVISIONED
+            && status.keyCount() > 0
+            && signs(status.loadedSigners())
         ? Status.OK(data)
         : Status.KO(data);
+  }
+
+  private static JsonObject withProvisioning(
+      final JsonObject data, final Provisioning provisioned) {
+    data.put("provisioning", provisioned.state().name());
+    provisioned.lastError().ifPresent(error -> data.put("last-error", error));
+    provisioned
+        .nextAttempt()
+        .ifPresent(nextAttempt -> data.put("next-attempt", nextAttempt.toString()));
+    return data;
   }
 
   // added keys wait for a reload, but the loaded ones still sign
@@ -118,7 +142,7 @@ public class EnclaveSignerHealthCheck implements Handler<Promise<Status>> {
     return loadedSigners == LoadedSigners.CURRENT || loadedSigners == LoadedSigners.KEYS_ADDED;
   }
 
-  private Status down() {
-    return Status.KO(new JsonObject().put("error", SignerUnavailableException.MESSAGE));
+  private static JsonObject unavailable() {
+    return new JsonObject().put("error", SignerUnavailableException.MESSAGE);
   }
 }

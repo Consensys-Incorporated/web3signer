@@ -18,6 +18,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
 
 import java.nio.file.Path;
+import java.util.Optional;
 
 /** Settings of the experimental enclave signer key source. */
 public interface EnclaveSignerParameters {
@@ -31,10 +32,10 @@ public interface EnclaveSignerParameters {
   String getAddress();
 
   /**
-   * Largest number of connections to the enclave signer, opened on demand. One is kept for the
-   * status check and the rest limit the signing requests in flight, so it must be at least 2. The
-   * enclave signer serves {@link Protocol#MAX_CONNECTIONS} and the host needs one to provision it,
-   * so it must be fewer than that.
+   * Largest number of signing connections to the enclave signer, opened on demand. One is kept for
+   * the status check and the rest limit the signing requests in flight, so it must be at least 2.
+   * The enclave signer serves {@link Protocol#MAX_CONNECTIONS} and Web3Signer needs one more to
+   * monitor and provision it, so it must be fewer than that.
    */
   int getMaxConnections();
 
@@ -50,11 +51,17 @@ public interface EnclaveSignerParameters {
   /** File whose first line is the password of {@link #getTlsKeyStoreFile()}. */
   Path getTlsKeyStorePasswordFile();
 
+  /** Key bundle written by {@code web3signer enclave seal}, which Web3Signer provisions. */
+  Path getBundleFile();
+
   /**
-   * File with the enclave signer's TLS public key, written by {@code web3signer enclave provision}
-   * and read again for every new connection.
+   * Whether to check first that this principal cannot release the data key without the enclave's
+   * evidence; empty for the default: true for bundles sealed with AWS KMS, false otherwise.
    */
-  Path getEnclavePublicKeyFile();
+  Optional<Boolean> getVerifyKeyPolicy();
+
+  /** Master key file for a bundle sealed with the dev platform; null for none. */
+  Path getDevMasterKeyFile();
 
   /** Fails with an {@link IllegalArgumentException} when the address does not parse. */
   default void validateAddress() {
@@ -67,7 +74,7 @@ public interface EnclaveSignerParameters {
         getMaxConnections() >= 2,
         "Enclave signer max connections must be at least 2, one for the status check: %s",
         getMaxConnections());
-    // past its limit the enclave signer drops connections, and the host needs one to provision it
+    // past its limit the enclave signer drops connections, and Web3Signer needs one to provision it
     checkArgument(
         getMaxConnections() <= MAX_CONNECTIONS_LIMIT,
         "Enclave signer max connections must be at most %s, one fewer than the enclave signer"
@@ -85,11 +92,10 @@ public interface EnclaveSignerParameters {
   }
 
   /**
-   * Fails with an {@link IllegalArgumentException} when the TLS keystore does not load. The enclave
-   * public key file is not checked: it may appear later, once the enclave is provisioned.
+   * Fails with an {@link IllegalArgumentException} when the TLS keystore does not load or holds no
+   * client identity.
    */
   default void validateTls() {
-    EnclaveTlsContexts.webSigner(
-        getTlsKeyStoreFile(), getTlsKeyStorePasswordFile(), getEnclavePublicKeyFile());
+    EnclaveTlsContexts.provisioner(getTlsKeyStoreFile(), getTlsKeyStorePasswordFile());
   }
 }
