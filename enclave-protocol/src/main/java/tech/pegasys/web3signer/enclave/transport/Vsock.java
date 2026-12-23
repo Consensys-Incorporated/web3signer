@@ -95,6 +95,11 @@ final class Vsock {
     };
   }
 
+  /** Whether a call that failed with {@code errno} says that the peer has closed the connection. */
+  static boolean peerClosed(final int errno) {
+    return errno == EPIPE || errno == ECONNRESET;
+  }
+
   /** An {@link IOException} that carries the {@code errno} of the failed call, and names it. */
   static final class ErrnoException extends IOException {
     private static final long serialVersionUID = 1L;

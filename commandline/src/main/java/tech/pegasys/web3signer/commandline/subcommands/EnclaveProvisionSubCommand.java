@@ -57,7 +57,8 @@ public class EnclaveProvisionSubCommand extends EnclaveSubCommand.Tool {
   @Option(
       names = "--wait-seconds",
       description =
-          "How long to wait for the enclave signer to answer (default: ${DEFAULT-VALUE}).",
+          "How long to wait for the enclave signer to answer, at least 2 seconds"
+              + " (default: ${DEFAULT-VALUE}).",
       paramLabel = "<SECONDS>")
   private int waitSeconds = 60;
 

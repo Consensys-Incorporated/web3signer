@@ -18,7 +18,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
-import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
@@ -41,7 +40,6 @@ import java.util.List;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLEngine;
 import javax.net.ssl.X509ExtendedTrustManager;
 import javax.security.auth.x500.X500Principal;
 
@@ -206,23 +204,28 @@ public final class TestChannelPki {
 
   /** As the real enclave: presents {@link #enclave()} and accepts any client chain. */
   public SSLContext enclaveContext() {
-    return Tls.context(keyManagers(enclave), new AcceptingTrustManager(null), null);
+    return Tls.context(keyManagers(enclave), Tls.clientTrust(chain -> {}), null);
   }
 
   /** Presents {@link #client()} and accepts {@link #enclave()}'s public key only. */
   public SSLContext clientContext() {
     return Tls.context(
-        keyManagers(client), new AcceptingTrustManager(enclave.certificate().getPublicKey()), null);
+        keyManagers(client), enclaveTrust(enclave.certificate().getPublicKey()), null);
   }
 
   /** Presents {@code identity} and accepts any enclave key. */
   public SSLContext clientContext(final Identity identity) {
-    return Tls.context(keyManagers(identity), new AcceptingTrustManager(null), null);
+    return Tls.context(keyManagers(identity), enclaveTrust(null), null);
+  }
+
+  /** Presents {@code identity} and accepts {@code enclaveKey} only. */
+  public SSLContext clientContext(final Identity identity, final PublicKey enclaveKey) {
+    return Tls.context(keyManagers(identity), enclaveTrust(enclaveKey), null);
   }
 
   /** Presents no certificate and accepts any enclave key. */
   public SSLContext anonymousContext() {
-    return Tls.context(null, new AcceptingTrustManager(null), null);
+    return Tls.context(null, enclaveTrust(null), null);
   }
 
   /**
@@ -287,7 +290,8 @@ public final class TestChannelPki {
     return keyStore.resolveSibling(keyStore.getFileName() + ".password");
   }
 
-  private static KeyManager[] keyManagers(final Identity identity) {
+  /** Key managers that present {@code identity}. */
+  public static KeyManager[] keyManagers(final Identity identity) {
     try {
       final KeyManagerFactory factory = KeyManagerFactory.getInstance("PKIX");
       factory.init(keyStore(identity), PASSWORD.toCharArray());
@@ -355,60 +359,18 @@ public final class TestChannelPki {
   }
 
   /**
-   * Accepts any client chain, as the enclave does, and a server chain whose key is {@code
-   * pinnedServerKey}, or any server chain when that is null.
+   * Accepts a server chain whose key is {@code enclaveKey}, or any server chain when it is null.
    */
-  private static final class AcceptingTrustManager extends X509ExtendedTrustManager {
-    private final byte[] pinnedServerKey;
-
-    AcceptingTrustManager(final PublicKey pinnedServerKey) {
-      this.pinnedServerKey = pinnedServerKey == null ? null : pinnedServerKey.getEncoded();
-    }
-
-    private void checkServer(final X509Certificate[] chain) throws CertificateException {
-      if (chain == null || chain.length == 0) {
-        throw new CertificateException("no server certificate");
-      }
-      if (pinnedServerKey != null
-          && !Arrays.equals(pinnedServerKey, chain[0].getPublicKey().getEncoded())) {
-        throw new CertificateException("not the test enclave key");
-      }
-    }
-
-    @Override
-    public void checkClientTrusted(final X509Certificate[] chain, final String authType) {}
-
-    @Override
-    public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket) {}
-
-    @Override
-    public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine) {}
-
-    @Override
-    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public X509Certificate[] getAcceptedIssuers() {
-      return new X509Certificate[0];
-    }
+  private static X509ExtendedTrustManager enclaveTrust(final PublicKey enclaveKey) {
+    final byte[] pinned = enclaveKey == null ? null : enclaveKey.getEncoded();
+    return Tls.serverTrust(
+        chain -> {
+          if (chain == null || chain.length == 0) {
+            throw new CertificateException("no server certificate");
+          }
+          if (pinned != null && !Arrays.equals(pinned, chain[0].getPublicKey().getEncoded())) {
+            throw new CertificateException("not the test enclave key");
+          }
+        });
   }
 }

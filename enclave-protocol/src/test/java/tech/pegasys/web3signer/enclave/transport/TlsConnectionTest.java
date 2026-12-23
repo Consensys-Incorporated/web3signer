@@ -21,11 +21,12 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 
 import java.io.IOException;
 import java.net.ConnectException;
-import java.net.Socket;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
@@ -38,7 +39,6 @@ import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLHandshakeException;
 import javax.net.ssl.SSLParameters;
-import javax.net.ssl.X509ExtendedTrustManager;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -217,8 +217,22 @@ class TlsConnectionTest {
 
   @Test
   void everyConnectionFromOneClientContextChecksTheEnclaveCertificate() throws Exception {
-    final CountingTrustManager trust = new CountingTrustManager();
-    final SSLContext context = Tls.context(null, trust, null);
+    // accepts the test enclave's key only, as Web3Signer pins the enclave's, and counts the checks,
+    // which a resumed session would skip
+    final byte[] enclaveKey = PKI.enclave().certificate().getPublicKey().getEncoded();
+    final AtomicInteger serverChecks = new AtomicInteger();
+    final SSLContext context =
+        Tls.context(
+            TestChannelPki.keyManagers(PKI.client()),
+            Tls.serverTrust(
+                chain -> {
+                  serverChecks.incrementAndGet();
+                  if (chain.length == 0
+                      || !Arrays.equals(enclaveKey, chain[0].getPublicKey().getEncoded())) {
+                    throw new CertificateException("not the test enclave key");
+                  }
+                }),
+            null);
     // one server context, as in the enclave: only its own session tickets can resume a session
     final SSLContext serverContext = PKI.enclaveContext();
     for (int i = 0; i < 2; i++) {
@@ -229,7 +243,7 @@ class TlsConnectionTest {
         Frames.readResponse(pair.client());
       }
     }
-    assertThat(trust.serverChecks).hasValue(2);
+    assertThat(serverChecks).hasValue(2);
   }
 
   @Test
@@ -266,9 +280,36 @@ class TlsConnectionTest {
   }
 
   @Test
-  void anAnonymousClientGivesNoPeerCertificate() throws Exception {
-    try (Pair pair = connect(PKI.anonymousContext(), connectRaw())) {
-      assertThat(Tls.peerCertificate(pair.server().tlsSession().orElseThrow())).isEmpty();
+  void aServerRefusesAClientWithoutACertificate() throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls();
+    // in TLS 1.3 the client learns of the refusal with its first read
+    try (TlsConnection client =
+        TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.anonymousContext()))) {
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessageContaining("certificate_required");
+    }
+    assertThatThrownBy(server::join).cause().isInstanceOf(SSLHandshakeException.class);
+  }
+
+  @Test
+  void anAnonymousClientGivesNoPeerCertificateToAServerThatOnlyWantsOne() throws Exception {
+    final CompletableFuture<TlsConnection> accepted =
+        CompletableFuture.supplyAsync(
+            () -> {
+              try {
+                final SSLEngine engine = Tls.serverEngine(PKI.enclaveContext());
+                engine.setWantClientAuth(true);
+                return TlsConnection.handshake(listener.accept(), engine);
+              } catch (final IOException e) {
+                throw new CompletionException(e);
+              }
+            });
+    try (TlsConnection client =
+            TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.anonymousContext()));
+        TlsConnection server = accepted.get(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+      assertThat(Tls.peerCertificate(server.tlsSession().orElseThrow())).isEmpty();
+      assertThat(client.tlsSession()).isPresent();
     }
   }
 
@@ -277,10 +318,35 @@ class TlsConnectionTest {
     final CompletableFuture<TlsConnection> server = acceptTls();
     final ObservedConnection raw = new ObservedConnection(connectRaw());
     final SSLContext pinnedElsewhere = TestChannelPki.create().clientContext();
+    // this end refused the peer's certificate, not the other way round
     assertThatThrownBy(() -> TlsConnection.handshake(raw, Tls.clientEngine(pinnedElsewhere)))
-        .isInstanceOf(SSLHandshakeException.class);
-    assertThat(server).failsWithin(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+        .isInstanceOf(SSLHandshakeException.class)
+        .isNotInstanceOf(CertificateRefusedException.class);
+    // the server's certificate is the one refused
+    assertThatThrownBy(server::join).cause().isInstanceOf(CertificateRefusedException.class);
     assertThat(raw.closed).isTrue();
+  }
+
+  @Test
+  void aServerThatRefusesTheClientCertificateFailsTheClientsFirstRead() throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls(refusingServerContext());
+    // in TLS 1.3 the client's handshake is over before the server checks the client's certificate
+    try (TlsConnection client =
+        TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.clientContext()))) {
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessageContaining("certificate_unknown");
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessage("The TLS connection failed earlier");
+      assertThatThrownBy(() -> client.write(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class);
+    }
+    // the server refused the certificate itself
+    assertThatThrownBy(server::join)
+        .cause()
+        .isInstanceOf(SSLHandshakeException.class)
+        .isNotInstanceOf(CertificateRefusedException.class);
   }
 
   @Test
@@ -302,15 +368,86 @@ class TlsConnectionTest {
     assertThat(raw.closed).isTrue();
   }
 
+  @Test
+  void aWriteThatThePeerCutShortReportsTheAlertItSentBeforeClosing() throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls(refusingServerContext());
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (TlsConnection client =
+        TlsConnection.handshake(raw, Tls.clientEngine(PKI.clientContext()))) {
+      // the server has sent its alert and closed; over vsock the next write fails at once
+      assertThatThrownBy(server::join).isInstanceOf(CompletionException.class);
+      final SocketException brokenPipe = new SocketException("Broken pipe");
+      raw.writeFailure = brokenPipe;
+      assertThatThrownBy(() -> client.write(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessageContaining("certificate_unknown")
+          .satisfies(e -> assertThat(e.getSuppressed()).contains(brokenPipe));
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class);
+    }
+  }
+
+  @Test
+  void aWriteThatThePeerCutShortWithoutAnAlertKeepsItsFailure() throws Exception {
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (Pair pair = connect(PKI.clientContext(), raw)) {
+      pair.server().close();
+      final SocketException brokenPipe = new SocketException("Broken pipe");
+      raw.writeFailure = brokenPipe;
+      assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(brokenPipe);
+    }
+  }
+
+  @Test
+  void aWriteThatThePeerCutShortIgnoresTheDataItSentBeforeClosing() throws Exception {
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (Pair pair = connect(PKI.clientContext(), raw)) {
+      // more than the application buffer holds: three full records
+      pair.server().write(new byte[3 * 16_384], 0, 3 * 16_384);
+      pair.server().close();
+      final SocketException brokenPipe = new SocketException("Broken pipe");
+      raw.writeFailure = brokenPipe;
+      assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(brokenPipe);
+    }
+  }
+
+  @Test
+  void aWriteFailureThatDoesNotSayThePeerClosedReadsNothing() throws Exception {
+    for (final IOException failure :
+        List.of(
+            new SocketTimeoutException("Write timed out"),
+            new IOException("write failed: ENOBUFS (no buffer space available), errno 105"))) {
+      final ObservedConnection raw = new ObservedConnection(connectRaw());
+      try (Pair pair = connect(PKI.clientContext(), raw)) {
+        raw.writeFailure = failure;
+        final CountDownLatch reading = raw.signalNextRead();
+        // the peer is still there and sends nothing: a read would wait for the read timeout
+        assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(failure);
+        assertThat(reading.getCount()).isOne();
+      }
+    }
+  }
+
+  private static SSLContext refusingServerContext() {
+    return Tls.context(
+        TestChannelPki.keyManagers(PKI.enclave()),
+        Tls.clientTrust(
+            chain -> {
+              throw new CertificateException("not this client");
+            }),
+        null);
+  }
+
   /**
    * A raw connection that counts the writes reaching it, signals the next read once asked to,
-   * records its close, and can fail reads or corrupt the next write.
+   * records its close, and can fail reads and writes or corrupt the next write.
    */
   private static final class ObservedConnection implements Connection {
     private final Connection delegate;
     private final AtomicInteger writes = new AtomicInteger();
     private volatile CountDownLatch nextRead;
     private volatile IOException readFailure;
+    private volatile IOException writeFailure;
     private volatile boolean corruptNextWrite;
     private volatile boolean closed;
 
@@ -340,6 +477,10 @@ class TlsConnectionTest {
     @Override
     public void write(final byte[] buffer, final int offset, final int length) throws IOException {
       writes.incrementAndGet();
+      final IOException failure = writeFailure;
+      if (failure != null) {
+        throw failure;
+      }
       if (corruptNextWrite) {
         corruptNextWrite = false;
         // the last byte of a record is part of its authentication tag
@@ -355,67 +496,6 @@ class TlsConnectionTest {
     public void close() {
       closed = true;
       delegate.close();
-    }
-  }
-
-  /**
-   * Accepts the test enclave's key only, as Web3Signer pins the enclave's, and counts the checks,
-   * which a resumed session would skip.
-   */
-  private static final class CountingTrustManager extends X509ExtendedTrustManager {
-    private final byte[] enclaveKey = PKI.enclave().certificate().getPublicKey().getEncoded();
-    private final AtomicInteger serverChecks = new AtomicInteger();
-
-    private void checkServer(final X509Certificate[] chain) throws CertificateException {
-      serverChecks.incrementAndGet();
-      if (chain.length == 0 || !Arrays.equals(enclaveKey, chain[0].getPublicKey().getEncoded())) {
-        throw new CertificateException("not the test enclave key");
-      }
-    }
-
-    @Override
-    public void checkServerTrusted(final X509Certificate[] chain, final String authType)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkServerTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine)
-        throws CertificateException {
-      checkServer(chain);
-    }
-
-    @Override
-    public void checkClientTrusted(final X509Certificate[] chain, final String authType)
-        throws CertificateException {
-      throw new CertificateException("not a server");
-    }
-
-    @Override
-    public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final Socket socket)
-        throws CertificateException {
-      throw new CertificateException("not a server");
-    }
-
-    @Override
-    public void checkClientTrusted(
-        final X509Certificate[] chain, final String authType, final SSLEngine engine)
-        throws CertificateException {
-      throw new CertificateException("not a server");
-    }
-
-    @Override
-    public X509Certificate[] getAcceptedIssuers() {
-      return new X509Certificate[0];
     }
   }
 }

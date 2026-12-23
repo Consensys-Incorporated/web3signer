@@ -17,6 +17,7 @@ import java.net.ConnectException;
 import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.util.Optional;
+import java.util.Set;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import javax.net.ssl.SSLEngineResult.HandshakeStatus;
@@ -31,12 +32,24 @@ import javax.net.ssl.SSLSession;
  * post-handshake message that needs an answer, such as a KeyUpdate, writes the answer itself; a
  * write sends what the engine queues behind its data, such as its own KeyUpdate. A read or write
  * that fails in TLS sends the engine's alert to the peer, and every later read and write fails too.
- * {@link #close()} closes the raw connection only, without a close_notify, since it may come from
- * another thread; frames carry their length, so a truncated stream surfaces as the end of the
- * stream.
+ * A peer that refuses this end's certificate gives a {@link CertificateRefusedException}, in the
+ * handshake or, in TLS 1.3, in a read after it. {@link #close()} closes the raw connection only,
+ * without a close_notify, since it may come from another thread; frames carry their length, so a
+ * truncated stream surfaces as the end of the stream.
  */
 public final class TlsConnection implements Connection {
   private static final ByteBuffer[] NOTHING = {ByteBuffer.allocate(0)};
+  // the alerts by which a peer refuses this end's certificate; the JDK reports a received alert
+  // only in the message of its SSLException
+  private static final Set<String> CERTIFICATE_ALERTS =
+      Set.of(
+          "bad_certificate",
+          "unsupported_certificate",
+          "certificate_revoked",
+          "certificate_expired",
+          "certificate_unknown",
+          "certificate_required");
+  private static final String RECEIVED_ALERT = "Received fatal alert: ";
 
   private final Connection raw;
   private final SSLEngine engine;
@@ -61,8 +74,9 @@ public final class TlsConnection implements Connection {
    * closed. A peer that closes or resets the connection before the handshake finishes gives a
    * {@link ConnectException}, which {@link EnclaveAddress#mayConnectLater} treats as transient: the
    * signer drops connections past its limit and while it restarts. A TLS alert stays an {@link
-   * SSLException}; when this end's engine fails the handshake, its alert goes to the peer before
-   * {@code raw} is closed, so the peer gets an {@link SSLException} too.
+   * SSLException}, a {@link CertificateRefusedException} when it refuses this end's certificate;
+   * when this end's engine fails the handshake, its alert goes to the peer before {@code raw} is
+   * closed, so the peer gets an {@link SSLException} too.
    */
   public static TlsConnection handshake(final Connection raw, final SSLEngine engine)
       throws IOException {
@@ -117,9 +131,29 @@ public final class TlsConnection implements Connection {
         status = result.getHandshakeStatus();
       }
     } catch (final SSLException e) {
-      sendPendingAlert(e);
-      throw e;
+      final SSLException reported = classified(e);
+      sendPendingAlert(reported);
+      throw reported;
     }
+  }
+
+  /**
+   * {@code e} as a {@link CertificateRefusedException} when the peer refused this end's
+   * certificate.
+   */
+  private static SSLException classified(final SSLException e) {
+    for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+      final String message = cause.getMessage();
+      final int received = message == null ? -1 : message.indexOf(RECEIVED_ALERT);
+      if (cause instanceof SSLException
+          && received >= 0
+          && CERTIFICATE_ALERTS.contains(message.substring(received + RECEIVED_ALERT.length()))) {
+        return e instanceof CertificateRefusedException
+            ? e
+            : new CertificateRefusedException(e.getMessage(), e);
+      }
+    }
+    return e;
   }
 
   /**
@@ -140,15 +174,18 @@ public final class TlsConnection implements Connection {
 
   /** Remembers a TLS failure for later reads and writes, and sends the engine's alert. */
   private SSLException failed(final SSLException e) {
-    failure = e;
-    sendPendingAlert(e);
-    return e;
+    failure = classified(e);
+    sendPendingAlert(failure);
+    return failure;
   }
 
   /** After a TLS failure the engine is closed for good: a read would see a clean end of stream. */
   private void checkNotFailed() throws SSLException {
     if (failure != null) {
-      throw new SSLException("The TLS connection failed earlier", failure);
+      final String message = "The TLS connection failed earlier";
+      throw failure instanceof CertificateRefusedException
+          ? new CertificateRefusedException(message, failure)
+          : new SSLException(message, failure);
     }
   }
 
@@ -220,7 +257,45 @@ public final class TlsConnection implements Connection {
       }
     } catch (final SSLException e) {
       throw failed(e);
+    } catch (final IOException e) {
+      // only a peer that has closed has sent all it will: reading that cannot block
+      throw saysPeerClosed(e) ? alertOr(e) : e;
     }
+  }
+
+  /** Whether a failed write says that the peer has closed the connection. */
+  private static boolean saysPeerClosed(final IOException writeFailure) {
+    return writeFailure instanceof Vsock.ErrnoException vsock
+        ? Vsock.peerClosed(vsock.errno())
+        : writeFailure instanceof SocketException;
+  }
+
+  /**
+   * The alert that a peer sent before it closed, in place of the write that its close cut short.
+   * Over vsock a peer that refuses this end's certificate and closes at once fails the first write
+   * with a broken pipe, while its alert waits unread. Without an alert, {@code writeFailure}.
+   */
+  private IOException alertOr(final IOException writeFailure) {
+    try {
+      SSLEngineResult result;
+      do {
+        // the connection is over: what the peer sent before its alert is of no use
+        appIn.position(appIn.limit());
+        result = unwrap();
+        if (result != null && result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
+          runDelegatedTasks();
+        }
+      } while (result != null
+          && result.getStatus() != SSLEngineResult.Status.CLOSED
+          && result.bytesConsumed() > 0);
+    } catch (final SSLException alert) {
+      final SSLException reported = failed(alert);
+      reported.addSuppressed(writeFailure);
+      return reported;
+    } catch (final IOException e) {
+      writeFailure.addSuppressed(e);
+    }
+    return writeFailure;
   }
 
   /**

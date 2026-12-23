@@ -38,9 +38,14 @@ import java.util.concurrent.TimeUnit;
  * load the sealed keys. Additive; never retried once the enclave answers.
  */
 public final class KeyProvisioner {
-  private static final long RETRY_MILLIS = 1000;
-  // the shortest wait for the first STATUS of a session, whatever is left of connectWait
-  private static final Duration MIN_STATUS_WAIT = Duration.ofSeconds(2);
+  private static final Duration RETRY_PAUSE = Duration.ofSeconds(1);
+  // an attempt with less of the wait left would only time out, and hide why the earlier ones failed
+  private static final Duration MIN_ATTEMPT = Duration.ofMillis(250);
+  // the shortest wait for the enclave, so that a zero wait still gets a fair try
+  private static final Duration MIN_WAIT = Duration.ofSeconds(2);
+  // the shortest and the longest handshake timeout the client takes
+  private static final Duration MIN_BOUND = Duration.ofMillis(1);
+  private static final Duration MAX_BOUND = Duration.ofMillis(Integer.MAX_VALUE);
 
   // A fresh nonce per provisioning, checked in the evidence before the broker asks for the data
   // key. Without it, whatever answers at the enclave's address, holding the release key of an
@@ -53,7 +58,7 @@ public final class KeyProvisioner {
   /**
    * Provisioning options.
    *
-   * @param connectWait how long to retry while the enclave is not reachable
+   * @param connectWait how long to retry while the enclave is not reachable; at least 2 s
    * @param responseTimeout how long each {@code LOAD_KEYS} response may take; every other response
    *     gets at most {@link ProvisioningSession#REQUEST_TIMEOUT}
    * @param verifyKeyPolicy run the negative key policy check first
@@ -124,7 +129,9 @@ public final class KeyProvisioner {
     if (options.verifyKeyPolicy()) {
       broker.assertEvidenceRequired(bundle.dek());
     }
-    try (Connected connected = connect()) {
+    final long deadline =
+        System.nanoTime() + Math.max(options.connectWait().toNanos(), MIN_WAIT.toNanos());
+    try (Connected connected = connect(deadline)) {
       final ProvisioningSession session = connected.session();
       broker.checkPlatform(connected.status().platform());
       final byte[] nonce = new byte[NONCE_SIZE];
@@ -195,11 +202,10 @@ public final class KeyProvisioner {
   }
 
   /**
-   * Opens a provisioning session, retrying until the enclave answers or the wait expires. There is
-   * always one attempt, and none starts once the wait is over.
+   * Opens a provisioning session, retrying until the enclave answers or {@code deadline} (a {@link
+   * System#nanoTime()}) passes. There is always one attempt, and none starts once the wait is over.
    */
-  private Connected connect() {
-    final long deadline = System.nanoTime() + options.connectWait().toNanos();
+  private Connected connect(final long deadline) {
     EnclaveUnavailableException failure;
     // Once, and again while the wait has time left. Waiting cannot fix a permanent failure, such
     // as a missing vsock driver or a host name that does not resolve: that one is reported now.
@@ -214,38 +220,46 @@ public final class KeyProvisioner {
   }
 
   /**
-   * Sleeps until the next attempt is due, or the wait ends if that is sooner.
+   * Sleeps until the next attempt is due: after the usual pause, or sooner so that the attempt
+   * still gets {@link #MIN_ATTEMPT} of the wait.
    *
-   * @return whether the wait still has time left for another attempt. False once it is over, also
-   *     when it ended during this sleep: no attempt starts after the wait, as in {@code status}
+   * @return whether there is another attempt. False when less than {@link #MIN_ATTEMPT} of the wait
+   *     is left, without sleeping
    */
   private static boolean pauseBeforeRetry(final long deadline) {
-    final long remaining = deadline - System.nanoTime();
-    if (remaining <= 0) {
+    final long pause =
+        Math.min(RETRY_PAUSE.toNanos(), deadline - System.nanoTime() - MIN_ATTEMPT.toNanos());
+    if (pause < 0) {
       return false;
     }
     try {
-      TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(RETRY_MILLIS)));
+      TimeUnit.NANOSECONDS.sleep(pause);
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new EnclaveHostException("Interrupted while waiting for the enclave", e);
     }
-    return deadline - System.nanoTime() > 0;
+    return true;
+  }
+
+  /** What is left of the wait, as a timeout the client takes. */
+  private static Duration remaining(final long deadline) {
+    return Duration.ofNanos(
+        Math.min(Math.max(deadline - System.nanoTime(), MIN_BOUND.toNanos()), MAX_BOUND.toNanos()));
   }
 
   /**
    * Opens a session and asks for its status, since a proxy in front may accept before the enclave
-   * is up. This status waits for what is left of the wait (or {@link #MIN_STATUS_WAIT}, so that a
-   * zero wait still gets a fair try) in place of the session's request timeout; the retry loop then
-   * gives up or tries again.
+   * is up. The connect and the handshake, where the client runs one, together get only what is left
+   * of the wait in place of the client's longer limits, and so does this first status: the client
+   * ends a connect or handshake that takes longer, and the session a status that does; the retry
+   * loop then gives up or tries again.
    */
   private Connected open(final long deadline) {
     final ProvisioningSession session =
-        client.openProvisioningSession(options.responseTimeout(), requestTimeout);
-    final Duration bound =
-        Duration.ofNanos(Math.max(deadline - System.nanoTime(), MIN_STATUS_WAIT.toNanos()));
+        client.openProvisioningSession(
+            options.responseTimeout(), requestTimeout, remaining(deadline));
     try {
-      return new Connected(session, session.status(bound));
+      return new Connected(session, session.status(remaining(deadline)));
     } catch (final RuntimeException e) {
       session.close();
       throw e;

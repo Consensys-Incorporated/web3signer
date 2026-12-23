@@ -24,6 +24,8 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.KeyLoadCounts;
 import tech.pegasys.web3signer.enclave.protocol.Messages.SealedKey;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.transport.EnclaveAddress;
+import tech.pegasys.web3signer.enclave.transport.Listener;
+import tech.pegasys.web3signer.enclave.transport.TestChannelPki;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -381,19 +383,20 @@ class KeyProvisionerTest {
               throw new ConnectException("Connection refused");
             },
             EnclaveClient.Options.DEFAULT)) {
-      // shorter than the pause between attempts, so the wait ends during the first pause
+      // after the third attempt less of the wait is left than an attempt needs, so there is no
+      // fourth
       final KeyProvisioner.Options shortWait =
           new KeyProvisioner.Options(
-              Duration.ofMillis(300), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+              Duration.ofMillis(2200), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
       assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, shortWait).provision(bundle))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessageStartingWith("Enclave connection failed: ");
     }
-    assertThat(connects).hasValue(1);
+    assertThat(connects).hasValue(3);
   }
 
   @Test
-  void aZeroWaitStillGetsOneAttempt() {
+  void aZeroWaitStillWaitsTheMinimum() {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     final AtomicInteger connects = new AtomicInteger();
     try (EnclaveClient refusing =
@@ -403,10 +406,15 @@ class KeyProvisionerTest {
               throw new ConnectException("Connection refused");
             },
             EnclaveClient.Options.DEFAULT)) {
+      final long start = System.nanoTime();
       assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, OPTIONS).provision(bundle))
           .isInstanceOf(EnclaveHostException.class);
+      // the last attempt starts early enough to get its share of the wait
+      assertThat(Duration.ofNanos(System.nanoTime() - start))
+          .isBetween(Duration.ofMillis(1600), Duration.ofMillis(2100));
     }
-    assertThat(connects).hasValue(1);
+    // at 0 s, 1 s and 1.75 s of the 2 s minimum wait
+    assertThat(connects).hasValue(3);
   }
 
   @Test
@@ -459,8 +467,9 @@ class KeyProvisionerTest {
   void waitsForAnEnclaveThatStartsLate() {
     final List<BLSKeyPair> keys = FakeEnclaveSigner.randomKeys(1);
     enclave.setAnswering(false);
+    // later than the 2 s minimum wait, so that only the 10 s wait given here can reach it
     CompletableFuture.runAsync(
-        () -> enclave.setAnswering(true), CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS));
+        () -> enclave.setAnswering(true), CompletableFuture.delayedExecutor(3, TimeUnit.SECONDS));
     final KeyProvisioner.Result result =
         new KeyProvisioner(
                 dev,
@@ -473,6 +482,30 @@ class KeyProvisionerTest {
             .provision(seal(keys));
     assertThat(result.counts()).isEqualTo(new KeyLoadCounts(1, 0, 0));
     assertThat(keys).allMatch(enclave::holds);
+  }
+
+  @Test
+  void theTlsHandshakeCountsAgainstTheWait() throws IOException {
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final TestChannelPki pki = TestChannelPki.shared();
+    // listens and never accepts: the connect succeeds, the TLS handshake never gets an answer
+    try (Listener silent = EnclaveAddress.tcp("127.0.0.1", 0).listen();
+        EnclaveClient silentClient =
+            EnclaveClient.create(
+                silent.address(), pki.clientContext(pki.client()), EnclaveClient.Options.DEFAULT)) {
+      final KeyProvisioner.Options longResponses =
+          new KeyProvisioner.Options(Duration.ofSeconds(1), Duration.ofMinutes(5), false, null);
+      // the session's 5 minute response timeout must not apply to the handshake
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(
+                      () -> new KeyProvisioner(dev, silentClient, longResponses).provision(bundle))
+                  .isInstanceOf(EnclaveHostException.class)
+                  .hasMessageMatching(
+                      "Enclave connection failed: Enclave signer did not complete the TLS"
+                          + " handshake within \\d+ ms"));
+    }
   }
 
   @Test
@@ -491,11 +524,39 @@ class KeyProvisionerTest {
               assertThatThrownBy(
                       () -> new KeyProvisioner(dev, shortRequests, longResponses).provision(bundle))
                   .isInstanceOf(EnclaveHostException.class)
-                  .hasMessage(
-                      "Enclave connection failed: The enclave did not answer STATUS within 2000"
+                  .hasMessageMatching(
+                      "Enclave connection failed: The enclave did not answer STATUS within \\d+"
                           + " ms"));
     }
     assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void anAttemptLateInTheWaitGetsOnlyWhatIsLeft() {
+    enclave.setSilent(true);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final AtomicInteger connects = new AtomicInteger();
+    // refused twice, then accepted by an enclave that never answers: the third attempt starts
+    // about 2 s into the 2.5 s wait
+    try (EnclaveClient lateEnclave =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> {
+              if (connects.incrementAndGet() <= 2) {
+                throw new ConnectException("Connection refused");
+              }
+              return enclave.address().connect(connectTimeout, ioTimeout);
+            },
+            EnclaveClient.Options.DEFAULT)) {
+      final KeyProvisioner.Options wait =
+          new KeyProvisioner.Options(Duration.ofMillis(2500), Duration.ofMinutes(5), false, null);
+      final long start = System.nanoTime();
+      assertThatThrownBy(() -> new KeyProvisioner(dev, lateEnclave, wait).provision(bundle))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessageMatching(
+              "Enclave connection failed: The enclave did not answer STATUS within \\d+ ms");
+      assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(3200));
+    }
+    assertThat(connects).hasValue(3);
   }
 
   @ParameterizedTest

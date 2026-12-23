@@ -22,7 +22,9 @@ import tech.pegasys.web3signer.enclave.protocol.Messages.Status;
 import tech.pegasys.web3signer.enclave.protocol.Messages.UnwrapDekRequest;
 import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import tech.pegasys.web3signer.enclave.protocol.UnsupportedProtocolVersionException;
+import tech.pegasys.web3signer.enclave.transport.CertificateRefusedException;
 import tech.pegasys.web3signer.enclave.transport.Connection;
+import tech.pegasys.web3signer.enclave.transport.Deadline;
 import tech.pegasys.web3signer.enclave.transport.Tls;
 
 import java.io.Closeable;
@@ -30,10 +32,6 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loads sealed BLS keys into the enclave signer. The enclave gives evidence for a fresh release
@@ -54,21 +52,6 @@ public final class ProvisioningSession implements Closeable {
    * one that runs longer than {@link Protocol#REQUEST_TIME_LIMIT}, plus a margin for the network.
    */
   public static final Duration REQUEST_TIMEOUT = Protocol.REQUEST_TIME_LIMIT.plusSeconds(10);
-
-  /** Closes the sessions of late answers; its one daemon thread starts with the first request. */
-  private static final ScheduledThreadPoolExecutor DEADLINES =
-      new ScheduledThreadPoolExecutor(
-          1,
-          runnable ->
-              Thread.ofPlatform()
-                  .name("enclave-provisioning-deadline")
-                  .daemon(true)
-                  .unstarted(runnable));
-
-  static {
-    // a cancelled deadline must not keep its session reachable until its time has passed
-    DEADLINES.setRemoveOnCancelPolicy(true);
-  }
 
   private final EnclaveClient client;
   private final Connection connection;
@@ -200,34 +183,26 @@ public final class ProvisioningSession implements Closeable {
    */
   private <T> T send(
       final int opcode, final byte[] body, final Duration timeout, final BodyDecoder<T> decoder) {
-    final AtomicBoolean waiting = new AtomicBoolean(true);
-    final ScheduledFuture<?> deadline =
-        DEADLINES.schedule(
-            () -> {
-              if (waiting.compareAndSet(true, false)) {
-                client.closeConnection(connection);
-              }
-            },
-            timeout.toNanos(),
-            TimeUnit.NANOSECONDS);
+    final Deadline deadline = Deadline.start(timeout, () -> client.closeConnection(connection));
+    T answer = null;
+    EnclaveUnavailableException failure = null;
+    final boolean inTime;
     try {
-      final T answer = exchange(opcode, body, decoder);
-      if (waiting.compareAndSet(true, false)) {
-        return answer;
-      }
-      // the deadline closed the connection just after the answer came in
-    } catch (final EnclaveException refused) {
-      // an answer: the deadline must not close the session now
-      waiting.set(false);
-      throw refused;
+      answer = exchange(opcode, body, decoder);
     } catch (final EnclaveUnavailableException e) {
-      if (waiting.compareAndSet(true, false)) {
-        throw e;
-      }
-      // the deadline closed the connection: the signer was slow, the connection did not drop
+      failure = e;
     } finally {
-      deadline.cancel(false);
+      // also on a refusal, which is an answer: the deadline must not close the session now
+      inTime = deadline.finish();
     }
+    if (inTime) {
+      if (failure != null) {
+        throw failure;
+      }
+      return answer;
+    }
+    // the deadline closed the connection: the signer was slow, the connection did not drop, or the
+    // answer came in just as the deadline ran
     throw new EnclaveUnavailableException(
         "The enclave did not answer "
             + Protocol.opcodeName(opcode)
@@ -243,7 +218,10 @@ public final class ProvisioningSession implements Closeable {
       throw refused; // a refusal leaves the session usable
     } catch (final IOException e) {
       client.closeConnection(connection);
-      throw new EnclaveUnavailableException("Provisioning connection failed", e);
+      // in TLS 1.3 a refused client certificate shows with the first answer
+      throw e instanceof CertificateRefusedException
+          ? EnclaveClient.certificateRefused(e)
+          : new EnclaveUnavailableException("Provisioning connection failed", e);
     } catch (final Throwable e) {
       // anything else, a version mismatch or an Error included, leaves the session unusable
       client.closeConnection(connection);
