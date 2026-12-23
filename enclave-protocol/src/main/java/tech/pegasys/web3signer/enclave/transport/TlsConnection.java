@@ -15,6 +15,7 @@ package tech.pegasys.web3signer.enclave.transport;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.Set;
@@ -256,7 +257,37 @@ public final class TlsConnection implements Connection {
       }
     } catch (final SSLException e) {
       throw failed(e);
+    } catch (final SocketTimeoutException e) {
+      // the peer is there but does not read: reading what it sent could take another timeout
+      throw e;
+    } catch (final IOException e) {
+      throw alertOr(e);
     }
+  }
+
+  /**
+   * The alert that a peer sent before it closed, in place of the write that its close cut short.
+   * Over vsock a peer that refuses this end's certificate and closes at once fails the first write
+   * with a broken pipe, while its alert waits unread. Without an alert, {@code writeFailure}.
+   */
+  private IOException alertOr(final IOException writeFailure) {
+    try {
+      SSLEngineResult result;
+      do {
+        result = unwrap();
+        if (result != null && result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
+          runDelegatedTasks();
+        }
+      } while (result != null
+          && result.getStatus() != SSLEngineResult.Status.CLOSED
+          && result.bytesConsumed() > 0);
+    } catch (final SSLException alert) {
+      alert.addSuppressed(writeFailure);
+      return failed(alert);
+    } catch (final IOException e) {
+      writeFailure.addSuppressed(e);
+    }
+    return writeFailure;
   }
 
   /**

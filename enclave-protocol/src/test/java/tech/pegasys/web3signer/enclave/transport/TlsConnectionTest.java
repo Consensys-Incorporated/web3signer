@@ -22,6 +22,7 @@ import tech.pegasys.web3signer.enclave.protocol.Protocol;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
@@ -300,15 +301,7 @@ class TlsConnectionTest {
 
   @Test
   void aServerThatRefusesTheClientCertificateFailsTheClientsFirstRead() throws Exception {
-    final SSLContext refusing =
-        Tls.context(
-            TestChannelPki.keyManagers(PKI.enclave()),
-            Tls.clientTrust(
-                chain -> {
-                  throw new CertificateException("not this client");
-                }),
-            null);
-    final CompletableFuture<TlsConnection> server = acceptTls(refusing);
+    final CompletableFuture<TlsConnection> server = acceptTls(refusingServerContext());
     // in TLS 1.3 the client's handshake is over before the server checks the client's certificate
     try (TlsConnection client =
         TlsConnection.handshake(connectRaw(), Tls.clientEngine(PKI.clientContext()))) {
@@ -347,15 +340,68 @@ class TlsConnectionTest {
     assertThat(raw.closed).isTrue();
   }
 
+  @Test
+  void aWriteThatThePeerCutShortReportsTheAlertItSentBeforeClosing() throws Exception {
+    final CompletableFuture<TlsConnection> server = acceptTls(refusingServerContext());
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (TlsConnection client =
+        TlsConnection.handshake(raw, Tls.clientEngine(PKI.clientContext()))) {
+      // the server has sent its alert and closed; over vsock the next write fails at once
+      assertThatThrownBy(server::join).isInstanceOf(CompletionException.class);
+      final SocketException brokenPipe = new SocketException("Broken pipe");
+      raw.writeFailure = brokenPipe;
+      assertThatThrownBy(() -> client.write(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class)
+          .hasMessageContaining("certificate_unknown")
+          .satisfies(e -> assertThat(e.getCause().getSuppressed()).contains(brokenPipe));
+      assertThatThrownBy(() -> client.read(new byte[1], 0, 1))
+          .isInstanceOf(CertificateRefusedException.class);
+    }
+  }
+
+  @Test
+  void aWriteThatThePeerCutShortWithoutAnAlertKeepsItsFailure() throws Exception {
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (Pair pair = connect(PKI.clientContext(), raw)) {
+      pair.server().close();
+      final SocketException brokenPipe = new SocketException("Broken pipe");
+      raw.writeFailure = brokenPipe;
+      assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(brokenPipe);
+    }
+  }
+
+  @Test
+  void aWriteTimeoutDoesNotWaitForWhatThePeerSent() throws Exception {
+    final ObservedConnection raw = new ObservedConnection(connectRaw());
+    try (Pair pair = connect(PKI.clientContext(), raw)) {
+      final SocketTimeoutException timeout = new SocketTimeoutException("Write timed out");
+      raw.writeFailure = timeout;
+      final CountDownLatch reading = raw.signalNextRead();
+      assertThatThrownBy(() -> pair.client().write(new byte[1], 0, 1)).isSameAs(timeout);
+      assertThat(reading.getCount()).isOne();
+    }
+  }
+
+  private static SSLContext refusingServerContext() {
+    return Tls.context(
+        TestChannelPki.keyManagers(PKI.enclave()),
+        Tls.clientTrust(
+            chain -> {
+              throw new CertificateException("not this client");
+            }),
+        null);
+  }
+
   /**
    * A raw connection that counts the writes reaching it, signals the next read once asked to,
-   * records its close, and can fail reads or corrupt the next write.
+   * records its close, and can fail reads and writes or corrupt the next write.
    */
   private static final class ObservedConnection implements Connection {
     private final Connection delegate;
     private final AtomicInteger writes = new AtomicInteger();
     private volatile CountDownLatch nextRead;
     private volatile IOException readFailure;
+    private volatile IOException writeFailure;
     private volatile boolean corruptNextWrite;
     private volatile boolean closed;
 
@@ -385,6 +431,10 @@ class TlsConnectionTest {
     @Override
     public void write(final byte[] buffer, final int offset, final int length) throws IOException {
       writes.incrementAndGet();
+      final IOException failure = writeFailure;
+      if (failure != null) {
+        throw failure;
+      }
       if (corruptNextWrite) {
         corruptNextWrite = false;
         // the last byte of a record is part of its authentication tag

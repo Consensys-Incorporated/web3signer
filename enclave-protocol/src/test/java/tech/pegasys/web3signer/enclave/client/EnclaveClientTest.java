@@ -39,6 +39,7 @@ import tech.pegasys.web3signer.enclave.transport.TlsConnection;
 
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
@@ -1675,6 +1676,94 @@ class EnclaveClientTest {
               assertThat(e.isPermanent()).isTrue();
             });
     assertThat(server.received).isEmpty();
+  }
+
+  @Test
+  void aRefusalIsReportedWhenTheSignerClosedBeforeTheFirstWrite() throws IOException {
+    final TestChannelPki pki = TestChannelPki.shared();
+    final X509Certificate accepted = TestChannelPki.create().client().certificate();
+    final CountDownLatch refused = new CountDownLatch(1);
+    final ScriptedTcpServer server =
+        server(
+            (self, connection, index) -> {
+              final SSLEngine engine =
+                  Tls.serverEngine(
+                      Tls.context(
+                          TestChannelPki.keyManagers(pki.enclave()),
+                          oneClientTrust(accepted),
+                          null));
+              engine.setNeedClientAuth(true);
+              try {
+                TlsConnection.handshake(connection, engine).close();
+              } finally {
+                refused.countDown();
+              }
+            });
+    // as over vsock: once the signer has sent its alert and closed, the first write fails at once
+    final EnclaveClient client =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) ->
+                new BrokenPipeAfterHandshake(
+                    server.address().connect(connectTimeout, ioTimeout), refused),
+            raw -> {
+              final TlsConnection tls =
+                  TlsConnection.handshake(raw, Tls.clientEngine(pki.clientContext(pki.client())));
+              ((BrokenPipeAfterHandshake) raw).handshakeDone = true;
+              return tls;
+            },
+            new EnclaveClient.Options(1, Duration.ofSeconds(5)));
+    resources.add(client);
+    final String refusal = "The enclave signer does not accept this client certificate";
+    assertThatThrownBy(() -> client.openProvisioningSession(PROVISIONING_TIMEOUT).status())
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage(refusal);
+              assertThat(e.isPermanent()).isTrue();
+            });
+    assertThatThrownBy(client::status)
+        .isInstanceOfSatisfying(
+            EnclaveUnavailableException.class,
+            e -> {
+              assertThat(e).hasMessage(refusal);
+              assertThat(e.isPermanent()).isTrue();
+            });
+    assertThat(server.received).isEmpty();
+  }
+
+  /** Fails every write after the handshake with a broken pipe, once the signer has closed. */
+  private static final class BrokenPipeAfterHandshake implements Connection {
+    private final Connection delegate;
+    private final CountDownLatch peerClosed;
+    private volatile boolean handshakeDone;
+
+    BrokenPipeAfterHandshake(final Connection delegate, final CountDownLatch peerClosed) {
+      this.delegate = delegate;
+      this.peerClosed = peerClosed;
+    }
+
+    @Override
+    public int read(final byte[] buffer, final int offset, final int length) throws IOException {
+      return delegate.read(buffer, offset, length);
+    }
+
+    @Override
+    public void write(final byte[] buffer, final int offset, final int length) throws IOException {
+      if (handshakeDone) {
+        try {
+          peerClosed.await(5, TimeUnit.SECONDS);
+        } catch (final InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        throw new SocketException("Broken pipe");
+      }
+      delegate.write(buffer, offset, length);
+    }
+
+    @Override
+    public void close() {
+      delegate.close();
+    }
   }
 
   @Test
