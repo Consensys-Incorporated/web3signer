@@ -383,19 +383,19 @@ class KeyProvisionerTest {
               throw new ConnectException("Connection refused");
             },
             EnclaveClient.Options.DEFAULT)) {
-      // shorter than the pause between attempts, so the wait ends during the first pause
+      // ends 300 ms into the third pause between attempts, so there is no fourth attempt
       final KeyProvisioner.Options shortWait =
           new KeyProvisioner.Options(
-              Duration.ofMillis(300), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
+              Duration.ofMillis(2300), EnclaveClient.DEFAULT_PROVISIONING_TIMEOUT, false, null);
       assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, shortWait).provision(bundle))
           .isInstanceOf(EnclaveHostException.class)
           .hasMessageStartingWith("Enclave connection failed: ");
     }
-    assertThat(connects).hasValue(1);
+    assertThat(connects).hasValue(3);
   }
 
   @Test
-  void aZeroWaitStillGetsOneAttempt() {
+  void aZeroWaitStillWaitsTheMinimum() {
     final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
     final AtomicInteger connects = new AtomicInteger();
     try (EnclaveClient refusing =
@@ -405,10 +405,14 @@ class KeyProvisionerTest {
               throw new ConnectException("Connection refused");
             },
             EnclaveClient.Options.DEFAULT)) {
+      final long start = System.nanoTime();
       assertThatThrownBy(() -> new KeyProvisioner(dev, refusing, OPTIONS).provision(bundle))
           .isInstanceOf(EnclaveHostException.class);
+      assertThat(Duration.ofNanos(System.nanoTime() - start))
+          .isBetween(Duration.ofMillis(1900), Duration.ofMillis(2900));
     }
-    assertThat(connects).hasValue(1);
+    // one attempt per second of the 2 s minimum wait
+    assertThat(connects.get()).isBetween(2, 3);
   }
 
   @Test
@@ -495,9 +499,9 @@ class KeyProvisionerTest {
               assertThatThrownBy(
                       () -> new KeyProvisioner(dev, silentClient, longResponses).provision(bundle))
                   .isInstanceOf(EnclaveHostException.class)
-                  .hasMessage(
+                  .hasMessageMatching(
                       "Enclave connection failed: Enclave signer did not complete the TLS"
-                          + " handshake within 2000 ms"));
+                          + " handshake within \\d+ ms"));
     }
   }
 
@@ -522,6 +526,34 @@ class KeyProvisionerTest {
                           + " ms"));
     }
     assertThat(enclave.keyCount()).isZero();
+  }
+
+  @Test
+  void anAttemptLateInTheWaitGetsOnlyWhatIsLeft() {
+    enclave.setSilent(true);
+    final KeyBundle bundle = seal(FakeEnclaveSigner.randomKeys(1));
+    final AtomicInteger connects = new AtomicInteger();
+    // refused twice, then accepted by an enclave that never answers: the third attempt starts
+    // about 2 s into the 2.5 s wait
+    try (EnclaveClient lateEnclave =
+        new EnclaveClient(
+            (connectTimeout, ioTimeout) -> {
+              if (connects.incrementAndGet() <= 2) {
+                throw new ConnectException("Connection refused");
+              }
+              return enclave.address().connect(connectTimeout, ioTimeout);
+            },
+            EnclaveClient.Options.DEFAULT)) {
+      final KeyProvisioner.Options wait =
+          new KeyProvisioner.Options(Duration.ofMillis(2500), Duration.ofMinutes(5), false, null);
+      final long start = System.nanoTime();
+      assertThatThrownBy(() -> new KeyProvisioner(dev, lateEnclave, wait).provision(bundle))
+          .isInstanceOf(EnclaveHostException.class)
+          .hasMessageMatching(
+              "Enclave connection failed: The enclave did not answer STATUS within \\d+ ms");
+      assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofMillis(3200));
+    }
+    assertThat(connects).hasValue(3);
   }
 
   @ParameterizedTest
